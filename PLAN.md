@@ -1,55 +1,50 @@
-# Issue 10: property-based tests for the ledger invariants
+# Issue 11: README and one-command demo
 
-Status: done, agreed by the author on 2026-12-05. No property failed on the code as
-it stood. Recorded in ARCHITECTURE.md.
+Status: purpose and goals drafted 2026-12-05, awaiting the author's agreement. Means
+not chosen yet. Issues 1 to 10 are done; their conclusions are in ARCHITECTURE.md and
+PRODUCT.md.
 
 ## Purpose
 
-The author and a reader can trust the figures beyond the cases someone thought of:
-the rules every invoice, adjustment and credit must obey are stated once as
-properties and checked against inputs nobody wrote by hand. This meets MVP exit 5,
-and it is done before the README so that the README claims only what has been
-checked. It does not test the fifth riskiest hypothesis; the README issue does.
+An engineer who opens the repository with no context understands, within ten
+minutes, what Kura is, why its design suits Clojure, and what was traded away, and
+can watch it work with one command. This is the product's stated purpose and the
+fifth riskiest hypothesis in PRODUCT.md; nothing has tested it yet. It also meets
+MVP exit 7, the last one open.
 
-## Goals (each checked by `clojure -M:test` in `kura/`)
+## Goals
 
-1. Invoice properties, on generated inputs to the pure `owed/invoice`:
-   - total = subtotal + tax;
-   - the lines sum to the total less the tax added on tax-exclusive lines (so with
-     only exclusive prices the lines sum to the subtotal, and with only inclusive
-     prices to the total);
-   - the lines' days sum to the days of the period on which a plan was in force;
-   - every line amount is within one yen of the exact amount, and for the same input
-     rounding down never exceeds half up or half even, which never exceed rounding up;
-   - a cancellation dated inside the period never changes that period's invoice, and
-     a period that starts on or after a cancellation, with no plan change dated on or
-     after it, has no lines.
-2. Adjustment properties, on generated inputs to the pure `owed/adjustment`: the
-   amount due is never negative; the credit applied never exceeds the balance or the
-   charge; subtotal + tax = total.
-3. Ledger properties, on the generated stories: straight after any issue, everything
-   issued for that period sums to the period's invoice as then known (subtotal, tax
-   and total each); the credit balance is never negative on any recorded date.
-4. A failing property names an input that reproduces it: a shrunk input for the pure
-   properties, the seed for the stories.
-5. Each property is shown able to fail: a deliberately broken rule is caught.
-6. If a property fails on today's code, work stops and the finding is reported
-   before any fix; whether the code or the property is wrong is the author's call.
+1. One command from a clean clone runs a demo that tells one customer's story in the
+   terminal: facts recorded on dates, the invoice as known on two different dates, a
+   backdated change settled as an adjustment, a rule changed with no code change, a
+   credit carried and used, a cancellation, and one figure with its explanation.
+2. The demo cannot rot: `clojure -M:test` runs it and checks its key figures.
+3. The README, in English, readable in ten minutes: what Kura is and is not; the
+   central idea with one diagram; each design decision with what it cost, pointing
+   at the code or test that shows it; the limits stated plainly (strategies in code
+   chosen by data, no write port yet, not tax compliant); how to run tests and demo.
+4. A fresh `git clone` into an empty directory runs both commands; checked by doing it.
+5. The hypothesis check, in two passes. First a fresh AI session given only the
+   repository reads the README and restates the design decisions and trade-offs; what
+   it gets wrong or cannot find is fixed. Then the author reads it cold, timed, and
+   says what was unclear. The author's reading decides the verdict.
+6. The verdict is written in PRODUCT.md.
 
 ## Not in this issue
 
-- Rewriting the story generator on test.check, or shrinking a story. The stories keep
-  their seeds; shrinking applies to the pure functions, where inputs are small maps.
-- Export and re-import (dropped on 2026-12-05).
-- Scenarios S4, S8; the README and demo.
+- Stage 2 (HTTP, tenants), scenarios S4 and S8, the ledger port.
+- Publishing: a remote, CI, a licence. Decided when the author chooses to publish.
+- A rendered diagram image or a recorded terminal session; Mermaid and text only.
+
+## Open point for the author
+
+MVP exit 6 says "data lives in one local directory". Every run so far, tests and the
+planned demo, uses Datomic Local in memory, so no directory has ever been written.
+Proposal: the demo stays in memory (it must start clean on every run, because
+recorded dates only increase), and exit 6 is reworded to say that a persistent ledger
+is one Datomic Local directory, first exercised in stage 2. The alternative is a
+demo flag that writes to a `data/` directory.
 
 ## Means
 
-Tests only; nothing under `src/` changes and there is no schema change, so the
-structure is reported with the result instead of reviewed first.
-
-- test.check as a test-only dependency (named in ARCHITECTURE.md as planned).
-- `test/unit`: properties of `owed/invoice` and `owed/adjustment` on small generated
-  maps, with shrinking.
-- `test/integration`: properties over the seeded stories, replayed through the
-  ledger; a failure names the seed.
+To be written after a prototype of the demo. No schema change is expected.
