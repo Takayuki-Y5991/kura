@@ -1,54 +1,70 @@
-# Issue 13: a tax rate that changes mid-period (S4)
+# Issue 14: a trial or discount that expires (S8)
 
-Status: the author chose behaviour A on 2026-12-05; implemented, pending the author's final check. Issues 1 to 12 are done; their conclusions are in
+Status: purpose, goals and a proposed behaviour drafted 2026-12-05, awaiting the
+author's decisions. Nothing built. Issues 1 to 13 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
 
-A reader can see what Kura does when the tax rate changes in the middle of a paid
-period, and why: the answer is a stated rule with a test, not an accident of the
-code. Today the code uses the rate of the period's first day and carries a comment
-saying the period should be split when S4 is built; nobody has decided that. This is
-the first check of the seventh riskiest hypothesis in PRODUCT.md.
+A reader can follow a customer who is given a reduced or free period, for example
+"next month free", and see it end: the discount is a fact with a start and an end,
+the invoice shows what was taken off and why, and "as known on date Y" answers
+correctly before and after the discount was recorded. This is the last open scenario
+and the second check of the seventh riskiest hypothesis (that the rules of a
+period's first day apply to the whole period).
 
-## How it behaves (A, decided by the author on 2026-12-05)
+## How it behaves (proposal; the author's billing judgement is needed on each point)
 
-Two real choices:
+From memory of the overseas services (Stripe coupons and trials, Chargebee
+coupons); to be confirmed against their documentation before the means are chosen.
 
-- A (chosen). The rate in force on the first day of the period applies to the
-  whole period. A rate that changes mid-period applies from the next period. This is
-  what the code does, it matches how prices already behave (decided 2026-12-05: a
-  price rise applies from the next month), and it is how the overseas services work:
-  tax is fixed when the invoice is made. An adjustment issued after the change, for
-  a period that started before it, still uses that period's rate.
-- B (not chosen). The period is split at the change: days before it are taxed at the old rate,
-  days after at the new one. This follows the idea that tax belongs to the day the
-  service is provided. It makes every invoice line carry its own rate, and an
-  invoice total depend on more than one date.
-
-From memory, to be confirmed against documentation before building if B is wanted:
-Stripe and Chargebee apply the rate current when the invoice is created.
+1. A discount is a percentage off, recorded for one customer, with a first day and
+   an end day. 100 percent is a free period. No fixed-amount discounts.
+2. It applies to every period whose first day falls inside the discount's dates, and
+   to the whole of that period. A discount never splits a period (same rule as
+   prices and tax, S4).
+3. It is taken off before tax: each line is reduced, then tax is computed on the
+   reduced amount. The line shows the amount charged and names the discount under
+   `:because`. Rounding stays a single step.
+4. A trial is a discount of 100 percent on the first period or periods. A trial
+   counted in days (14 days free) is not built.
+5. One discount at a time: if two cover the same period, the one that started later
+   applies. Discounts do not add up.
+6. A discount cannot be given for a period already issued. That would be a credit
+   granted by hand, which was decided against on 2026-12-05. The port refuses it.
+7. A discount is corrected like any fact (same customer and first day), and never
+   reversed by deletion.
+8. Other rules are unchanged: a plan change in a discounted period is prorated and
+   adjusted on the discounted amounts; a cancellation keeps the paid period whole.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`)
 
-1. A tax rate effective mid-period leaves that period's invoice unchanged and
-   applies in full to the next period; a hand-written test shows both.
-2. An adjustment for the earlier period, issued after the new rate took effect,
-   uses the earlier period's rate, and its tax reconciles with what was issued.
-3. As known before the new rate was recorded, the next period still shows the old
-   rate.
-4. `:because` names the rate used, as today.
-5. Generated stories record tax-rate changes that take effect mid-period (tagged S4;
-   a missing tag fails), and all seeds match the answer key.
-6. The "split the period" comment in `kura.core.owed` is replaced by the decision.
-   PRODUCT.md marks S4 covered; ARCHITECTURE.md states the rule.
+1. "Next month free": the month before and the month after are charged in full, the
+   free month has its lines at zero with the discount named, and nothing is due.
+2. A partial discount (for example 20 percent for three months): each line and the
+   tax are reduced, the figures are hand-computed in the test, and the fourth month
+   is back to full.
+3. As known before the discount was recorded, the period shows its full charge.
+4. A plan change inside a discounted period is settled on discounted amounts, and
+   everything issued sums to the invoice.
+5. The port refuses a discount for an issued period, an end day not after the first
+   day, and a percentage outside 1 to 100.
+6. An issued amount reads back with its discount as it stood when issued.
+7. Generated stories include discounts and free periods (tagged S8; a missing tag
+   fails); the answer key computes them independently; the properties that describe
+   an invoice still hold or are restated. All seeds match.
+8. The rare "credit left over after a use" case is produced by a story built on
+   purpose, not by tuning random weights (carried over from issue 13).
+9. The verdict on the seventh hypothesis is written in PRODUCT.md and read by the
+   author. PRODUCT.md marks S8 covered.
 
 ## Not in this issue
 
-- S8 (trial or discount that expires, including "next month free"): the next issue.
-- Several tax rates at once (reduced rates per product), tax by customer location.
+- Fixed-amount discounts, coupon codes, discounts on a plan instead of a customer,
+  trials counted in days, discounts that add up.
+- Usage pricing (S6), stage 2.
 
 ## Means
 
-Under A no code path changes: tests, stories and documents only. Under B the invoice
-shape changes and a diagram comes first.
+To be written after the behaviour is agreed. The schema gains a fact and issued
+amounts gain a reference, so a diagram comes before code.
