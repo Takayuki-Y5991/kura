@@ -147,5 +147,7 @@ to each line and to the tax, under `:because`.
 - A plan change dated on or after a cancellation counts as a new sign-up even if
   recorded before it. Harmless while plan changes apply at once; if scheduled plan
   changes are added, sign-up must become its own fact.
-- An unknown rounding mode, tax level or tax treatment is not rejected when recorded
-  and fails at calculation. Validate at the write boundary when Malli is introduced.
+- Choices are not validated when recorded. An unknown rounding mode fails only in a
+  calculation that actually rounds a fraction; an unknown tax level always fails; an
+  unknown tax treatment is silently read as exclusive. Validate at the write boundary
+  when Malli is introduced.

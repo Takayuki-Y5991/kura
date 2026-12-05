@@ -1,8 +1,7 @@
 # Issue 11: README and one-command demo
 
-Status: purpose and goals agreed by the author on 2026-12-05; implementation is in
-progress. Issues 1 to 10 are done; their conclusions are in ARCHITECTURE.md and
-PRODUCT.md.
+Status: demo and README written; goals 5–6 (reader checks, verdict) pending.
+Issues 1 to 10 are done; their conclusions are in ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
 
