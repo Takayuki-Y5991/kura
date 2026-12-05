@@ -57,6 +57,32 @@
    {:db/ident :issued/settled-as :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one}
    {:db/ident :issued/credit-applied :db/valueType :db.type/long
+    :db/cardinality :db.cardinality/one}
+   ;; What was issued and why: the invoice's lines as computed (values), and references to the facts and rules
+   ;; behind them, read back as of the issuing transaction. An issued fact without them predates them.
+   {:db/ident :issued/lines :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/many :db/isComponent true}
+   {:db/ident :issued-line/plan :db/valueType :db.type/keyword
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued-line/days :db/valueType :db.type/long
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued-line/amount :db/valueType :db.type/long
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued-line/plan-change :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued-line/price :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued/tax-rate :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued/policy :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   ;; The rounding rule when one was in force; the mode and tax level used are always written,
+   ;; because the default rounding has no entity to point at.
+   {:db/ident :issued/rounding :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued/rounding-mode :db/valueType :db.type/keyword
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :issued/tax-level :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one}])
 
 ;; shortcut: calendar dates are stored as UTC midnight, revisit when time zones matter
@@ -71,6 +97,39 @@
   [conn recorded-on tx-data]
   (d/transact conn {:tx-data (conj (vec tx-data)
                                    {:db/id "datomic.tx" :db/txInstant (->inst recorded-on)})}))
+
+(defn issue!
+  "Records a result of `owed/adjustment` as issued to the customer for the period starting
+  on the given date, in one transaction: its amounts, action and credit applied, the lines
+  of the invoice it was measured from, and references to the facts and rules behind them.
+  Refuses an adjustment with nothing to settle."
+  [conn recorded-on customer-id ^LocalDate period-start adjustment]
+  (let [{:keys [action] {:keys [invoice policy]} :because} adjustment
+        {:keys [tax-rate rounding]} (:because invoice)]
+    (when (contains? #{:none nil} action)
+      (throw (ex-info (str "Nothing to issue: the adjustment's action is " (pr-str action))
+                      {:customer-id customer-id :period-start period-start :action action})))
+    ;; shortcut: records the adjustment as given, even one computed from a database that has since changed;
+    ;; compute and issue in one step when the port is defined, before stage 2
+    (record! conn recorded-on
+             [(cond-> {:issued/customer [:customer/id customer-id]
+                       :issued/period-start (->inst period-start)
+                       :issued/subtotal (:subtotal adjustment)
+                       :issued/tax (:tax adjustment)
+                       :issued/total (:total adjustment)
+                       :issued/settled-as action
+                       :issued/credit-applied (:credit-applied adjustment)
+                       :issued/lines (mapv (fn [{:keys [plan days amount because]}]
+                                             {:issued-line/plan plan :issued-line/days days
+                                              :issued-line/amount amount
+                                              :issued-line/plan-change (-> because :plan-change :id)
+                                              :issued-line/price (-> because :price :id)})
+                                           (:lines invoice))
+                       :issued/tax-rate (:id tax-rate)
+                       :issued/rounding-mode (:mode rounding)
+                       :issued/tax-level (:tax-level rounding)}
+                policy (assoc :issued/policy (:id policy))
+                (:id rounding) (assoc :issued/rounding (:id rounding)))])))
 
 (defn as-known
   "The database as it was known on the given date."
@@ -171,11 +230,40 @@
               {:id e :plan plan :on-overpayment action :from (->date from)
                :recorded (recorded w1 w2)}))))
 
+(defn- as-issued
+  "An issued fact's lines and reasons in the shape `owed` produced them, each referenced fact
+  and rule as it stood at the issuing transaction tx. Lines are in effective-date order."
+  [db customer-id tx {:issued/keys [lines tax-rate rounding policy rounding-mode tax-level]}]
+  ;; shortcut: runs the readers on the database as of each issued fact and picks by id, so a read
+  ;; costs several whole-table queries per fact; pull the referenced entities if reads get slow
+  (let [then (d/as-of db tx)
+        pick (fn [rules ref] (some #(when (= (:db/id ref) (:id %)) %) rules))
+        changes (plan-changes then customer-id)
+        rules (prices then)]
+    {:lines (->> lines
+                 (map (fn [{:issued-line/keys [plan days amount plan-change price]}]
+                        {:plan plan :days days :amount amount
+                         :because {:plan-change (pick changes plan-change) :price (pick rules price)}}))
+                 ;; a kept line's plan change starts on its own day, so this is the order issued
+                 (sort-by (comp :from :plan-change :because))
+                 vec)
+     :because (cond-> {:tax-rate (pick (tax-rates then) tax-rate)
+                       :rounding (if rounding
+                                   (pick (roundings then) rounding)
+                                   {:mode rounding-mode :tax-level tax-level :default true})}
+                policy (assoc :policy (pick (policies then) policy)))}))
+
 (defn issued
   "Everything issued to a customer for the period starting on the given date.
-  :settled-as and :credit-applied are present only when recorded."
+  :settled-as and :credit-applied are present only when recorded; :lines and :because
+  (tax rate, rounding, and the policy when one decided it) only when issued with `issue!`."
   [db customer-id ^LocalDate period-start]
-  (->> (d/q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied]) ?subtotal ?tax ?total ?when
+  (->> (d/q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied
+                              :issued/tax-rate :issued/rounding :issued/policy
+                              :issued/rounding-mode :issued/tax-level
+                              {:issued/lines [:issued-line/plan :issued-line/days :issued-line/amount
+                                              :issued-line/plan-change :issued-line/price]}])
+              ?subtotal ?tax ?total ?when ?t
               :in $ ?cid ?start
               :where
               [?c :customer/id ?cid]
@@ -187,10 +275,12 @@
               [?t :db/txInstant ?when]]
             db customer-id (->inst period-start))
        ;; ?e is read through the pull: Datomic Local fails a :find naming ?e both bare and in a pull
-       (map (fn [[fact subtotal tax total at]]
-              (merge {:subtotal subtotal :tax tax :total total :recorded (->date at)}
-                     (set/rename-keys fact {:db/id :id :issued/settled-as :settled-as
-                                            :issued/credit-applied :credit-applied}))))))
+       (map (fn [[fact subtotal tax total at tx]]
+              (cond-> (merge {:subtotal subtotal :tax tax :total total :recorded (->date at)}
+                             (set/rename-keys (select-keys fact [:db/id :issued/settled-as :issued/credit-applied])
+                                              {:db/id :id :issued/settled-as :settled-as
+                                               :issued/credit-applied :credit-applied}))
+                (:issued/rounding-mode fact) (merge (as-issued db customer-id tx fact)))))))
 
 (defn credits
   "A customer's credit entries from every period: :made by an issued fact settled as

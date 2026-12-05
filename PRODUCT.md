@@ -156,6 +156,32 @@ code has changed.
   entity behind it, or a read that needs a time condition per line), copy the reasons
   into the issued fact as values and say in ARCHITECTURE.md what is duplicated.
 
+Verdict (agreed by the author, issue 8, 2026-12-05). Held as built.
+References were enough for every fact and rule: each issued line points at its plan
+change and price, and the issued fact at its tax rate, rounding rule and policy.
+`ledger/issued` reads them back by running the existing readers on the database value
+as of the issuing transaction (`d/as-of` on the value it was given, which works when
+that value is itself as known on a date) and picking by id. No query gained a time
+condition. Values were needed only for what was computed (the amounts, and each line's
+plan, days and amount) and for the one reason with no entity, the default rounding: the
+mode and tax level used are always written. A test corrects a plan change and a price
+after issue; the issued fact reads back its lines and reasons as issued, today and as
+known in between, while today's invoice differs. A credit entry's id leads to the issued
+fact that made it, and from there to its policy and lines as they stood. What weakens it:
+
+- Read cost: every issued fact runs three to five whole-table readers on its own
+  as-of value. The full test run went from 6 to about 8 seconds. Pulling the referenced
+  entities directly is the fix if it grows.
+- A stale adjustment: `issue!` records what it is given. If something was recorded
+  between computing and issuing, the reasons read back as they stood at issue, not as
+  they were used. Closed only when computing and issuing become one step in the port.
+- The explanation is read through today's readers. The facts are as issued, but their
+  shape (keys such as `:recorded`) is whatever the reader code produces now.
+- Line order is not stored. It is restored by sorting on each plan change's effective
+  date as of issue, which holds because two lines never start on the same day.
+- The earlier issued amounts and credit entries behind an adjustment are not part of
+  the read-back; a caller gets them by reading the period as of the issuing transaction.
+
 ## Scenarios
 
 | Scenario | State |
@@ -175,8 +201,7 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. Issued invoices keep their lines and reasons (in progress, PLAN.md).
-   Then: property-based tests.
+1. Property-based tests for the ledger invariants (MVP exit 5).
    Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
 2. Remaining scenarios: S4, S5, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).

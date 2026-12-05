@@ -6,12 +6,13 @@
             [kura.owed :as owed]
             [kura.slice-test :refer [fresh-conn]]
             [kura.stories :as stories]
-            [kura.stories-test :refer [seeds]]))
+            [kura.stories-test :refer [seeds]])
+  (:import (java.time LocalDate)))
 
 (def customer "c1")
 
 (defn- tx-data
-  "One story fact as Datomic transaction data."
+  "One story fact, other than an issue, as Datomic transaction data."
   [conn [op a b c d]]
   (let [inst ledger/->inst]
     (case op
@@ -28,44 +29,66 @@
                                     (filter #(= a (:from %)))
                                     (map :id))]
                (assert (and id (nil? more)) (str "exactly one plan change must start on " a))
-               [[:db/add id :plan-change/effective-from (inst b)]])
-      :issue [{:issued/customer [:customer/id customer] :issued/period-start (inst a)
-               :issued/subtotal (:subtotal b) :issued/tax (:tax b) :issued/total (:total b)
-               :issued/settled-as (:settled-as b) :issued/credit-applied (:credit-applied b)}])))
+               [[:db/add id :plan-change/effective-from (inst b)]]))))
 
-(defn- load! [story]
+(defn- adjustment
+  "The adjustment today's code computes for [start end) as known on the date."
+  [conn known-on start end]
+  (let [db (ledger/as-known conn known-on)]
+    (owed/adjustment {:start start
+                      :invoice (owed/invoice {:start start :end end
+                                              :changes (ledger/plan-changes db customer)
+                                              :prices (ledger/prices db)
+                                              :tax-rates (ledger/tax-rates db)
+                                              :roundings (ledger/roundings db)})
+                      :issued (ledger/issued db customer start)
+                      :policies (ledger/policies db)
+                      :credits (ledger/credits db customer)})))
+
+(defn- without-reasons [lines] (mapv #(dissoc % :because) lines))
+
+(defn- load!
+  "A fresh ledger with the story recorded. An issue fact, always recorded alone, issues what
+  the code computes for its month; its expected figures are checked on read-back."
+  [story]
   (let [conn (fresh-conn)]
-    (doseq [{:keys [on facts]} (:recordings story)]
-      (ledger/record! conn on (mapcat #(tx-data conn %) facts)))
+    (doseq [{:keys [on facts]} (:recordings story)
+            :let [[op start] (first facts)]]
+      (if (= :issue op)
+        (ledger/issue! conn on customer start (adjustment conn on start (.plusMonths ^LocalDate start 1)))
+        (ledger/record! conn on (mapcat #(tx-data conn %) facts))))
     conn))
 
 (defn- actual
   "What today's code answers for one answer-key entry, in the answer key's shape."
   [conn {:keys [known-on start end]}]
-  (let [db (ledger/as-known conn known-on)
-        invoice (owed/invoice {:start start :end end
-                               :changes (ledger/plan-changes db customer)
-                               :prices (ledger/prices db)
-                               :tax-rates (ledger/tax-rates db)
-                               :roundings (ledger/roundings db)})
-        adjustment (owed/adjustment {:start start :invoice invoice
-                                     :issued (ledger/issued db customer start)
-                                     :policies (ledger/policies db)
-                                     :credits (ledger/credits db customer)})]
-    {:invoice (-> (dissoc invoice :because)
-                  (update :lines (partial mapv #(dissoc % :because))))
-     :adjustment (select-keys adjustment [:subtotal :tax :total :action
-                                           :credit-balance :credit-applied :due])}))
+  (let [adj (adjustment conn known-on start end)
+        invoice (get-in adj [:because :invoice])]
+    {:invoice (-> (dissoc invoice :because) (update :lines without-reasons))
+     :adjustment (select-keys adj [:subtotal :tax :total :action :credit-balance :credit-applied :due])}))
+
+(defn- read-back
+  "What the ledger reads back for the issue recorded on the date, in the story's shape."
+  [conn on start]
+  (some-> (->> (ledger/issued (d/db conn) customer start) (filter #(= on (:recorded %))) first)
+          (select-keys [:subtotal :tax :total :settled-as :credit-applied :lines])
+          (update :lines without-reasons)))
 
 (defn mismatches
-  "Answer-key entries today's code gets wrong for a seed. Empty means the story passes."
+  "Answer-key entries and issues today's code gets wrong for a seed. Empty means the story passes."
   [seed]
   (let [story (stories/story seed)
         conn (load! story)]
-    (vec (for [answer (:answers story)
-               :let [got (actual conn answer)]
-               :when (not= (select-keys answer [:invoice :adjustment]) got)]
-           {:expected answer :actual got}))))
+    (into (vec (for [answer (:answers story)
+                     :let [got (actual conn answer)]
+                     :when (not= (select-keys answer [:invoice :adjustment]) got)]
+                 {:expected answer :actual got}))
+          (for [{:keys [on facts]} (:recordings story)
+                :let [[op start expected] (first facts)]
+                :when (= :issue op)
+                :let [got (read-back conn on start)]
+                :when (not= expected got)]
+            {:expected {:issued-on on :issue expected} :actual got}))))
 
 (deftest code-matches-the-answer-key
   (doseq [seed seeds]

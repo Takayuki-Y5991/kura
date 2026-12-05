@@ -142,11 +142,12 @@
 
 (defn- issue [rng state periods today]
   (let [[start end] (pick rng (vec (remove #(after? (first %) today) periods)))
-        due (expected-adjustment state start (expected-invoice state start end))
+        invoice (expected-invoice state start end)
+        due (expected-adjustment state start invoice)
         applied (:credit-applied due)]
     (when (not= :none (:action due))
       [[[:issue start (-> (select-keys due [:subtotal :tax :total :credit-applied])
-                          (assoc :settled-as (:action due)))]]
+                          (assoc :settled-as (:action due) :lines (:lines invoice)))]]
        (cond-> #{}
          (= :carry-credit (:action due)) (conj :credit-made)
          (pos? applied) (conj :credit-used)
@@ -157,9 +158,11 @@
   Facts: [:price plan yen from treatment] [:tax percent from] [:policy plan action from]
          [:rounding mode tax-level from]
          [:sign-up plan from] [:change plan from] [:amend old-from new-from]
-         [:issue period-start {:subtotal :tax :total :settled-as :credit-applied}]
+         [:issue period-start {:subtotal :tax :total :settled-as :credit-applied
+                               :lines [{:plan :days :amount}]}]
   An issue settles the adjustment as its action (:charge :refund :carry-credit); a charge
-  applies the credit balance up to its total."
+  applies the credit balance up to its total. Its lines are those of the invoice it was
+  measured from. An issue is always recorded alone."
   [seed]
   (let [rng (Random. seed)
         jan (LocalDate/of 2026 1 1)

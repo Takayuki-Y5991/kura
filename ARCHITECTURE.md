@@ -11,6 +11,7 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 ```mermaid
 flowchart LR
   C[caller or test] -->|record! facts and rules, with recorded-on date| L[kura.ledger]
+  C -->|issue! a computed adjustment| L
   L -->|transact| D[(Datomic Local)]
   C -->|as-known date| L
   D -->|one database value as of that date| L
@@ -72,6 +73,12 @@ to each line and to the tax, under `:because`.
   refund. Revisit by making credit its own entity if any of those is wanted. A
   promotion such as "next month free" is a discount before tax (scenario S8), not
   this credit.
+- What was issued keeps its explanation (issue 8, agreed 2026-12-05). `ledger/issue!`
+  is the only way to record an issued amount. Computed figures (amounts, lines) are
+  stored as values; facts and rules behind them are stored as references and read
+  back from the database value as of the issuing transaction, so nothing is copied
+  and no query has a time condition. The one copy is the rounding used, because the
+  default rounding has no entity. An issued fact from before issue 8 has amounts only.
 - Business logic is pure functions over data; storage stays in `kura.ledger`.
 - Ports and adapters, decided by the author on 2026-12-03. Three layers: core (pure
   domain logic), ports (what the core needs from outside, stated in domain terms),
@@ -113,8 +120,14 @@ to each line and to the tax, under `:because`.
 - An adjustment needs the customer's credit entries from every period, not the period
   alone. The amount due is a record only once issued: two open periods asked on the
   same date each see the whole balance.
-- `:issued/credit-applied` is not checked when recorded; a wrong figure can drive the
-  balance below zero. Validate at the write boundary with the port.
+- `issue!` records the adjustment it is given. One computed from a database that has
+  since changed is recorded as is, and its credit applied can then exceed the
+  balance. Computing and issuing in one step comes with the port, before stage 2.
+- An issued explanation's values are those of the issuing moment, but it is assembled
+  by today's reader code: changing the readers changes how old explanations look.
+  Line order is restored by sorting on the plan change's start, not stored. Reading
+  issued facts runs every rule reader once per fact; pull the references directly if
+  reads get slow.
 - Datomic Local fails a `:find` that names an entity both bare and inside a pull;
   readers take the id through the pull.
 - An unknown rounding mode, tax level or tax treatment is not rejected when recorded

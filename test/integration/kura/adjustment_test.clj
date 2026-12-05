@@ -9,33 +9,35 @@
 
 (def october {:start "2026-10-01" :end "2026-11-01"})
 
-(defn- settle
-  "The October adjustment for a customer as known on the given date, amounts and action only."
+(defn- adjustment
+  "The October adjustment for a customer as known on the given date."
   [conn known-on customer]
   (let [db (ledger/as-known conn (date known-on))
         start (date (:start october))]
-    (-> (owed/adjustment
-         {:start start
-          :invoice (owed/invoice {:start start :end (date (:end october))
-                                  :changes (ledger/plan-changes db customer)
-                                  :prices (ledger/prices db)
-                                  :tax-rates (ledger/tax-rates db)
-                                  :roundings (ledger/roundings db)})
-          :issued (ledger/issued db customer start)
-          :policies (ledger/policies db)
-          :credits (ledger/credits db customer)})
-        (select-keys [:subtotal :tax :total :action :because])
-        (update :because #(some-> (:policy %) (select-keys [:plan :on-overpayment]))))))
+    (owed/adjustment
+     {:start start
+      :invoice (owed/invoice {:start start :end (date (:end october))
+                              :changes (ledger/plan-changes db customer)
+                              :prices (ledger/prices db)
+                              :tax-rates (ledger/tax-rates db)
+                              :roundings (ledger/roundings db)})
+      :issued (ledger/issued db customer start)
+      :policies (ledger/policies db)
+      :credits (ledger/credits db customer)})))
+
+(defn- settle
+  "The October adjustment for a customer as known on the given date, amounts and action only."
+  [conn known-on customer]
+  (-> (adjustment conn known-on customer)
+      (select-keys [:subtotal :tax :total :action :because])
+      (update :because #(some-> (:policy %) (select-keys [:plan :on-overpayment])))))
 
 (defn- issue!
-  "Records the given amounts as issued to the customer for October."
+  "Issues October's adjustment as computed on the given date, after checking it has the given amounts."
   [conn on customer amounts]
-  (ledger/record! conn (date on)
-                  [{:issued/customer [:customer/id customer]
-                    :issued/period-start (inst (:start october))
-                    :issued/subtotal (:subtotal amounts)
-                    :issued/tax (:tax amounts)
-                    :issued/total (:total amounts)}]))
+  (let [adj (adjustment conn on customer)]
+    (is (= amounts (select-keys adj (keys amounts))))
+    (ledger/issue! conn (date on) customer (date (:start october)) adj)))
 
 (defn- conn-with-rules []
   (doto (fresh-conn)

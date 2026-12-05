@@ -33,14 +33,13 @@
   (ledger/issued (ledger/as-known conn (date known-on)) customer (date (first (periods period)))))
 
 (defn- issue!
-  "Records the amounts as issued to the customer for the period, settled as given."
+  "Issues the period's adjustment as computed on the given date, after checking it has the
+  given amounts, settlement and credit applied."
   [conn on customer period amounts]
-  (ledger/record! conn (date on)
-                  [{:issued/customer [:customer/id customer]
-                    :issued/period-start (inst (first (periods period)))
-                    :issued/subtotal (:subtotal amounts) :issued/tax (:tax amounts)
-                    :issued/total (:total amounts) :issued/settled-as (:settled-as amounts)
-                    :issued/credit-applied (:credit-applied amounts)}]))
+  (let [adj (adjustment conn on customer period)]
+    (is (= amounts (-> (select-keys adj [:subtotal :tax :total :credit-applied])
+                       (assoc :settled-as (:action adj)))))
+    (ledger/issue! conn (date on) customer (date (first (periods period))) adj)))
 
 (defn- conn-with-rules
   "July has 31 days: Basic 100 a day, Pro 200, Max 300. Max carries credit, Pro refunds."
@@ -145,7 +144,7 @@
           (is (= #{{:subtotal 9300 :tax 930 :total 10230 :settled-as :charge :credit-applied 0 :recorded (date "2026-07-02")}
                    {:subtotal -5200 :tax -520 :total -5720 :settled-as :carry-credit :credit-applied 0 :recorded (date "2026-07-11")}
                    {:subtotal 2000 :tax 200 :total 2200 :settled-as :charge :credit-applied 0 :recorded (date "2026-09-06")}}
-                 (without-ids jul-after)))
+                 (without-ids (map #(dissoc % :lines :because) jul-after))))
           (testing "and reconcile with July as now known: 10230 - 5720 + 2200 = 6710, 9300 - 5200 + 2000 = 6100,
                     930 - 520 + 200 = 610"
             (is (= {:subtotal 6100 :tax 610 :total 6710}

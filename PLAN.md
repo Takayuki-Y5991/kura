@@ -1,8 +1,8 @@
 # Issue 8: issued invoices keep their lines and reasons
 
-Status: purpose and goals agreed by the author on 2026-12-05. The shape below was
-reviewed and agreed by the author on 2026-12-05; implementation is in progress. Issues 1 to 7 are done; their conclusions are in ARCHITECTURE.md and
-PRODUCT.md.
+Status: done. Verdict and structure agreed by the author on 2026-12-05 and recorded
+in PRODUCT.md and ARCHITECTURE.md. Next: PRODUCT.md candidate 1, and name the next
+riskiest hypothesis.
 
 ## Purpose
 
@@ -57,7 +57,7 @@ What is stored as a value and what as a reference:
   point at, and it must survive a change of calculation code.
 - References: what already exists as a fact or rule. Each line points at its plan
   change and its price; the issued fact points at the tax rate, the rounding rule and
-  the policy. Nothing is copied.
+  the policy. Nothing else is copied (the rounding used is the exception, decision 1).
 - Read back "as issued": a referenced fact may be corrected later, so the reader
   pulls each reference from the database value as of the issuing transaction. This
   is the same mechanism as "as known on a date"; no query gains a time condition.
