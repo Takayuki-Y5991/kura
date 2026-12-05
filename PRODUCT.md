@@ -207,6 +207,7 @@ repository has no README and no demo.
 | S7 reproduce an invoice as issued | covered by test |
 | S8 trial or discount that expires, including "next month free" | open |
 | S9 changes recorded out of order | covered by generated stories |
+| S10 termination by the company for a policy violation, mid-period | open |
 
 Prepaid adjustments (upgrade charged at once, downgrade refunded or carried per the
 paid plan's policy) are covered by test since issue 4 on 2026-12-03.
@@ -260,6 +261,10 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
   no refund and no credit arise from a cancellation. A cancellation cannot be
   reversed (the product flow prevents cancelling by mistake); a customer who wants
   back signs up again.
+- Termination for a policy violation, added by the author on 2026-12-05 as a
+  scenario: the company ends the subscription mid-period and the service stops that
+  day. [hypothesis, assistant's reading, to be confirmed] It bills like a
+  cancellation: the paid period is kept in full, no refund and no credit.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

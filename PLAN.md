@@ -1,4 +1,4 @@
-# Issue 9: cancellation (S5)
+# Issue 9: cancellation (S5) and termination for a policy violation (S10)
 
 Status: purpose, behaviour and goals follow the author's decisions of 2026-12-05. The
 means below are a diagram only, not built: the schema is a critical point, so the
@@ -21,6 +21,11 @@ the last gap in MVP exit 1.
 - Periods that start on or after the cancellation date are not charged.
 - A cancellation cannot be reversed. A customer who wants back signs up again, and is
   charged from the new start like any sign-up.
+- Termination for a policy violation (added by the author as a scenario): the company
+  ends the subscription mid-period and the service stops that day. Proposed, to be
+  confirmed: it bills exactly like a cancellation, so the paid period is kept in full
+  with no refund and no credit, and later periods are not charged. What differs is
+  the recorded reason and the day the service stops.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`)
 
@@ -32,9 +37,11 @@ the last gap in MVP exit 1.
 3. A sign-up after a cancellation is charged from its own start date. A sign-up
    inside the period already paid behaves as a plan change within that period.
 4. An invoice emptied by a cancellation names it under `:because`.
-5. Generated stories include cancellations and later sign-ups (tagged S5; a missing
-   tag fails), the answer key computes them independently, and all seeds match.
-   PRODUCT.md marks S5 covered.
+5. A termination for a policy violation gives the same figures as a cancellation on
+   the same day, and `:because` shows its reason.
+6. Generated stories include cancellations, terminations and later sign-ups (tagged
+   S5 and S10; a missing tag fails), the answer key computes them independently, and all seeds match.
+   PRODUCT.md marks S5 and S10 covered.
 
 ## Not in this issue
 
@@ -57,7 +64,8 @@ Schema additions (the critical point; additive):
 | Attribute | Type | Meaning |
 |---|---|---|
 | `:cancellation/customer` | ref | who cancelled |
-| `:cancellation/effective-from` | instant | the day the customer cancelled |
+| `:cancellation/effective-from` | instant | the day it was cancelled or terminated |
+| `:cancellation/reason` | keyword | `:customer-request` `:policy-violation`; always written |
 
 The rule, in `kura.owed/invoice`: for a period starting on `start`, take the latest
 cancellation dated on or before `start`. Plan changes dated before that cancellation
@@ -86,5 +94,11 @@ Points for the review:
    not forbid a backdated one in this issue; that check belongs to the write port.
 3. "Cannot be reversed" means no operation is built. The ledger's general ability to
    correct a fact is not removed.
-4. A downgrade still prorates and can create a credit, as decided on 2026-12-03 and
+4. One fact with a reason, not two kinds of fact: both end the subscription and bill
+   the same way. The day the service stops is not a billing figure, so the ledger
+   does not compute it: for `:customer-request` it is the end of the period
+   containing the date, for `:policy-violation` the date itself. If the ledger should
+   answer "until when may this customer use the service", that is a small pure
+   function to add, not built unless asked.
+5. A downgrade still prorates and can create a credit, as decided on 2026-12-03 and
    in issue 7. Only cancellation keeps the whole period.
