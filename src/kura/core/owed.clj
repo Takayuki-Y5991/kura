@@ -56,7 +56,7 @@
                          :when (pos? n)]
                      {:plan plan :days n :amount (round (/ (* (:yen rule) n) period-days))
                       :because {:plan-change change :price rule}}))
-        ;; shortcut: one tax rate per period, split the period when S4 (mid-period change) is built
+        ;; the rate in force on the first day taxes the whole period, as with prices; not split (S4, decided 2026-12-05)
         rate (in-force tax-rates start)
         percent (:percent rate)
         inclusive? #(= :inclusive (get-in % [:because :price :tax-treatment]))

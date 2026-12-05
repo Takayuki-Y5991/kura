@@ -51,7 +51,8 @@ used to each line and to the tax, under `:because`.
   walk), so it catches the two disagreeing, not both being wrong the same way; the
   hand-written tests stay as the fixed reference. Each new rule or fact adds its
   stories and its answer-key logic. 250 seeds; the rarest tag (credit left over
-  after a use) rests on three seeds, so check tag coverage after changing the generator.
+  after a use) rests on five seeds and on tuned event weights, so check tag coverage
+  after changing the generator. To be replaced by a story built on purpose (issue 14).
 - Malli 0.20.4 validates facts at the write boundary (`kura.core/record!`); the
   schemas are plain data in `kura.port`.
 - Property-based tests: test.check 1.1.3, test-only (issue 10). Properties of
@@ -93,6 +94,10 @@ used to each line and to the tax, under `:because`.
   the period is ignored. No refund or credit arises, there is no reversal, and the
   ledger has no notion of a billing cycle. The day service stops is not computed.
   A downgrade still prorates; only cancellation keeps the whole period.
+- The rules in force on the first day of a period apply to the whole period: prices,
+  the tax rate and rounding alike. A period is never split by a rule change; a tax
+  rate effective mid-period applies from the next period (S4, decided by the author
+  on 2026-12-05). This is what keeps an invoice a function of one date.
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: a protocol of

@@ -3,7 +3,7 @@
   (:require [clojure.test :refer [deftest is]]
             [kura.stories :as stories]))
 
-;; 250, not 50: :credit-left-over appears on 3 seeds, the first at 81
+;; 250, not 50: :credit-left-over appears on 5 seeds, the first at 59
 (def seeds (range 250))
 
 (deftest same-seed-same-story

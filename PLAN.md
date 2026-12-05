@@ -1,6 +1,6 @@
 # Issue 13: a tax rate that changes mid-period (S4)
 
-Status: the author chose behaviour A on 2026-12-05; implementation is in progress. Issues 1 to 12 are done; their conclusions are in
+Status: the author chose behaviour A on 2026-12-05; implemented, pending the author's final check. Issues 1 to 12 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose

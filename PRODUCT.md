@@ -271,7 +271,7 @@ could force a period to be split.
 | S1 backdated plan change | covered by test |
 | S2 correction of a correction | covered by test |
 | S3 future price change | covered by test |
-| S4 tax rate changes mid-period | open |
+| S4 tax rate changes mid-period | covered by test and generated stories |
 | S5 cancellation at the end of the paid period (no reversal) | covered by test and generated stories |
 | S6 usage reported late | open |
 | S7 reproduce an invoice as issued | covered by test |
@@ -287,8 +287,7 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
-1. Remaining scenarios: S4 (in progress, PLAN.md), then S8. Each scenario adds its
-   generated stories.
+1. Remaining scenario: S8 (in progress, PLAN.md). It adds its generated stories.
 2. Usage-based pricing fed by a stream of usage events (S6).
 3. Stage 2: HTTP API, tenants and authentication.
    First step: choose production storage, then run `test/integration` a second time

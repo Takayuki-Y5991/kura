@@ -12,7 +12,7 @@
 (def tax-levels [:per-line :per-invoice])
 (def treatments [:exclusive :inclusive])
 (def reasons [:customer-request :policy-violation])
-(def all-tags (into #{:S1 :S2 :S3 :S5 :S7 :S9 :S10 :returned :prepaid :default-rounding
+(def all-tags (into #{:S1 :S2 :S3 :S4 :S5 :S7 :S9 :S10 :returned :prepaid :default-rounding
                       :credit-made :credit-used :credit-left-over}
                    (concat modes tax-levels treatments)))
 
@@ -86,6 +86,7 @@
     {:lines lines :subtotal subtotal :tax (+ inside on-top) :total (+ subtotal inside on-top)
      :tags (cond-> (into #{mode level} (keys treated))
              (nil? rule) (conj :default-rounding)
+             (some #(and (after? (:from %) start) (.isBefore ^LocalDate (:from %) end)) (:tax state)) (conj :S4)
              ;; the sign-up starts every period's days, so only a cancellation can leave none
              (empty? lines) (conj ({:customer-request :S5 :policy-violation :S10}
                                    (:reason (governing ended start))))
@@ -171,6 +172,16 @@
       (let [mode (pick rng modes)]
         [[{:fact :rounding :mode mode :tax-level (pick rng tax-levels) :from from}] #{}]))))
 
+(defn- tax-change
+  "A new tax rate from a day 1 to 40 days ahead that is not a month's first, so it can fall
+  inside a period; never on a day that already has a rate. 8 and 10 alternate, so it shows."
+  [rng state ^LocalDate today]
+  (let [taken (set (map :from (:tax state)))
+        free (vec (remove #(or (= 1 (.getDayOfMonth ^LocalDate %)) (taken %))
+                          (take 40 (days-from (.plusDays today 1)))))
+        from (pick rng free)]
+    [[{:fact :tax-rate :percent (if (= 8 (:percent (governing (:tax state) from))) 10 8) :from from}] #{}]))
+
 (defn- issue [rng state periods today]
   (let [[start end] (pick rng (vec (remove #(after? (first %) today) periods)))
         invoice (expected-invoice state start end)
@@ -222,14 +233,16 @@
                  ;; an earlier answer must survive a later one that differs
                  (some #(apply not= (map :invoice %)) (vals (group-by :start key))) (conj :S7))}
         (let [today (.plusDays ^LocalDate today (between rng 1 12))
-              ;; issue weighted 4x: spending a carried credit, with some left over, needs several issues per story
+              ;; issue weighted 6x: spending a carried credit, with some left over, needs several issues per story;
+              ;; the order only decides which seeds get which story (this one gives :credit-left-over 5 of 250)
               [facts new-tags] (or (case (pick rng [:change :change :amend :future-price :rounding :issue :issue :issue :issue
-                                                    :cancel])
+                                                    :cancel :tax-change :issue :issue])
                                      :change nil
                                      :cancel (cancel rng state today)
                                      :amend (amend rng state signup today)
                                      :future-price (future-price rng state today)
                                      :rounding (rounding-rule rng state today)
+                                     :tax-change (tax-change rng state today)
                                      :issue (issue rng state periods today))
                                    (change rng state signup today))
               state (reduce learn state facts)

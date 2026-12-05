@@ -207,10 +207,12 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 
 ## Limits and what is not built
 
-- Worked examples, not tax compliance. Money is whole yen. One tax rate per period.
+- Worked examples, not tax compliance. Money is whole yen. One tax rate per period, by
+  decision: a rate that takes effect mid-period applies from the next period
+  (`a-mid-period-rate-applies-from-the-next-period` in
+  `test/integration/kura/tax_change_test.clj`).
 - Synthetic data, in memory only. No HTTP API, tenants, authentication or payments.
-- Not built yet: a mid-period tax change, usage reported late, expiring trials or
-  discounts.
+- Not built yet: usage reported late, expiring trials or discounts.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a cancellation that would empty a period already
   issued; a recorded date out of order or in the future. Not checked: that a plan has a
