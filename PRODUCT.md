@@ -47,11 +47,11 @@ ordinary web work and is kept thin.
    no code change, and that a past period still uses the rule in force then.
 4. Every invoice line can return a trace listing the facts and rules that produced it.
 5. Property-based tests hold for the ledger invariants (for example: lines sum to the
-   total; original invoice plus adjustments equals the recomputed invoice; exporting
-   and re-importing gives identical answers).
+   total; original invoice plus adjustments equals the recomputed invoice).
 6. Minimum safety and operations: customers are synthetic and no personal data or
-   secrets are in the repository; data lives in one local directory; export to a file
-   and re-import is the backup and restore path, and is covered by condition 5.
+   secrets are in the repository; data lives in one local directory. No export and
+   re-import is built: the data is synthetic and regenerated from seeds, and from
+   stage 2 backup and restore are the storage's own (Datomic's), not hand-built.
 7. A clean clone runs the tests and a demo with one command each, and the README
    walks through the design decisions.
 
@@ -182,6 +182,18 @@ fact that made it, and from there to its policy and lines as they stood. What we
 - The earlier issued amounts and credit entries behind an adjustment are not part of
   the read-back; a caller gets them by reading the period as of the issuing transaction.
 
+The fifth one [hypothesis, proposed 2026-12-05, awaiting agreement]: that a reader
+gets it in ten minutes. The four above were about whether the design works. The
+product's purpose is that an engineer reading the repository understands why this
+design suits Clojure and what was traded away, and nothing has tested that yet: the
+repository has no README and no demo.
+
+- How to check: write the README and the one-command demo (MVP exit 7), then have a
+  reader with no context (the author after a break, and a fresh AI session as a cheap
+  first pass) read for ten minutes and restate the design decisions and trade-offs.
+- What changes with the result: what the reader could not restate is cut or moved up;
+  if the code itself is what confuses, that part is restructured before stage 2.
+
 ## Scenarios
 
 | Scenario | State |
@@ -201,7 +213,8 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. Property-based tests for the ledger invariants (MVP exit 5).
+1. Property-based tests for the ledger invariants (MVP exit 5; in progress, PLAN.md).
+   Then: README and one-command demo (MVP exit 7; checks the fifth hypothesis).
    Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
 2. Remaining scenarios: S4, S5, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).
@@ -235,6 +248,11 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
   avoided because the refund fee is a loss to the business; credit is never granted
   by hand; credit needs no expiry because it is used on the next invoice. The
   existing `:refund` policy choice stays as built and is not extended.
+- Export and re-import dropped by the author on 2026-12-05: the ledger has no
+  reversing or destructive operation, so there is nothing an import must undo.
+  Assistant's note: immutability does not cover losing the storage itself; stage 1
+  accepts that because every story regenerates from its seed, and stage 2 must name
+  the storage-level backup when production storage is chosen.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or
