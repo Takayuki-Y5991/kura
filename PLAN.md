@@ -1,9 +1,8 @@
 # Issue 7: carried credit
 
-Status: purpose, goals and credit behaviour agreed by the author on 2026-12-05. The
-shape below was reviewed and agreed by the author on 2026-12-05 (credit rides on
-issued facts); implemented, pending the author's final check. Issues 1 to 6 are done; their conclusions are in ARCHITECTURE.md and
-PRODUCT.md.
+Status: done. Verdict and structure agreed by the author on 2026-12-05 and recorded
+in PRODUCT.md and ARCHITECTURE.md. Next: PRODUCT.md candidate 1, and name the next
+riskiest hypothesis.
 
 ## Purpose
 
@@ -40,8 +39,10 @@ much was applied; Stripe computes the balance from an immutable list of entries.
    invoice leaves a balance that reduces the period after.
 3. The credit balance and the amount due as known on an earlier date reproduce
    exactly after later credits, corrections and applications.
-4. The amount due names, under `:because`, each credit applied, and each credit names
-   the period, adjustment and policy that created it.
+4. The amount due names, under `:because`, each credit entry behind the balance, with
+   its period, recorded date and issued fact. Naming the policy and adjustment that
+   made a credit is carried over to the next issue, because issued facts keep no
+   reasons yet (agreed 2026-12-05).
 5. A downgrade that created a credit is corrected after the credit was spent: the
    test shows a new adjustment, no edited fact, and totals that reconcile.
 6. Generated stories issue and spend carried credits (tagged; a missing tag fails),

@@ -15,7 +15,8 @@ flowchart LR
   C -->|as-known date| L
   D -->|one database value as of that date| L
   L -->|plan changes, prices, tax rates, rounding rules as plain maps| O[kura.owed]
-  O -->|invoice: lines, subtotal, tax, total| C
+  L -->|issued amounts for the period; credit entries from every period| O
+  O -->|invoice: lines, subtotal, tax, total; adjustment: difference, credit applied, amount due| C
 ```
 
 The central idea: facts (what customers did) and rules (prices, tax rates) live in the
@@ -45,8 +46,8 @@ to each line and to the tax, under `:because`.
   The answer key is a second implementation of the billing rules (a day-by-day
   walk), so it catches the two disagreeing, not both being wrong the same way; the
   hand-written tests stay as the fixed reference. Each new rule or fact adds its
-  stories and its answer-key logic. A carried credit is never issued in a story until
-  carried credit is modelled.
+  stories and its answer-key logic. 250 seeds; the rarest tag (credit left over
+  after a use) rests on one seed, so check tag coverage after changing the generator.
 - Schema validation at the boundaries: Malli. [hypothesis, not yet used]
 - Property-based tests: test.check. [hypothesis, not yet used]
 
@@ -64,6 +65,13 @@ to each line and to the tax, under `:because`.
   on 2026-12-03. Consequence to keep in mind: an adjustment compares today's
   calculation with stored amounts, so a change in calculation logic shows up as an
   adjustment on past periods unless it is given an effective date.
+- Credit rides on issued facts (issue 7, agreed 2026-12-05). An issued fact says how
+  it was settled and how much credit it used; the balance is credit made minus credit
+  used, summed from one database value. No stored balance and no credit entity, so
+  credit moves only when something is issued: no manual grant, no expiry, no later
+  refund. Revisit by making credit its own entity if any of those is wanted. A
+  promotion such as "next month free" is a discount before tax (scenario S8), not
+  this credit.
 - Business logic is pure functions over data; storage stays in `kura.ledger`.
 - Ports and adapters, decided by the author on 2026-12-03. Three layers: core (pure
   domain logic), ports (what the core needs from outside, stated in domain terms),
@@ -102,5 +110,12 @@ to each line and to the tax, under `:because`.
   default is half up, per line. A line's amount is what the price charges, so with a
   tax-inclusive price the subtotal is not the sum of the lines; `total = subtotal +
   tax` always holds.
+- An adjustment needs the customer's credit entries from every period, not the period
+  alone. The amount due is a record only once issued: two open periods asked on the
+  same date each see the whole balance.
+- `:issued/credit-applied` is not checked when recorded; a wrong figure can drive the
+  balance below zero. Validate at the write boundary with the port.
+- Datomic Local fails a `:find` that names an entity both bare and inside a pull;
+  readers take the id through the pull.
 - An unknown rounding mode, tax level or tax treatment is not rejected when recorded
   and fails at calculation. Validate at the write boundary when Malli is introduced.

@@ -121,7 +121,7 @@ settled, and a later correction can reach back into a credit already spent.
   turns out to be needed, say so in ARCHITECTURE.md and treat credit as its own
   small ledger of entries instead of a derived figure.
 
-DRAFT verdict (issue 7; draft, awaiting the author's reading). Held as built. Credit is
+Verdict (agreed by the author, issue 7, 2026-12-05). Held as built. Credit is
 read off issued facts (`:issued/settled-as`, `:issued/credit-applied`) by one new
 reader, `ledger/credits`, from the same database value as everything else; the
 balance, credit applied and amount due are computed by `owed/adjustment`, a pure
@@ -161,8 +161,9 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. Carried credit applied to the next invoice (in progress, PLAN.md).
-   Then: issued invoices keep their lines and reasons; property-based tests.
+1. Issued invoices keep their lines and reasons, so a credit's trace reaches the
+   policy and adjustment that made it (carried over from issue 7); property-based
+   tests.
    Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
 2. Remaining scenarios: S4, S5, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).
