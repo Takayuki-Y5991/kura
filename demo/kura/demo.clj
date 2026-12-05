@@ -220,7 +220,8 @@
     (println "\n3. A backdated plan change")
     (println (format "   %s  recorded: %s moved to %s from %s"
                      (:recorded upgrade) customer (name (:plan upgrade)) (:from upgrade)))
-    (println "   July, both columns asked after that recording:")
+    (println "   The same question about July, asked after that recording, of the ledger")
+    (println "   as it was on two dates:")
     (side-by-side july-before july-after)
     (println (format "   %s  adjustment issued: %s - %s already issued:"
                      (on july-adjustment) (yen (:total july-after)) (yen (issued-total july-adjustment))))
@@ -246,14 +247,18 @@
     (println (format "     %s" (summary (inv downgrade))))
     (println (format "   %s  adjustment issued: %s - %s already issued:"
                      (on downgrade) (yen (:total (inv downgrade))) (yen (issued-total downgrade))))
-    (println (format "     %s (policy of %s, the plan paid under)"
-                     (settled downgrade) (name (get-in downgrade [:because :policy :plan]))))
+    (let [paid-under (name (get-in downgrade [:because :policy :plan]))]
+      (println (format "     %s. The policy is %s's:" (settled downgrade) paid-under))
+      (println (format "     September was paid under %s, the plan in force on its first day."
+                       paid-under)))
     (println (format "   %s  October issued: %s" (on october) (summary (inv october))))
     (println (format "     credit balance %s: %s" (yen (:credit-balance october)) (settled october)))
 
     (println "\n6. A cancellation")
     (println (format "   %s  recorded: %s cancels from %s (%s)"
                      (:recorded cancellation) customer (:from cancellation) (name (:reason cancellation))))
+    (println "   The rule: a cancellation keeps the paid month whole, with no refund and")
+    (println "   no credit. Months that start on or after it are not charged.")
     (println (format "   October, paid before the cancellation, as known %s:" (on october-after-cancel)))
     (println (format "     still %s" (summary (inv october-after-cancel))))
     (println (format "     %s: no refund and no credit" (settled october-after-cancel)))

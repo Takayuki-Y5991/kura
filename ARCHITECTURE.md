@@ -117,7 +117,8 @@ to each line and to the tax, under `:because`.
 - The fact and rule schema in `kura.ledger`. Everything depends on it, and changing
   it later means migrating stored data.
 - Recorded time can be set explicitly only in increasing order and never in the
-  future. Tests rely on this; live writes use the clock.
+  future. Tests rely on this; every write goes through `ledger/record!`, which always
+  sets the recorded time from its date argument, never from the clock.
 - Datomic Local rejects an as-of time later than the last transaction;
   `ledger/as-known` handles it by returning the current value.
 - Effective dates are calendar dates stored as UTC-midnight instants. A real rule
