@@ -251,7 +251,7 @@ What weakens it:
 - Not checked: that a plan has a price, or that a moved plan change stays on its side of a
   cancellation.
 
-The seventh one [hypothesis, proposed 2026-12-05, awaiting agreement]: that "the
+The seventh one [hypothesis, agreed as the thing to check on 2026-12-05]: that "the
 rules in force on the first day of the period apply to the whole period" survives the
 remaining scenarios. Prices, the tax rate and rounding are all chosen that way today,
 and it is what keeps an invoice a function of one date. A tax rate that changes
@@ -338,6 +338,9 @@ author's decision.
   in code (the one exception to "absence has no business meaning"), and no single
   entry-point function is added before the port; the demo and tests compose the
   question themselves.
+- Tax rate change mid-period (S4), decided by the author on 2026-12-05: the rate in
+  force on the first day of a period applies to the whole period, as with prices. A
+  period is not split.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

@@ -1,7 +1,6 @@
 # Issue 13: a tax rate that changes mid-period (S4)
 
-Status: purpose, goals and a proposed behaviour drafted 2026-12-05, awaiting the
-author's decision. Nothing built. Issues 1 to 12 are done; their conclusions are in
+Status: the author chose behaviour A on 2026-12-05; implementation is in progress. Issues 1 to 12 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
@@ -12,17 +11,17 @@ code. Today the code uses the rate of the period's first day and carries a comme
 saying the period should be split when S4 is built; nobody has decided that. This is
 the first check of the seventh riskiest hypothesis in PRODUCT.md.
 
-## How it behaves (proposal; the author's billing judgement is needed here)
+## How it behaves (A, decided by the author on 2026-12-05)
 
 Two real choices:
 
-- A (proposed). The rate in force on the first day of the period applies to the
+- A (chosen). The rate in force on the first day of the period applies to the
   whole period. A rate that changes mid-period applies from the next period. This is
   what the code does, it matches how prices already behave (decided 2026-12-05: a
   price rise applies from the next month), and it is how the overseas services work:
   tax is fixed when the invoice is made. An adjustment issued after the change, for
   a period that started before it, still uses that period's rate.
-- B. The period is split at the change: days before it are taxed at the old rate,
+- B (not chosen). The period is split at the change: days before it are taxed at the old rate,
   days after at the new one. This follows the idea that tax belongs to the day the
   service is provided. It makes every invoice line carry its own rate, and an
   invoice total depend on more than one date.
@@ -30,7 +29,7 @@ Two real choices:
 From memory, to be confirmed against documentation before building if B is wanted:
 Stripe and Chargebee apply the rate current when the invoice is created.
 
-## Goals under A (each checked by `clojure -M:test` in `kura/`)
+## Goals (each checked by `clojure -M:test` in `kura/`)
 
 1. A tax rate effective mid-period leaves that period's invoice unchanged and
    applies in full to the next period; a hand-written test shows both.
