@@ -142,6 +142,20 @@ What weakens it:
 - The balance is only as right as the `:issued/credit-applied` written by whoever
   issues; nothing checks it on write, so a wrong figure can drive it below zero.
 
+The fourth one [hypothesis, agreed as the thing to check on 2026-12-05]: that an issued
+invoice can keep its explanation without copying it. Today an issued fact holds three
+numbers; the lines and reasons exist only while the invoice is being computed. The
+claim "every invoice line can explain itself" must hold for what was actually issued,
+after the facts and rules behind it have been corrected, and after the calculation
+code has changed.
+
+- How to check: store each issued line with references to the facts and rules that
+  produced it, and read the explanation back as of the moment of issue (issue 8). See
+  whether it reads back exactly after a later correction.
+- What changes with the result: if references are not enough (a reason with no
+  entity behind it, or a read that needs a time condition per line), copy the reasons
+  into the issued fact as values and say in ARCHITECTURE.md what is duplicated.
+
 ## Scenarios
 
 | Scenario | State |
@@ -161,9 +175,8 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. Issued invoices keep their lines and reasons, so a credit's trace reaches the
-   policy and adjustment that made it (carried over from issue 7); property-based
-   tests.
+1. Issued invoices keep their lines and reasons (in progress, PLAN.md).
+   Then: property-based tests.
    Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
 2. Remaining scenarios: S4, S5, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).

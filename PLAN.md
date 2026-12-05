@@ -1,121 +1,100 @@
-# Issue 7: carried credit
+# Issue 8: issued invoices keep their lines and reasons
 
-Status: done. Verdict and structure agreed by the author on 2026-12-05 and recorded
-in PRODUCT.md and ARCHITECTURE.md. Next: PRODUCT.md candidate 1, and name the next
-riskiest hypothesis.
+Status: purpose and goals agreed by the author on 2026-12-05. The shape below was
+reviewed and agreed by the author on 2026-12-05; implementation is in progress. Issues 1 to 7 are done; their conclusions are in ARCHITECTURE.md and
+PRODUCT.md.
 
 ## Purpose
 
-A reader can follow money across periods: when a plan's policy carries an
-overpayment forward, the credit shows up against the next invoice, and both the
-amount due and the credit balance can be asked "as known on any date" with their
-reasons. This checks the third riskiest hypothesis in PRODUCT.md: that the
-one-database-value, pure-function design survives state that crosses periods.
-
-## How credit behaves (agreed 2026-12-05)
-
-Following the overseas services. Checked against the documentation of Stripe,
-Chargebee, Recurly and Zuora on 2026-12-05: all four apply credit after tax like a
-payment, cap it at the invoice amount, carry the rest, and record on the invoice how
-much was applied; Stripe computes the balance from an immutable list of entries.
-
-- A credit is created when an overpayment is settled under `:carry-credit`. It is a
-  recorded fact, like an issued amount. A `:refund` creates no credit.
-- Credit is applied to the invoice total, after tax. The invoice's lines, subtotal,
-  tax and total do not change; a separate figure, the amount due, is the total less
-  what was already issued and less the credit applied.
-- Credit is one balance per customer, used up to the amount due. What is left carries
-  on. The amount due is never negative. ("Oldest first" was dropped: with no expiry
-  the order changes no figure, and no service documents one.)
-- A later correction never edits a credit. If the corrected period now owes more or
-  less, the difference is settled by a new adjustment, and that may create a further
-  credit or a charge.
+A reader can pick any amount that was actually issued, months later, and see the
+lines it was made of and why: which plan change, price, tax rate, rounding rule and
+policy produced it, as they stood when it was issued. Today that explanation exists
+only at the moment of calculation, and an issued fact is three numbers typed in by
+the caller. This checks the fourth riskiest hypothesis in PRODUCT.md.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`)
 
-1. Settling an overpayment under `:carry-credit` records a credit; under `:refund`
-   it does not. A hand-written test shows both.
-2. The next period's amount due is reduced by the credit; a credit larger than the
-   invoice leaves a balance that reduces the period after.
-3. The credit balance and the amount due as known on an earlier date reproduce
-   exactly after later credits, corrections and applications.
-4. The amount due names, under `:because`, each credit entry behind the balance, with
-   its period, recorded date and issued fact. Naming the policy and adjustment that
-   made a credit is carried over to the next issue, because issued facts keep no
-   reasons yet (agreed 2026-12-05).
-5. A downgrade that created a credit is corrected after the credit was spent: the
-   test shows a new adjustment, no edited fact, and totals that reconcile.
-6. Generated stories issue and spend carried credits (tagged; a missing tag fails),
-   the answer key computes them independently, and all seeds match. The "carried
-   credit is never issued" shortcut in `kura.stories` is removed.
-7. The verdict on the third hypothesis is written in PRODUCT.md and read by the
+1. Issuing is one ledger operation that takes a computed adjustment and records it:
+   amounts, how it was settled, credit applied, its lines, and what produced each.
+   The caller no longer types figures, so the credit applied cannot exceed the
+   balance (closes a critical point in ARCHITECTURE.md).
+2. An issued amount reads back with its lines and reasons exactly as issued. A test
+   corrects a plan change and a price afterwards and shows the issued explanation
+   unchanged, while today's recomputed invoice differs.
+3. A credit's trace reaches the adjustment and the policy that made it (carried over
+   from issue 7).
+4. An issued fact recorded before this issue (amounts only) still reads back, with
+   no lines; nothing is migrated.
+5. Generated stories issue through the same operation, the answer key checks what
+   reads back, and all seeds match.
+6. The verdict on the fourth hypothesis is written in PRODUCT.md and read by the
    author.
 
 ## Not in this issue
 
-- Storing the lines and reasons of issued invoices; property-based tests with
-  test.check. Both follow this issue (PRODUCT.md candidate 1).
-- The ledger port, scenarios S4, S5, S8, usage pricing.
-- Credit that expires, credit granted by hand, paying a credit out as a refund later.
-- Payments. "Issued" stays the only record of what was charged.
+- Property-based tests with test.check (the next issue).
+- Export and re-import, invoice numbers, rendering an invoice as a document.
+- The full ledger port. Only the one write operation above is defined in domain
+  terms; the rest of the port waits as planned.
 
 ## Means
 
 ```mermaid
 flowchart LR
-  C[caller or test] -->|record! issued amount, NEW with how it was settled and credit applied| L[kura.ledger]
-  L --> D[(Datomic Local)]
-  D -->|as known on a date| L
-  L -->|issued for the period| A[kura.owed/adjustment]
-  L -->|NEW credit entries: every issued fact that made or used credit| A
-  A -->|difference, action, NEW credit balance, credit applied, amount due| C
+  C[caller or test] -->|as-known date| L[kura.ledger]
+  L -->|facts, rules, issued, credits| O[kura.owed]
+  O -->|adjustment with its invoice and reasons| C
+  C -->|NEW issue! the adjustment as computed| L
+  L -->|one transaction: amounts, settlement, lines as values; reasons as references| D[(Datomic Local)]
+  D -->|NEW read back: the issued fact, its lines, and each referenced fact and rule as of the issuing transaction| L
+  L -->|issued amount with lines and reasons, in the invoice's shape| C
 ```
 
-No stored balance and no new entity. The balance is the sum of the credit entries in
-one database value, so "as known on a date" needs nothing new.
+What is stored as a value and what as a reference:
 
-Schema additions (the critical point; additive, on the existing issued fact):
+- Values: what was computed. The amounts (as today), and the lines of the invoice the
+  amount was measured from (plan, days, amount). A computed figure has no entity to
+  point at, and it must survive a change of calculation code.
+- References: what already exists as a fact or rule. Each line points at its plan
+  change and its price; the issued fact points at the tax rate, the rounding rule and
+  the policy. Nothing is copied.
+- Read back "as issued": a referenced fact may be corrected later, so the reader
+  pulls each reference from the database value as of the issuing transaction. This
+  is the same mechanism as "as known on a date"; no query gains a time condition.
+- Not stored, because the same read gives them: the earlier issued amounts the
+  difference was measured against, and the credit entries behind the balance.
+
+Schema additions (the critical point; additive):
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `:issued/settled-as` | keyword | `:charge` `:refund` `:carry-credit`; how this amount was settled |
-| `:issued/credit-applied` | long | credit used against this amount, 0 or more |
-
-Every issued fact recorded from now on writes both. One without them predates the
-attributes and is read as making and using no credit.
-
-- Credit made: an issued fact settled as `:carry-credit` has a negative total; its
-  size is the credit.
-- Credit used: `:issued/credit-applied` on a later issued fact.
-- Balance = credit made minus credit used.
+| `:issued/lines` | ref, many, component | the lines of the invoice as known at issue |
+| `:issued-line/plan` `/days` `/amount` | keyword, long, long | the line as computed |
+| `:issued-line/plan-change` `/price` | ref | the fact and the rule behind the line |
+| `:issued/tax-rate` `:issued/policy` | ref | the rules behind the tax and the settlement |
+| `:issued/rounding` | ref | the rounding rule, when one was in force |
+| `:issued/rounding-mode` `/tax-level` | keyword | the rounding actually used, always written |
 
 Changed parts, each still with one purpose:
 
-- `kura.ledger`: `issued` also returns the two attributes; one new reader, `credits`,
-  returns the customer's credit entries across all periods, each with its period and
-  recorded date.
-- `kura.owed/adjustment`: takes `:credits`. When the difference is a charge, it
-  applies the balance up to the difference and returns `:credit-balance` (before
-  this adjustment), `:credit-applied` and `:due`; `:because` lists the credit entries behind the balance. The
-  invoice function does not change.
-- `kura.stories`: issue facts carry the two attributes; carried credits are issued
-  and spent; the answer key keeps its own balance.
+- `kura.ledger`: new `issue!` records a computed adjustment; `issued` reads each fact
+  back with its lines and reasons. Tests stop writing issued transactions by hand.
+- `kura.owed`: unchanged.
+- `kura.stories` and the answer-key test: an issue fact is recorded through `issue!`
+  from the adjustment the code computes, and the answer key checks what reads back.
 
 Decisions from the review (2026-12-05):
 
-1. Credit is not its own entity. It is read off issued facts, which keeps "what was
-   issued is the record" as the single source. The cost: a credit can only be made
-   or used by issuing something, which matches "never granted by hand".
-2. A correction after a credit was spent (goal 5) needs no special case: the period
-   is recomputed, the difference against everything issued is settled again, and
-   that issue makes or uses credit like any other.
-3. The amount due is computed when asked and becomes a record only when issued, as
-   with invoices today.
-4. A promotion such as "next month free" (raised by the author) is not this
-   credit. It is a discount: it must lower the taxable amount, where this credit is
-   applied after tax like a payment (Chargebee draws the same line between
-   promotional and refundable credits). It belongs to scenario S8. If a credit ever
-   has to be granted without an overpayment, it is issued as a credit note, an
-   issued fact with a new `:issued/settled-as` value, so the shape here still holds.
-5. Expected verdict on the hypothesis, to be confirmed by building it: holds, because
-   the balance is a sum over facts in one database value.
+1. The default rounding has no entity to point at. So the rounding used is always
+   written as two values, with a reference added when a rule existed. This is a
+   small, deliberate copy. The alternative is to record the default as a real rule
+   when a ledger is created and drop the default from code; cleaner, but it reverses
+   a decision of issue 6 and changes existing expectations, so it is not proposed.
+2. `issue!` records what it is given. It cannot know that the adjustment was computed
+   from the current database, so a stale one would be recorded as is. Computing and
+   issuing in one step belongs to the layer above the ledger, which comes with the
+   port before stage 2.
+3. `issue!` refuses an adjustment with nothing to settle (`:none`).
+4. Expected verdict, to be confirmed by building it: references are enough for facts
+   and rules; values are needed for computed figures and for the one reason with no
+   entity (the default rounding).
