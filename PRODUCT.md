@@ -251,6 +251,19 @@ What weakens it:
 - Not checked: that a plan has a price, or that a moved plan change stays on its side of a
   cancellation.
 
+The seventh one [hypothesis, proposed 2026-12-05, awaiting agreement]: that "the
+rules in force on the first day of the period apply to the whole period" survives the
+remaining scenarios. Prices, the tax rate and rounding are all chosen that way today,
+and it is what keeps an invoice a function of one date. A tax rate that changes
+mid-period (S4) and a discount that expires mid-period (S8) are the two cases that
+could force a period to be split.
+
+- How to check: decide and build S4, then S8 (issues 13 and 14), and see whether
+  either needs more than one rule of a kind inside a period.
+- What changes with the result: if a period must be split, the invoice gains
+  segments by rule as well as by plan change, and ARCHITECTURE.md says which rules
+  split a period and which do not.
+
 ## Scenarios
 
 | Scenario | State |
@@ -274,7 +287,8 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
-1. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
+1. Remaining scenarios: S4 (in progress, PLAN.md), then S8. Each scenario adds its
+   generated stories.
 2. Usage-based pricing fed by a stream of usage events (S6).
 3. Stage 2: HTTP API, tenants and authentication.
    First step: choose production storage, then run `test/integration` a second time
