@@ -1,7 +1,7 @@
 # Issue 11: README and one-command demo
 
-Status: purpose and goals drafted 2026-12-05, awaiting the author's agreement. Means
-not chosen yet. Issues 1 to 10 are done; their conclusions are in ARCHITECTURE.md and
+Status: purpose and goals agreed by the author on 2026-12-05; implementation is in
+progress. Issues 1 to 10 are done; their conclusions are in ARCHITECTURE.md and
 PRODUCT.md.
 
 ## Purpose
@@ -36,14 +36,13 @@ MVP exit 7, the last one open.
 - Publishing: a remote, CI, a licence. Decided when the author chooses to publish.
 - A rendered diagram image or a recorded terminal session; Mermaid and text only.
 
-## Open point for the author
+## MVP exit 6
 
 MVP exit 6 says "data lives in one local directory". Every run so far, tests and the
 planned demo, uses Datomic Local in memory, so no directory has ever been written.
-Proposal: the demo stays in memory (it must start clean on every run, because
-recorded dates only increase), and exit 6 is reworded to say that a persistent ledger
-is one Datomic Local directory, first exercised in stage 2. The alternative is a
-demo flag that writes to a `data/` directory.
+Decided by the author on 2026-12-05: the demo stays in memory (it must start clean on every run, because
+recorded dates only increase), and exit 6 now says that a persistent ledger is one Datomic
+Local directory, first exercised in stage 2.
 
 ## Means
 

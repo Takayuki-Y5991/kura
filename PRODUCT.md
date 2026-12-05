@@ -49,7 +49,8 @@ ordinary web work and is kept thin.
 5. Property-based tests hold for the ledger invariants (for example: lines sum to the
    total; original invoice plus adjustments equals the recomputed invoice).
 6. Minimum safety and operations: customers are synthetic and no personal data or
-   secrets are in the repository; data lives in one local directory. No export and
+   secrets are in the repository; a persistent ledger is one Datomic Local directory, first
+   exercised in stage 2; tests and the demo run in memory (agreed 2026-12-05). No export and
    re-import is built: the data is synthetic and regenerated from seeds, and from
    stage 2 backup and restore are the storage's own (Datomic's), not hand-built.
 7. A clean clone runs the tests and a demo with one command each, and the README
@@ -182,7 +183,7 @@ fact that made it, and from there to its policy and lines as they stood. What we
 - The earlier issued amounts and credit entries behind an adjustment are not part of
   the read-back; a caller gets them by reading the period as of the issuing transaction.
 
-The fifth one [hypothesis, proposed 2026-12-05, awaiting agreement]: that a reader
+The fifth one [hypothesis, agreed as the thing to check on 2026-12-05]: that a reader
 gets it in ten minutes. The four above were about whether the design works. The
 product's purpose is that an engineer reading the repository understands why this
 design suits Clojure and what was traded away, and nothing has tested that yet: the
