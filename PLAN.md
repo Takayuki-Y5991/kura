@@ -1,7 +1,8 @@
 # Issue 14: a trial or discount that expires (S8)
 
-Status: purpose, goals and a proposed behaviour drafted 2026-12-05, awaiting the
-author's decisions. Nothing built. Issues 1 to 13 are done; their conclusions are in
+Status: purpose, goals and behaviour agreed by the author on 2026-12-05. The means
+below are a diagram only, not built: the schema is a critical point, so the shape is
+reviewed before any code. Issues 1 to 13 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
@@ -13,10 +14,16 @@ correctly before and after the discount was recorded. This is the last open scen
 and the second check of the seventh riskiest hypothesis (that the rules of a
 period's first day apply to the whole period).
 
-## How it behaves (proposal; the author's billing judgement is needed on each point)
+## How it behaves (agreed 2026-12-05)
 
-From memory of the overseas services (Stripe coupons and trials, Chargebee
-coupons); to be confirmed against their documentation before the means are chosen.
+Checked against the documentation of Stripe, Chargebee and Recurly on 2026-12-05: all
+three take a percentage discount off before tax, apply it invoice by invoice and
+never to part of a period, discount proration lines at the active percentage, and
+do not re-discount an issued invoice (a credit note or refund is the only way).
+Stacking is a setting at Chargebee and Recurly, off by default at Recurly. They
+decide by the invoice's creation date; Kura decides by the period's first day, which
+is the same day when plans are paid in advance. Trials are a separate concept there;
+a 100 percent coupon for one period is Stripe's own documented example.
 
 1. A discount is a percentage off, recorded for one customer, with a first day and
    an end day. 100 percent is a free period. No fixed-amount discounts.
@@ -64,7 +71,61 @@ coupons); to be confirmed against their documentation before the means are chose
   trials counted in days, discounts that add up.
 - Usage pricing (S6), stage 2.
 
-## Means
+## Means (proposed shape; nothing built yet)
 
-To be written after the behaviour is agreed. The schema gains a fact and issued
-amounts gain a reference, so a diagram comes before code.
+```mermaid
+flowchart LR
+  C[caller] -->|record! NEW discount fact| A[kura.core]
+  A -->|NEW checks: percent 1 to 100, end after start, no issued period covered| A
+  A --> P{{kura.port: NEW fact shape, knowledge gains :discounts}}
+  P -.-> L[kura.adapter.datomic: NEW discount entity, issued fact references it]
+  A -->|plain maps, NEW :discounts| O[kura.core.owed/invoice]
+  O -->|each line reduced before rounding and before tax; :because names the discount| A
+```
+
+Schema additions (the critical point; additive):
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `:discount/customer` | ref | who it is for |
+| `:discount/percent` | long | 1 to 100 |
+| `:discount/effective-from` | instant | first day covered |
+| `:discount/until` | instant | first day no longer covered |
+| `:issued/discount` | ref | the discount behind an issued amount, when one applied |
+
+The fact at the port: `{:fact :discount :customer "c1" :percent 100 :from d :until d}`.
+Its natural key is customer and first day, like a plan change.
+
+The rule, in `kura.core.owed/invoice`: take the discounts whose dates cover the
+period's first day (`from` on or before it, `until` after it); the one that started
+latest applies. Each line's exact amount is multiplied by (100 - percent) / 100
+before the single rounding step, so a line still rounds once; tax is then computed
+on the reduced lines as today, exclusive or inclusive. The invoice's `:because`
+gains `:discount`. With 100 percent the lines stay, at zero.
+
+Changed parts, each still with one purpose:
+
+- `kura.port`: one fact shape; `knowledge` returns `:discounts`.
+- `kura.core`: the three refusals of goal 5.
+- `kura.core.owed/invoice`: the rule above. `adjustment` does not change.
+- `kura.adapter.datomic`: the entity, its reader, the reference on issued facts.
+- Stories: a discount event and its answer-key logic; a story built on purpose for
+  "credit left over after a use" replaces the tuned weights (goal 8).
+
+Points for the review:
+
+1. The end is stored as the first day no longer covered, the same half-open
+   convention as a period. "Next month free" for November is from 1 November until
+   1 December.
+2. The line shows only the amount charged. What was taken off is not stored; it can
+   be read from the price and the percentage under `:because`. Showing a separate
+   "discount" figure per line would be a second amount to keep consistent.
+3. A free period has an invoice with lines at zero and nothing to settle, so
+   nothing is issued for it (`issue!` refuses when there is nothing to settle). The
+   overseas services issue a zero invoice; Kura has no document to send, so it
+   records nothing.
+4. The discount check covers a correction too: a discount cannot be changed so that
+   it covers, or stops covering, a period already issued.
+5. Expected verdict on the seventh hypothesis, to be confirmed by building it:
+   holds. Neither S4 nor S8 needed a period to be split, because both were decided
+   to follow the first day of the period.
