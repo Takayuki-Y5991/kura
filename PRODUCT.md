@@ -263,7 +263,7 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
   back signs up again.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
-  day. [hypothesis, assistant's reading, to be confirmed] It bills like a
+  day. Confirmed by the author: it bills like a
   cancellation: the paid period is kept in full, no refund and no credit.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
