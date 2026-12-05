@@ -1,8 +1,7 @@
 # Issue 14: a trial or discount that expires (S8)
 
-Status: purpose, goals and behaviour agreed by the author on 2026-12-05. The means
-below are a diagram only, not built: the schema is a critical point, so the shape is
-reviewed before any code. Issues 1 to 13 are done; their conclusions are in
+Status: purpose, goals, behaviour and shape agreed by the author on 2026-12-05;
+implementation is in progress. Issues 1 to 13 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
@@ -47,7 +46,8 @@ a 100 percent coupon for one period is Stripe's own documented example.
 ## Goals (each checked by `clojure -M:test` in `kura/`)
 
 1. "Next month free": the month before and the month after are charged in full, the
-   free month has its lines at zero with the discount named, and nothing is due.
+   free month has its lines at zero with the discount named, nothing is due, and
+   it is issued as a record of zero that reads back with its discount.
 2. A partial discount (for example 20 percent for three months): each line and the
    tax are reduced, the figures are hand-computed in the test, and the fourth month
    is back to full.
@@ -71,7 +71,7 @@ a 100 percent coupon for one period is Stripe's own documented example.
   trials counted in days, discounts that add up.
 - Usage pricing (S6), stage 2.
 
-## Means (proposed shape; nothing built yet)
+## Means
 
 ```mermaid
 flowchart LR
@@ -112,18 +112,24 @@ Changed parts, each still with one purpose:
 - Stories: a discount event and its answer-key logic; a story built on purpose for
   "credit left over after a use" replaces the tuned weights (goal 8).
 
-Points for the review:
+Decisions from the review (2026-12-05):
 
 1. The end is stored as the first day no longer covered, the same half-open
-   convention as a period. "Next month free" for November is from 1 November until
-   1 December.
+   convention as a period. A discount's dates are counted from the contract date,
+   and so are the billing periods it meets (author's decision): a customer who
+   signs up on 15 October with one month free has the discount, and the first
+   period, from 15 October until 15 November. The caller already supplies the
+   period, so nothing changes in the calculation; the S8 tests use periods counted
+   from the contract date. With calendar-month periods the rule is unchanged: the
+   period whose first day is covered gets the discount.
 2. The line shows only the amount charged. What was taken off is not stored; it can
    be read from the price and the percentage under `:because`. Showing a separate
    "discount" figure per line would be a second amount to keep consistent.
-3. A free period has an invoice with lines at zero and nothing to settle, so
-   nothing is issued for it (`issue!` refuses when there is nothing to settle). The
-   overseas services issue a zero invoice; Kura has no document to send, so it
-   records nothing.
+3. A free period is issued as a record of zero (author's decision, 2026-12-05), as
+   the overseas services issue a zero invoice. `core/issue!` accepts an adjustment
+   with nothing to settle when the period has lines and nothing has been issued for
+   it yet; it is stored with its lines at zero, settled as `:none`, and names the
+   discount. Any other "nothing to settle" is still refused.
 4. The discount check covers a correction too: a discount cannot be changed so that
    it covers, or stops covering, a period already issued.
 5. Expected verdict on the seventh hypothesis, to be confirmed by building it:

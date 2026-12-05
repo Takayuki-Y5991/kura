@@ -340,6 +340,10 @@ author's decision.
 - Tax rate change mid-period (S4), decided by the author on 2026-12-05: the rate in
   force on the first day of a period applies to the whole period, as with prices. A
   period is not split.
+- Discounts (S8), decided by the author on 2026-12-05: a percentage for one customer
+  with a first and a last-plus-one day, counted from the contract date like the
+  billing period; whole periods only; before tax; one at a time; never on a period
+  already issued; a free period is issued as a record of zero.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or
