@@ -206,6 +206,19 @@ decided that this is a portfolio, a proof of ability, and that being judged from
 README alone in ten minutes is not a requirement: the README is an honest entry
 point and the repository is the evidence. The author did not do the timed reading.
 
+The sixth one [hypothesis, proposed 2026-12-05, awaiting agreement]: that the ledger
+can be put behind a port stated in domain terms, with nothing of Datomic showing
+through. Today callers hand Datomic transaction data to `record!`, corrections name
+entity ids, and each caller composes the question itself. Stage 2 puts an HTTP API on
+top; if the port cannot hide storage, the API inherits Datomic's shapes.
+
+- How to check: define the port (issue 12), move every test and the demo onto it, and
+  see whether any Datomic concept (entity id, transaction data, transaction time)
+  still has to cross it, and whether the open write-side critical points can be
+  refused at the port without the pure core learning about storage.
+- What changes with the result: whatever must leak is named in ARCHITECTURE.md as
+  part of the port on purpose, and the HTTP API is designed around it.
+
 ## Scenarios
 
 | Scenario | State |
@@ -230,7 +243,8 @@ Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
 1. Before stage 2: define the ledger port (a question function and write operations
-   in domain terms, with validation) and rename namespaces to core, port, adapter.
+   in domain terms, with validation) and rename namespaces to core, port, adapter
+   (in progress, PLAN.md).
 2. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).
 4. Stage 2: HTTP API, tenants and authentication.
