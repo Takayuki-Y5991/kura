@@ -1,7 +1,7 @@
 # Issue 12: the ledger port
 
-Status: purpose, goals and a proposed shape drafted 2026-12-05, awaiting the author's
-agreement. Nothing built. Issues 1 to 11 are done and stage 1 met the MVP exit; their
+Status: purpose, goals and shape agreed by the author on 2026-12-05; implementation is
+in progress. Issues 1 to 11 are done and stage 1 met the MVP exit; their
 conclusions are in ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
@@ -41,7 +41,7 @@ ARCHITECTURE.md are closed. This checks the sixth riskiest hypothesis in PRODUCT
   storage.
 - Scenarios S4, S6, S8. New billing behaviour of any kind.
 
-## Means (proposed shape; nothing built yet)
+## Means
 
 ```mermaid
 flowchart LR
@@ -77,7 +77,7 @@ rate and a rounding rule are (effective date); a cancellation is (customer,
 effective date). Moving a plan change to another day, which changes the key itself,
 is its own fact: `{:fact :plan-change-moved :customer "c1" :from old :to new}`.
 
-Points for the review:
+Decisions from the review (2026-12-05):
 
 1. Facts become maps, not the positional vectors the stories use today. Maps name
    their fields, validate cleanly and extend without breaking; the stories and their

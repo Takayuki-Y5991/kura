@@ -206,7 +206,7 @@ decided that this is a portfolio, a proof of ability, and that being judged from
 README alone in ten minutes is not a requirement: the README is an honest entry
 point and the repository is the evidence. The author did not do the timed reading.
 
-The sixth one [hypothesis, proposed 2026-12-05, awaiting agreement]: that the ledger
+The sixth one [hypothesis, agreed as the thing to check on 2026-12-05]: that the ledger
 can be put behind a port stated in domain terms, with nothing of Datomic showing
 through. Today callers hand Datomic transaction data to `record!`, corrections name
 entity ids, and each caller composes the question itself. Stage 2 puts an HTTP API on
