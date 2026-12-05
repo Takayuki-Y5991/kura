@@ -10,7 +10,9 @@
 (def modes [:half-up :half-even :down :up])
 (def tax-levels [:per-line :per-invoice])
 (def treatments [:exclusive :inclusive])
-(def all-tags (into #{:S1 :S2 :S3 :S7 :S9 :prepaid :default-rounding :credit-made :credit-used :credit-left-over}
+(def reasons [:customer-request :policy-violation])
+(def all-tags (into #{:S1 :S2 :S3 :S5 :S7 :S9 :S10 :returned :prepaid :default-rounding
+                      :credit-made :credit-used :credit-left-over}
                    (concat modes tax-levels treatments)))
 
 (defn- pick [^Random rng coll] (nth coll (.nextInt rng (count coll))))
@@ -28,6 +30,7 @@
     :policy (update state :policies conj {:plan a :action b :from c})
     (:sign-up :change) (update state :changes conj {:plan a :from b})
     :amend (update state :changes (partial mapv #(if (= a (:from %)) (assoc % :from b) %)))
+    :cancel (update state :cancellations conj {:reason a :from b})
     :issue (update-in state [:issued a] (fnil conj []) b)))
 
 ;; --- the answer key: the true plan on each day, then prepaid arithmetic ---
@@ -52,13 +55,19 @@
           (remove #(after? (:from %) day) entries)))
 
 (defn- expected-invoice
-  "The invoice, with :tags naming the rounding and tax treatments it used."
+  "The invoice, with :tags naming the rounding and tax treatments it used, and what a
+  cancellation did to it."
   [state start end]
   (let [days (take-while #(.isBefore ^LocalDate % end) (days-from start))
         price (fn [plan] (governing (filter #(= plan (:plan %)) (:prices state)) start))
         rule (governing (:roundings state) start)
         {:keys [mode level]} (or rule {:mode :half-up :level :per-line})
-        lines (vec (for [run (partition-by identity (map #(governing (:changes state) %) days))
+        ;; one timeline of plan changes and the cancellations known by the first day, a change
+        ;; winning a tie; a day governed by a cancellation has no plan
+        ended (remove #(after? (:from %) start) (:cancellations state))
+        timeline (concat ended (:changes state))
+        runs (partition-by identity (map #(governing timeline %) days))
+        lines (vec (for [run runs
                          :let [plan (:plan (first run))]
                          :when plan]
                      {:plan plan :days (count run)
@@ -74,7 +83,14 @@
         on-top (tax :exclusive 100)
         subtotal (- (reduce + (map :amount lines)) inside)]
     {:lines lines :subtotal subtotal :tax (+ inside on-top) :total (+ subtotal inside on-top)
-     :tags (cond-> (into #{mode level} (keys treated)) (nil? rule) (conj :default-rounding))}))
+     :tags (cond-> (into #{mode level} (keys treated))
+             (nil? rule) (conj :default-rounding)
+             ;; the sign-up starts every period's days, so only a cancellation can leave none
+             (empty? lines) (conj ({:customer-request :S5 :policy-violation :S10}
+                                   (:reason (governing ended start))))
+             (some (fn [{:keys [plan from]}]
+                     (and plan (some #(not (after? (:from %) from)) (:cancellations state))))
+                   (map first runs)) (conj :returned))}))
 
 (defn- credit-balance
   "Credit carried by everything issued so far, in every period, less credit applied."
@@ -122,12 +138,24 @@
        (after? today from) (conj :S1)
        (some #(after? (:from %) from) (:changes state)) (conj :S9))]))
 
-(defn- amend [rng state ^LocalDate signup ^LocalDate today]
-  (when-let [old (some->> (:changes state) (map :from) (remove #{signup}) vec not-empty (pick rng))]
-    (when-let [new (free-date rng state
-                              (latest (.plusDays signup 1) (.minusDays ^LocalDate old 6))
-                              (earliest today (.plusDays ^LocalDate old 6)))]
-      [[[:amend old new]] #{:S2}])))
+(defn- amend
+  "Moves a plan change by up to 6 days, never across a cancellation: that would turn a plan
+  change into a sign-up or back, which is not a correction."
+  [rng state ^LocalDate signup ^LocalDate today]
+  (when-let [^LocalDate old (some->> (:changes state) (map :from) (remove #{signup}) vec not-empty (pick rng))]
+    (let [cancelled (map :from (:cancellations state))]
+      (when-let [new (free-date rng state
+                                (reduce latest (latest (.plusDays signup 1) (.minusDays old 6))
+                                        (remove #(after? % old) cancelled))
+                                (reduce earliest (earliest today (.plusDays old 6))
+                                        (map #(.minusDays ^LocalDate % 1) (filter #(after? % old) cancelled))))]
+        [[[:amend old new]] #{:S2}]))))
+
+(defn- cancel
+  "A cancellation dated the day it is recorded, while the customer has a plan."
+  [rng state today]
+  (when (:plan (governing (concat (:cancellations state) (:changes state)) today))
+    [[[:cancel (pick rng reasons) today]] #{}]))
 
 (defn- future-price [rng state ^LocalDate today]
   (let [plan (pick rng plans)
@@ -158,11 +186,13 @@
   Facts: [:price plan yen from treatment] [:tax percent from] [:policy plan action from]
          [:rounding mode tax-level from]
          [:sign-up plan from] [:change plan from] [:amend old-from new-from]
+         [:cancel reason from]
          [:issue period-start {:subtotal :tax :total :settled-as :credit-applied
                                :lines [{:plan :days :amount}]}]
   An issue settles the adjustment as its action (:charge :refund :carry-credit); a charge
   applies the credit balance up to its total. Its lines are those of the invoice it was
-  measured from. An issue is always recorded alone."
+  measured from. An issue is always recorded alone. A cancellation is dated the day it is
+  recorded; a change dated on or after it is a new sign-up."
   [seed]
   (let [rng (Random. seed)
         jan (LocalDate/of 2026 1 1)
@@ -187,9 +217,11 @@
                  ;; an earlier answer must survive a later one that differs
                  (some #(apply not= (map :invoice %)) (vals (group-by :start key))) (conj :S7))}
         (let [today (.plusDays ^LocalDate today (between rng 1 12))
-              ;; issue weighted 3x: spending a carried credit, with some left over, needs several issues per story
-              [facts new-tags] (or (case (pick rng [:change :change :amend :future-price :rounding :issue :issue :issue])
+              ;; issue weighted 4x: spending a carried credit, with some left over, needs several issues per story
+              [facts new-tags] (or (case (pick rng [:change :change :amend :future-price :rounding :issue :issue :issue :issue
+                                                    :cancel])
                                      :change nil
+                                     :cancel (cancel rng state today)
                                      :amend (amend rng state signup today)
                                      :future-price (future-price rng state today)
                                      :rounding (rounding-rule rng state today)

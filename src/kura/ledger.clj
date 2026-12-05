@@ -83,6 +83,17 @@
    {:db/ident :issued/rounding-mode :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one}
    {:db/ident :issued/tax-level :db/valueType :db.type/keyword
+    :db/cardinality :db.cardinality/one}
+   ;; The cancellation behind an issued amount, when one decided it.
+   {:db/ident :issued/cancellation :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   ;; A customer's cancellation, dated the day it was made: reason :customer-request or
+   ;; :policy-violation, always written. Both bill the same way.
+   {:db/ident :cancellation/customer :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :cancellation/effective-from :db/valueType :db.type/instant
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :cancellation/reason :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one}])
 
 ;; shortcut: calendar dates are stored as UTC midnight, revisit when time zones matter
@@ -105,7 +116,7 @@
   Refuses an adjustment with nothing to settle."
   [conn recorded-on customer-id ^LocalDate period-start adjustment]
   (let [{:keys [action] {:keys [invoice policy]} :because} adjustment
-        {:keys [tax-rate rounding]} (:because invoice)]
+        {:keys [tax-rate rounding cancellation]} (:because invoice)]
     (when (contains? #{:none nil} action)
       (throw (ex-info (str "Nothing to issue: the adjustment's action is " (pr-str action))
                       {:customer-id customer-id :period-start period-start :action action})))
@@ -129,6 +140,7 @@
                        :issued/rounding-mode (:mode rounding)
                        :issued/tax-level (:tax-level rounding)}
                 policy (assoc :issued/policy (:id policy))
+                cancellation (assoc :issued/cancellation (:id cancellation))
                 (:id rounding) (assoc :issued/rounding (:id rounding)))])))
 
 (defn as-known
@@ -162,6 +174,22 @@
             db customer-id)
        (map (fn [[e plan from w1 w2]]
               {:id e :plan plan :from (->date from) :recorded (recorded w1 w2)}))))
+
+(defn cancellations
+  "Every cancellation for a customer in the given database value."
+  [db customer-id]
+  (->> (d/q '[:find ?e ?reason ?from ?w1 ?w2
+              :in $ ?cid
+              :where
+              [?c :customer/id ?cid]
+              [?e :cancellation/customer ?c]
+              [?e :cancellation/reason ?reason ?t1]
+              [?e :cancellation/effective-from ?from ?t2]
+              [?t1 :db/txInstant ?w1]
+              [?t2 :db/txInstant ?w2]]
+            db customer-id)
+       (map (fn [[e reason from w1 w2]]
+              {:id e :from (->date from) :reason reason :recorded (recorded w1 w2)}))))
 
 (defn prices
   "Every price rule in the given database value. :tax-treatment is present only when recorded."
@@ -233,7 +261,7 @@
 (defn- as-issued
   "An issued fact's lines and reasons in the shape `owed` produced them, each referenced fact
   and rule as it stood at the issuing transaction tx. Lines are in effective-date order."
-  [db customer-id tx {:issued/keys [lines tax-rate rounding policy rounding-mode tax-level]}]
+  [db customer-id tx {:issued/keys [lines tax-rate rounding policy cancellation rounding-mode tax-level]}]
   ;; shortcut: runs the readers on the database as of each issued fact and picks by id, so a read
   ;; costs several whole-table queries per fact; pull the referenced entities if reads get slow
   (let [then (d/as-of db tx)
@@ -251,15 +279,17 @@
                        :rounding (if rounding
                                    (pick (roundings then) rounding)
                                    {:mode rounding-mode :tax-level tax-level :default true})}
-                policy (assoc :policy (pick (policies then) policy)))}))
+                policy (assoc :policy (pick (policies then) policy))
+                cancellation (assoc :cancellation (pick (cancellations then customer-id) cancellation)))}))
 
 (defn issued
   "Everything issued to a customer for the period starting on the given date.
   :settled-as and :credit-applied are present only when recorded; :lines and :because
-  (tax rate, rounding, and the policy when one decided it) only when issued with `issue!`."
+  (tax rate, rounding, and the policy and cancellation when one decided it) only when issued
+  with `issue!`."
   [db customer-id ^LocalDate period-start]
   (->> (d/q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied
-                              :issued/tax-rate :issued/rounding :issued/policy
+                              :issued/tax-rate :issued/rounding :issued/policy :issued/cancellation
                               :issued/rounding-mode :issued/tax-level
                               {:issued/lines [:issued-line/plan :issued-line/days :issued-line/amount
                                               :issued-line/plan-change :issued-line/price]}])

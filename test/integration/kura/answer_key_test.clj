@@ -25,6 +25,8 @@
                  :plan-change/effective-from (inst b)}]
       :change [{:plan-change/customer [:customer/id customer] :plan-change/plan a
                 :plan-change/effective-from (inst b)}]
+      :cancel [{:cancellation/customer [:customer/id customer] :cancellation/reason a
+                :cancellation/effective-from (inst b)}]
       :amend (let [[id & more] (->> (ledger/plan-changes (d/db conn) customer)
                                     (filter #(= a (:from %)))
                                     (map :id))]
@@ -40,7 +42,8 @@
                                               :changes (ledger/plan-changes db customer)
                                               :prices (ledger/prices db)
                                               :tax-rates (ledger/tax-rates db)
-                                              :roundings (ledger/roundings db)})
+                                              :roundings (ledger/roundings db)
+                                              :cancellations (ledger/cancellations db customer)})
                       :issued (ledger/issued db customer start)
                       :policies (ledger/policies db)
                       :credits (ledger/credits db customer)})))

@@ -48,7 +48,7 @@ to each line and to the tax, under `:because`.
   walk), so it catches the two disagreeing, not both being wrong the same way; the
   hand-written tests stay as the fixed reference. Each new rule or fact adds its
   stories and its answer-key logic. 250 seeds; the rarest tag (credit left over
-  after a use) rests on one seed, so check tag coverage after changing the generator.
+  after a use) rests on three seeds, so check tag coverage after changing the generator.
 - Schema validation at the boundaries: Malli. [hypothesis, not yet used]
 - Property-based tests: test.check. [hypothesis, not yet used]
 
@@ -79,6 +79,13 @@ to each line and to the tax, under `:because`.
   back from the database value as of the issuing transaction, so nothing is copied
   and no query has a time condition. The one copy is the rounding used, because the
   default rounding has no entity. An issued fact from before issue 8 has amounts only.
+- Cancellation keeps the paid period (issue 9, author's decisions of 2026-12-05). A
+  cancellation is a fact with the day it was made and a reason (`:customer-request`
+  or `:policy-violation`); both bill the same. For a period, the latest cancellation
+  dated on or before its first day ends every earlier plan change; one dated inside
+  the period is ignored. No refund or credit arises, there is no reversal, and the
+  ledger has no notion of a billing cycle. The day service stops is not computed.
+  A downgrade still prorates; only cancellation keeps the whole period.
 - Business logic is pure functions over data; storage stays in `kura.ledger`.
 - Ports and adapters, decided by the author on 2026-12-03. Three layers: core (pure
   domain logic), ports (what the core needs from outside, stated in domain terms),
@@ -130,5 +137,12 @@ to each line and to the tax, under `:because`.
   reads get slow.
 - Datomic Local fails a `:find` that names an entity both bare and inside a pull;
   readers take the id through the pull.
+- A cancellation is meant to be recorded on the day it is made. One recorded late,
+  dated before a period already issued, empties that period and creates an
+  overpayment; so does amending a returning sign-up to before the cancellation. The
+  ledger does not forbid either; the stories avoid them. Check at the write port.
+- A plan change dated on or after a cancellation counts as a new sign-up even if
+  recorded before it. Harmless while plan changes apply at once; if scheduled plan
+  changes are added, sign-up must become its own fact.
 - An unknown rounding mode, tax level or tax treatment is not rejected when recorded
   and fails at calculation. Validate at the write boundary when Malli is introduced.

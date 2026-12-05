@@ -3,7 +3,7 @@
   (:require [clojure.test :refer [deftest is]]
             [kura.stories :as stories]))
 
-;; 250, not 50: :credit-left-over first appears at seed 230
+;; 250, not 50: :credit-left-over appears on 3 seeds, the first at 81
 (def seeds (range 250))
 
 (deftest same-seed-same-story
@@ -17,3 +17,9 @@
 
 (deftest every-scenario-is-covered
   (is (= stories/all-tags (into #{} (mapcat (comp :tags stories/story)) seeds))))
+
+(deftest a-period-a-cancellation-emptied-settles-nothing
+  (doseq [seed seeds
+          answer (:answers (stories/story seed))
+          :when (empty? (get-in answer [:invoice :lines]))]
+    (is (= :none (get-in answer [:adjustment :action])) (str "seed " seed))))

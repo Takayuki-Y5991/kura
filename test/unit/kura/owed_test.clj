@@ -1,5 +1,5 @@
 (ns kura.owed-test
-  "kura.owed on plain maps, no database: rounding rules and tax treatment."
+  "kura.owed on plain maps, no database: rounding rules, tax treatment, credit and cancellation."
   (:require [clojure.test :refer [deftest is testing]]
             [kura.owed :as owed])
   (:import (java.time LocalDate)))
@@ -116,3 +116,78 @@
     (is (= {:subtotal -500 :tax -50 :total -550 :action :carry-credit
             :credit-balance 500 :credit-applied 0 :due 0}
            (with-credits [{:subtotal 1500 :tax 150 :total 1650}] [(made 500)])))))
+
+(defn- billed
+  "The invoice for [start end) as figures, and the cancellation it names. Plan :p is 3100 a
+  month and :q 6200, tax 10% on top: 100 and 200 a day in March (31 days)."
+  [start end changes cancellations]
+  (let [inv (owed/invoice {:start (date start) :end (date end) :changes changes
+                           :prices [{:plan :p :yen 3100 :from jan :tax-treatment :exclusive}
+                                    {:plan :q :yen 6200 :from jan :tax-treatment :exclusive}]
+                           :tax-rates [{:percent 10 :from jan}]
+                           :cancellations cancellations})]
+    (merge (select-keys inv [:subtotal :tax :total])
+           {:lines (mapv #(dissoc % :because) (:lines inv))}
+           (select-keys (:because inv) [:cancellation]))))
+
+(defn- on [plan from] {:plan plan :from (date from)})
+(defn- cancel
+  ([from] (cancel from :customer-request))
+  ([from reason] {:from (date from) :reason reason}))
+
+(def ^:private signed-up [(on :p "2026-03-01")])
+(def ^:private empty-invoice {:lines [] :subtotal 0 :tax 0 :total 0})
+
+(deftest a-cancellation-keeps-the-paid-period-and-ends-the-next
+  (testing "cancelled 15 March: March is unchanged, 31 days of :p = 3100 + 310"
+    (is (= {:lines [{:plan :p :days 31 :amount 3100}] :subtotal 3100 :tax 310 :total 3410}
+           (billed "2026-03-01" "2026-04-01" signed-up [(cancel "2026-03-15")])
+           (billed "2026-03-01" "2026-04-01" signed-up nil))))
+  (testing "April has no lines and nothing to pay, and names the cancellation"
+    (is (= (assoc empty-invoice :cancellation (cancel "2026-03-15"))
+           (billed "2026-04-01" "2026-05-01" signed-up [(cancel "2026-03-15")]))))
+  (testing "cancelled on 1 April, the day April starts: April is emptied, March is untouched"
+    (is (= (assoc empty-invoice :cancellation (cancel "2026-04-01"))
+           (billed "2026-04-01" "2026-05-01" signed-up [(cancel "2026-04-01")])))
+    (is (= (billed "2026-03-01" "2026-04-01" signed-up nil)
+           (billed "2026-03-01" "2026-04-01" signed-up [(cancel "2026-04-01")])))))
+
+(deftest a-sign-up-after-a-cancellation
+  (let [cancelled [(cancel "2026-03-15")]]
+    (testing "after the paid period: charged from its own date, :q 15 of April's 30 days = 3100 + 310"
+      (is (= {:lines [{:plan :q :days 15 :amount 3100}] :subtotal 3100 :tax 310 :total 3410
+              :cancellation (cancel "2026-03-15")}
+             (billed "2026-04-01" "2026-05-01" (conj signed-up (on :q "2026-04-16")) cancelled))))
+    (testing "inside the paid period: a plan change there, :p 20 days (2000) + :q 11 days (2200) = 4200 + 420"
+      (is (= {:lines [{:plan :p :days 20 :amount 2000} {:plan :q :days 11 :amount 2200}]
+              :subtotal 4200 :tax 420 :total 4620}
+             (billed "2026-03-01" "2026-04-01" (conj signed-up (on :q "2026-03-21")) cancelled))))
+    (testing "and the next period is :q in full, 6200 + 620"
+      (is (= {:lines [{:plan :q :days 30 :amount 6200}] :subtotal 6200 :tax 620 :total 6820
+              :cancellation (cancel "2026-03-15")}
+             (billed "2026-04-01" "2026-05-01" (conj signed-up (on :q "2026-03-21")) cancelled))))))
+
+(deftest a-termination-bills-like-a-cancellation
+  (doseq [[start end changes] [["2026-03-01" "2026-04-01" signed-up]
+                               ["2026-04-01" "2026-05-01" signed-up]
+                               ["2026-04-01" "2026-05-01" (conj signed-up (on :q "2026-04-16"))]]
+          :let [figures #(dissoc % :cancellation)
+                request (billed start end changes [(cancel "2026-03-15")])
+                violation (billed start end changes [(cancel "2026-03-15" :policy-violation)])]]
+    (is (= (figures request) (figures violation)) start)
+    (is (= (some-> (:cancellation request) (assoc :reason :policy-violation)) (:cancellation violation)) start)))
+
+(deftest two-cancellations-with-a-sign-up-between
+  (let [changes (conj signed-up (on :q "2026-04-16"))
+        both [(cancel "2026-03-10") (cancel "2026-05-10")]]
+    (testing "April: back on :q from 16 April, 15 of 30 days = 3100 + 310, after the first"
+      (is (= {:lines [{:plan :q :days 15 :amount 3100}] :subtotal 3100 :tax 310 :total 3410
+              :cancellation (cancel "2026-03-10")}
+             (billed "2026-04-01" "2026-05-01" changes both))))
+    (testing "May: the second cancellation is inside the period, so :q in full, 6200 + 620"
+      (is (= {:lines [{:plan :q :days 31 :amount 6200}] :subtotal 6200 :tax 620 :total 6820
+              :cancellation (cancel "2026-03-10")}
+             (billed "2026-05-01" "2026-06-01" changes both))))
+    (testing "June: the second cancellation ends :q, nothing to pay"
+      (is (= (assoc empty-invoice :cancellation (cancel "2026-05-10"))
+             (billed "2026-06-01" "2026-07-01" changes both))))))

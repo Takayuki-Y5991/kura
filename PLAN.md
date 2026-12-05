@@ -1,8 +1,8 @@
 # Issue 9: cancellation (S5) and termination for a policy violation (S10)
 
 Status: purpose, behaviour and goals follow the author's decisions of 2026-12-05. The
-shape below was reviewed and agreed by the author on 2026-12-05; implementation is in
-progress. Issues 1 to 8 are done; their conclusions are in
+shape below was reviewed and agreed by the author on 2026-12-05; implemented, pending the
+author's final check. Issues 1 to 8 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md. The property-test plan is kept in git (d6a626c) and
 follows this issue.
 
@@ -75,12 +75,14 @@ whole. The ledger needs no notion of a billing cycle for this.
 
 Changed parts, each still with one purpose:
 
-- `kura.ledger`: the two attributes and one reader, `cancellations`.
+- `kura.ledger`: the four attributes and one reader, `cancellations`; `issue!` and
+  `issued` write and read `:issued/cancellation` like the other references.
 - `kura.owed/invoice`: takes `:cancellations` and applies the rule above. The
   adjustment and credit code does not change: an empty invoice with nothing issued
   is simply `:none`.
-- `kura.stories`: a cancellation fact and event, the S5 tag, and the same rule in the
-  answer key.
+- `kura.stories`: a cancellation fact and event, the S5, S10 and `:returned` tags, and
+  the same rule in the answer key. A correction (`:amend`) never moves a plan change
+  across a cancellation, which would turn it into a sign-up or back.
 
 Decisions from the review (2026-12-05):
 

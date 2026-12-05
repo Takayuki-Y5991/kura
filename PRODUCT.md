@@ -202,22 +202,20 @@ repository has no README and no demo.
 | S2 correction of a correction | covered by test |
 | S3 future price change | covered by test |
 | S4 tax rate changes mid-period | open |
-| S5 cancellation at the end of the paid period (no reversal) | open |
+| S5 cancellation at the end of the paid period (no reversal) | covered by test and generated stories |
 | S6 usage reported late | open |
 | S7 reproduce an invoice as issued | covered by test |
 | S8 trial or discount that expires, including "next month free" | open |
 | S9 changes recorded out of order | covered by generated stories |
-| S10 termination by the company for a policy violation, mid-period | open |
+| S10 termination by the company for a policy violation, mid-period | covered by test and generated stories |
 
 Prepaid adjustments (upgrade charged at once, downgrade refunded or carried per the
 paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. S5, cancellation and its reversal (MVP exit 1; in progress, PLAN.md). Put first by
-   the author on 2026-12-05 so the property tests cover the complete fact set.
-   Then: property-based tests (MVP exit 5; goals drafted in commit d6a626c's PLAN.md),
-   then README and one-command demo (MVP exit 7; checks the fifth hypothesis).
+1. Property-based tests for the ledger invariants (MVP exit 5; in progress, PLAN.md).
+   Then: README and one-command demo (MVP exit 7; checks the fifth hypothesis).
    Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
 2. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).
