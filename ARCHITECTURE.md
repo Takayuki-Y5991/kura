@@ -50,7 +50,10 @@ to each line and to the tax, under `:because`.
   stories and its answer-key logic. 250 seeds; the rarest tag (credit left over
   after a use) rests on three seeds, so check tag coverage after changing the generator.
 - Schema validation at the boundaries: Malli. [hypothesis, not yet used]
-- Property-based tests: test.check. [hypothesis, not yet used]
+- Property-based tests: test.check 1.1.3, test-only (issue 10). Properties of
+  `owed/invoice` and `owed/adjustment` run on small generated maps and shrink; ledger
+  properties run over the seeded stories and name the seed. The adjustment properties
+  assume credit used never exceeds credit made.
 
 ## Constraints and things we will not do
 

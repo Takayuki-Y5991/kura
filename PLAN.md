@@ -1,9 +1,7 @@
 # Issue 10: property-based tests for the ledger invariants
 
-Status: purpose and goals shown to the author on 2026-12-05 and taken as agreed when
-the author put S5 first and then said to continue; implementation is in progress.
-Issues 1 to 9 are done; their conclusions are in ARCHITECTURE.md and
-PRODUCT.md.
+Status: done, agreed by the author on 2026-12-05. No property failed on the code as
+it stood. Recorded in ARCHITECTURE.md.
 
 ## Purpose
 

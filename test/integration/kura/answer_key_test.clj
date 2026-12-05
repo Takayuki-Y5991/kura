@@ -33,7 +33,7 @@
                (assert (and id (nil? more)) (str "exactly one plan change must start on " a))
                [[:db/add id :plan-change/effective-from (inst b)]]))))
 
-(defn- adjustment
+(defn adjustment
   "The adjustment today's code computes for [start end) as known on the date."
   [conn known-on start end]
   (let [db (ledger/as-known conn known-on)]
@@ -50,7 +50,7 @@
 
 (defn- without-reasons [lines] (mapv #(dissoc % :because) lines))
 
-(defn- load!
+(defn load!
   "A fresh ledger with the story recorded. An issue fact, always recorded alone, issues what
   the code computes for its month; its expected figures are checked on read-back."
   [story]
