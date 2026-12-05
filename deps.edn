@@ -1,0 +1,10 @@
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        com.datomic/local {:mvn/version "1.0.301"}}
+ :aliases
+ {;; REPL (Calva jack-in): test paths without :main-opts, which would run the tests instead
+  :dev {:extra-paths ["test/unit" "test/integration"]}
+  :test {:extra-paths ["test/unit" "test/integration"]
+         :extra-deps {io.github.cognitect-labs/test-runner
+                      {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
+         :main-opts ["-m" "cognitect.test-runner"]}}}

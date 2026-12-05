@@ -1,0 +1,90 @@
+(ns kura.owed
+  "Pure billing arithmetic: facts and rules in, an invoice out. No database, no clock."
+  (:import (java.math RoundingMode)
+           (java.time.temporal ChronoUnit)))
+
+(defn- days [a b] (.between ChronoUnit/DAYS a b))
+(defn- later [a b] (if (pos? (compare a b)) a b))
+(defn- earlier [a b] (if (neg? (compare a b)) a b))
+
+(defn- in-force
+  "The rule with the latest :from that is not after date."
+  [rules date]
+  (->> rules (remove #(pos? (compare (:from %) date))) (sort-by :from) last))
+
+(def ^:private default-rounding
+  "Used when no rounding rule is in force."
+  {:mode :half-up :tax-level :per-line :default true})
+
+(def ^:private modes
+  {:half-up RoundingMode/HALF_UP :half-even RoundingMode/HALF_EVEN
+   :down RoundingMode/DOWN :up RoundingMode/UP})
+
+(defn- to-yen
+  "An exact amount (integer or ratio) rounded to whole yen by the mode."
+  [x mode]
+  (if (ratio? x)
+    (long (.divide (bigdec (numerator x)) (bigdec (denominator x)) 0 ^RoundingMode (modes mode)))
+    (long x)))
+
+(defn invoice
+  "Invoice for the half-open period [start end).
+  changes:   [{:plan keyword :from LocalDate}]
+  prices:    [{:plan keyword :yen monthly-yen :from LocalDate :tax-treatment keyword}]
+  tax-rates: [{:percent long :from LocalDate}]
+  roundings: [{:mode keyword :tax-level keyword :from LocalDate}]
+  Prices, tax and rounding are those in force on the first day of the period.
+  Amounts stay exact until one rounding step; an :inclusive price carves its tax out,
+  any other price adds it on top.
+  Each line, and the tax, carries under :because the exact inputs that produced it."
+  [{:keys [start end changes prices tax-rates roundings]}]
+  (let [period-days (days start end)
+        rounding (or (in-force roundings start) default-rounding)
+        round #(to-yen % (:mode rounding))
+        price (fn [plan] (in-force (filter #(= plan (:plan %)) prices) start))
+        lines (vec (for [[{:keys [plan from] :as change} nxt] (partition 2 1 [nil] (sort-by :from changes))
+                         :let [n (days (later from start) (earlier (or (:from nxt) end) end))
+                               rule (price plan)]
+                         :when (pos? n)]
+                     {:plan plan :days n :amount (round (/ (* (:yen rule) n) period-days))
+                      :because {:plan-change change :price rule}}))
+        ;; shortcut: one tax rate per period, split the period when S4 (mid-period change) is built
+        rate (in-force tax-rates start)
+        percent (:percent rate)
+        inclusive? #(= :inclusive (get-in % [:because :price :tax-treatment]))
+        exact-tax #(/ (* (:amount %) percent) (if (inclusive? %) (+ 100 percent) 100))
+        tax-on (fn [lines] (case (:tax-level rounding)
+                             :per-line (reduce + (map (comp round exact-tax) lines))
+                             :per-invoice (round (reduce + (map exact-tax lines)))))
+        added (tax-on (remove inclusive? lines))
+        tax (+ added (tax-on (filter inclusive? lines)))
+        total (+ (reduce + (map :amount lines)) added)]
+    {:lines lines :subtotal (- total tax) :tax tax :total total
+     :because {:tax-rate rate :rounding rounding}}))
+
+(defn adjustment
+  "What to settle for a period now: the invoice as currently known, minus everything
+  already issued for that period. Issued amounts are taken as recorded; they are not
+  recomputed. An overpayment follows the policy of the plan the period was paid under,
+  which is the plan in force on its first day.
+  invoice:  result of `invoice`
+  issued:   [{:subtotal :tax :total}]
+  policies: [{:plan keyword :on-overpayment keyword :from LocalDate}]
+  credits:  [{:kind :made|:used :amount positive-long}], the customer's, from every period
+  Credit is applied after tax, like a payment, up to a charge: :credit-balance is the
+  balance before this adjustment, :due the charge less :credit-applied. The subtotal,
+  tax and total are the difference before credit."
+  [{:keys [start invoice issued policies credits]}]
+  (let [minus (fn [k] (- (k invoice) (reduce + (map k issued))))
+        difference (minus :total)
+        paid-under (:plan (first (:lines invoice)))
+        policy (in-force (filter #(= paid-under (:plan %)) policies) start)
+        balance (reduce + (map #(case (:kind %) :made (:amount %) :used (- (:amount %))) credits))
+        applied (if (pos? difference) (min balance difference) 0)]
+    (cond-> {:subtotal (minus :subtotal) :tax (minus :tax) :total difference
+             :action (cond (pos? difference) :charge
+                           (zero? difference) :none
+                           :else (:on-overpayment policy))
+             :credit-balance balance :credit-applied applied :due (- (max difference 0) applied)
+             :because {:invoice invoice :issued issued :credits credits}}
+      (neg? difference) (assoc-in [:because :policy] policy))))

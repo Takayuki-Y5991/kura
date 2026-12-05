@@ -1,0 +1,7 @@
+{
+  "calva.outputDestinations": {
+    "evalResults": "repl-window",
+    "evalOutput": "repl-window",
+    "otherOutput": "repl-window"
+  }
+}

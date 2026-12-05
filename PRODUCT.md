@@ -1,0 +1,207 @@
+# Kura (working title)
+
+Status: draft, awaiting agreement. Items marked [hypothesis] are guesses, not decisions.
+
+## Theme
+
+A subscription billing ledger in which every fact is immutable and dated twice (when
+it took effect, and when we recorded it), the price plans and tax rates are stored as
+data, and every invoice line can explain how it was produced.
+
+In one sentence: "Ask what a customer should have been charged for any period, as we
+knew it on any date, and get the reasoning with the answer."
+
+## Purpose and audience (and who it is not for)
+
+- The author, as a learner: reach working fluency in the things Clojure does
+  unusually well (immutable facts, time-travel queries, rules as data, REPL-driven
+  development).
+- An engineer reading the repository as a portfolio piece: understand within ten
+  minutes why this design suits Clojure and what trade-offs were made.
+
+Not for: real billing, payment processing, tax compliance. The pricing and tax rules
+in it are worked examples.
+
+## Stages
+
+1. Core ledger (the MVP below): the billing engine as a library with tests and a demo.
+2. Service: an HTTP API with multiple tenants and authentication, so it stands as a
+   small billing SaaS.
+3. Product surface: browser view, renewal and payment-retry workflows.
+
+The complexity is meant to come from the billing domain itself (mid-cycle changes,
+backdated corrections, proration, usage pricing, rule changes over time), because
+that is where Clojure has something to show. The service shell in stage 2 is
+ordinary web work and is kept thin.
+
+## MVP exit (conditions for calling it presentable)
+
+1. Sign-ups, plan changes, cancellations and corrections are recorded as immutable
+   facts, each with an effective time and a recorded time.
+2. A query returns what a customer owes for a period "as known on date Y". A test
+   shows that a backdated plan change alters today's answer for last month and yields
+   an adjustment line, while the "as known before the correction" answer still equals
+   the original invoice.
+3. Price plans and the consumption tax rate are stored as data with their own
+   effective dates. A test shows that changing the rule data changes the result with
+   no code change, and that a past period still uses the rule in force then.
+4. Every invoice line can return a trace listing the facts and rules that produced it.
+5. Property-based tests hold for the ledger invariants (for example: lines sum to the
+   total; original invoice plus adjustments equals the recomputed invoice; exporting
+   and re-importing gives identical answers).
+6. Minimum safety and operations: customers are synthetic and no personal data or
+   secrets are in the repository; data lives in one local directory; export to a file
+   and re-import is the backup and restore path, and is covered by condition 5.
+7. A clean clone runs the tests and a demo with one command each, and the README
+   walks through the design decisions.
+
+## Riskiest hypothesis
+
+The first one is settled. The worry was that this would be ordinary record-keeping in
+an unusual language. The design answers it: facts and rules share one database, so
+an invoice as issued on any date is reproduced from one database value with no time
+condition in any query (scenarios S2 and S7, covered by tests).
+
+The second one, settled by issue 6: that rule logic can be data too. Before it, only
+rule parameters (prices, tax rates) were data; how to prorate, how to round and which
+date selects a price were code. If expressing those as data produces a private programming language nobody can
+read, "rules as data" stays at parameters and the project's second claim is weaker.
+
+- How to check: express two real variations as data (daily proration versus none;
+  price applies at renewal versus immediately) and see whether the rule data stays
+  readable beside the equivalent code.
+- What changes with the result: if it does not, keep logic in code, select between
+  named strategies by data, and say so plainly in the README.
+
+Verdict (agreed by the author, issue 6, 2026-12-05). The check used
+two other variations, rounding and tax-inclusive prices, because the two above were
+dropped (see PLAN.md). One price and the rounding rule, as recorded:
+
+```clojure
+{:price/plan :basic :price/monthly-yen 1000 :price/tax-treatment :inclusive
+ :price/effective-from #inst "2026-11-01"}
+{:rounding/mode :down :rounding/tax-level :per-invoice
+ :rounding/effective-from #inst "2026-11-01"}
+```
+
+The lines of `kura.owed` they select between:
+
+```clojure
+(def ^:private modes
+  {:half-up RoundingMode/HALF_UP :half-even RoundingMode/HALF_EVEN
+   :down RoundingMode/DOWN :up RoundingMode/UP})
+
+exact-tax #(/ (* (:amount %) percent) (if (inclusive? %) (+ 100 percent) 100))
+tax-on (fn [lines] (case (:tax-level rounding)
+                     :per-line (reduce + (map (comp round exact-tax) lines))
+                     :per-invoice (round (reduce + (map exact-tax lines)))))
+```
+
+- Became data: which named strategy applies (one of four rounding modes, one of two
+  tax levels, and per price one of two tax treatments), each with its own effective
+  date and full history. A past period keeps the choice of its time, and an invoice
+  as known on any date reproduces (covered by tests and generated stories).
+- Stayed code: the formulas. Carving tax out of a price, when tax is rounded, and the
+  rounding itself (Java's `RoundingMode`). A fifth way to round or a different tax
+  formula still needs a code change.
+- So the hypothesis did not hold in its strong form: rule logic did not become data.
+  What holds is "strategies in code, chosen by data", and the rule data reads as
+  plainly as a price. Per the line above, keep logic in code and say so in the README.
+
+The third one [hypothesis, agreed as the thing to check on 2026-12-05]: that the design
+survives money that carries across periods. So far a period's invoice depends on that
+period alone, which is why one database value and one pure function reproduce it. A
+carried credit makes what is due in one period depend on how earlier periods were
+settled, and a later correction can reach back into a credit already spent.
+
+- How to check: build carried credit (issue 7) and see whether "as known on any date"
+  and the trace still come from one database value and pure functions, with no
+  stored running balance to keep in step.
+- What changes with the result: if a stored balance or a time condition in a query
+  turns out to be needed, say so in ARCHITECTURE.md and treat credit as its own
+  small ledger of entries instead of a derived figure.
+
+DRAFT verdict (issue 7; draft, awaiting the author's reading). Held as built. Credit is
+read off issued facts (`:issued/settled-as`, `:issued/credit-applied`) by one new
+reader, `ledger/credits`, from the same database value as everything else; the
+balance, credit applied and amount due are computed by `owed/adjustment`, a pure
+function. No balance is stored, no entity was added, and no query has a time
+condition (recorded time is only read, to report when each entry was recorded). Tests show the balance and amount due as known on earlier dates reproducing
+after later credits, uses and a correction to a spent credit, and `:because` naming
+each credit entry with its period, recording date and the issued fact behind it.
+What weakens it:
+
+- A period's adjustment now needs the customer's credit entries from every period,
+  not that period alone. Reproduction still holds, but the input grows with the
+  customer's history.
+- The amount due is not additive across periods asked on one date: until one is
+  issued, two open periods each see the whole balance. Only issuing records a use
+  (as agreed: the amount due is a record only once issued).
+- The trace stops at the issued fact. It does not name the policy or the reasons
+  that made a credit, because issued facts keep no reasons (the next candidate).
+- The balance is only as right as the `:issued/credit-applied` written by whoever
+  issues; nothing checks it on write, so a wrong figure can drive it below zero.
+
+## Scenarios
+
+| Scenario | State |
+|---|---|
+| S1 backdated plan change | covered by test |
+| S2 correction of a correction | covered by test |
+| S3 future price change | covered by test |
+| S4 tax rate changes mid-period | open |
+| S5 cancellation, later reversed | open |
+| S6 usage reported late | open |
+| S7 reproduce an invoice as issued | covered by test |
+| S8 trial or discount that expires, including "next month free" | open |
+| S9 changes recorded out of order | covered by generated stories |
+
+Prepaid adjustments (upgrade charged at once, downgrade refunded or carried per the
+paid plan's policy) are covered by test since issue 4 on 2026-12-03.
+
+## Issue candidates (in order; delete when done)
+
+1. Carried credit applied to the next invoice (in progress, PLAN.md).
+   Then: issued invoices keep their lines and reasons; property-based tests.
+   Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
+2. Remaining scenarios: S4, S5, S8. Each scenario adds its generated stories.
+3. Usage-based pricing fed by a stream of usage events (S6).
+4. Stage 2: HTTP API, tenants and authentication.
+   First step: choose production storage, then run `test/integration` a second time
+   against Datomic Pro in Docker. In-memory Datomic Local stays the default for a
+   clean clone and for CI (agreed 2026-12-05).
+5. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+6. Stage 3: browser view in ClojureScript sharing code with the server.
+
+## Decision record
+
+- Domain: subscription billing, agreed. The author has worked with billing, so can
+  judge correctness; every reviewer recognises the problem; and it needs both
+  distinctive Clojure patterns (immutable temporal facts, rules as data). Stocks were
+  dropped because the author has no trading knowledge and could not verify the results.
+- Scope: grows into a small billing SaaS in stages, on the author's wish to build a
+  SaaS from scratch in Clojure. Multi-tenancy and the HTTP API wait for stage 2 so
+  that the riskiest hypothesis is tested before any shell is built.
+- Storage: Datomic, on the author's preference. Recorded time is Datomic's own
+  transaction time; effective time is modelled as an ordinary attribute, because
+  Datomic tracks only one time axis. Revisit after issue 1: if modelling effective
+  time by hand makes the as-of query convoluted, try XTDB, which has both axes
+  built in.
+- Billing model, from the author on 2026-12-03: plans are paid in advance, and
+  proration is always by day. An upgrade is charged the difference at once; a
+  downgrade gives a refund or a credit carried to the next invoice. A "no
+  proration" option is not built.
+- Credit, from the author on 2026-12-05: a subscription bills the next month's amount
+  less any credit, so an overpayment is normally carried, not refunded. Refunds are
+  avoided because the refund fee is a loss to the business; credit is never granted
+  by hand; credit needs no expiry because it is used on the next invoice. The
+  existing `:refund` policy choice stays as built and is not extended.
+- Policies attach per pricing plan. An overpayment follows the policy of the plan
+  the period was paid under.
+- Rule logic as data starts with named choices picked by data (first one: refund or
+  carry credit on overpayment). Tables and formulas as data are used only when a
+  scenario forces them.
+- Documents are in English.
+- No comparison with Gleam or other languages. The project stands on showing
+  Clojure's strengths in its own territory.
+- Unresolved: project name ("Kura" is a placeholder).
