@@ -202,7 +202,7 @@ repository has no README and no demo.
 | S2 correction of a correction | covered by test |
 | S3 future price change | covered by test |
 | S4 tax rate changes mid-period | open |
-| S5 cancellation, later reversed | open |
+| S5 cancellation at the end of the paid period (no reversal) | open |
 | S6 usage reported late | open |
 | S7 reproduce an invoice as issued | covered by test |
 | S8 trial or discount that expires, including "next month free" | open |
@@ -255,6 +255,11 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
   Assistant's note: immutability does not cover losing the storage itself; stage 1
   accepts that because every story regenerates from its seed, and stage 2 must name
   the storage-level backup when production storage is chosen.
+- Cancellation, from the author on 2026-12-05: a customer may cancel on any day and
+  keeps the service to the end of the paid period. The period is charged in full:
+  no refund and no credit arise from a cancellation. A cancellation cannot be
+  reversed (the product flow prevents cancelling by mistake); a customer who wants
+  back signs up again.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or
