@@ -54,10 +54,12 @@
              (select-keys (:november-before s) [:total :action :credit-balance :due])))
       (is (= {:lines [] :subtotal 0 :tax 0 :total 0} (invoice (:november-after s))))
       (is (= {:total 0 :action :none :due 0} (select-keys (:november-after s) [:total :action :due]))))
-    (testing "September's credit reads back with its lines and reasons as issued on 13 September"
+    (testing "September's credit reads back with its lines and reasons as issued on 13 September,
+              after 7161 was issued: 4535 - 7161 = -2626"
       (let [{:keys [lines because] :as fact} (:explained s)]
-        (is (= {:subtotal -2387 :tax -239 :total -2626 :settled-as :carry-credit :recorded (date "2026-09-13")}
-               (select-keys fact [:subtotal :tax :total :settled-as :recorded])))
+        (is (= {:subtotal -2387 :tax -239 :total -2626 :settled-as :carry-credit :recorded (date "2026-09-13")
+                :already-issued 7161}
+               (select-keys fact [:subtotal :tax :total :settled-as :recorded :already-issued])))
         (is (= [{:plan :pro :days 9 :amount 1953} {:plan :basic :days 21 :amount 2170}]
                (mapv #(dissoc % :because) lines)))
         (is (= [[(date "2026-07-11") (date "2026-07-20") 6510 (date "2026-08-20")]
@@ -78,7 +80,7 @@
     (doseq [landmark ["3. A backdated plan change"
                       "     total                 3,410                   5,720"
                       "     2,310 yen charged. The 3,410 issued first is not rewritten."
-                      "     credit balance 2,626: 3,410 yen charged, credit 2,626 applied, due 784"
+                      "     October's invoice 3,410; credit 2,626 applied; 784 due"
                       "     2026-10-14: no lines, nothing to charge, due 0"
                       "   Balance as known 2026-10-14: 0 yen"]]
       (is (some #{landmark} lines) landmark))))

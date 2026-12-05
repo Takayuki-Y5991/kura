@@ -122,8 +122,11 @@
      :cancellation cancellation :october-after-cancel october-after-cancel
      :november-before november-before :november-after november-after
      ;; read back from the ledger as it stands at the end, after everything above
-     :explained (->> (ledger/issued db customer (date "2026-09-01"))
-                     (filter #(= :carry-credit (:settled-as %))) first)
+     :explained (let [september (ledger/issued db customer (date "2026-09-01"))
+                      credit (first (filter #(= :carry-credit (:settled-as %)) september))
+                      before? #(neg? (compare (:recorded %) (:recorded credit)))]
+                  (assoc credit :already-issued
+                         (reduce + (map :total (filter before? september)))))
      :credits (sort-by :recorded (ledger/credits db customer))
      :plan-changes (sort-by :recorded (ledger/plan-changes db customer))}))
 
@@ -157,10 +160,9 @@
 
 (defn- settled
   "What an issued adjustment settled."
-  [{:keys [total action credit-applied due]}]
+  [{:keys [total action]}]
   (case action
-    :charge (str (yen total) " yen charged"
-                 (when (pos? credit-applied) (str ", credit " (yen credit-applied) " applied, due " (yen due))))
+    :charge (str (yen total) " yen charged")
     :carry-credit (str (yen (- total)) " yen overpaid, carried as credit")
     :refund (str (yen (- total)) " yen overpaid, refunded")
     :none "nothing to settle"))
@@ -169,9 +171,12 @@
 
 (defn- explain
   "An issued fact's lines and reasons, as read back from the ledger."
-  [{:keys [recorded subtotal tax total settled-as lines] {:keys [tax-rate rounding policy]} :because}]
-  (println (format "   Issued %s: %s yen (subtotal %s, tax %s)," recorded (yen total) (yen subtotal) (yen tax)))
-  (println (format "   settled as %s." (name settled-as)))
+  [{:keys [recorded subtotal tax total settled-as lines already-issued]
+    {:keys [tax-rate rounding policy]} :because}]
+  (println (format "   Issued %s, settled as %s:" recorded (name settled-as)))
+  (println (format "     the invoice as known then %s - %s already issued = %s yen"
+                   (yen (+ already-issued total)) (yen already-issued) (yen total)))
+  (println (format "     (subtotal %s, tax %s)" (yen subtotal) (yen tax)))
   (println "   Lines of the invoice it was measured from, and what each rests on:")
   (doseq [{:keys [plan days amount] {:keys [plan-change price]} :because} lines]
     (println (format "     %-6s %2d days %7s" (name plan) days (yen amount)))
@@ -179,13 +184,14 @@
                      (name (:plan plan-change)) (:from plan-change) (:recorded plan-change)))
     (println (format "       price: %s a month (%s) from %s, recorded %s"
                      (yen (:yen price)) (name (:tax-treatment price)) (:from price) (:recorded price))))
-  (println (format "   tax rate: %d%% from %s, recorded %s"
+  (println "     for the whole invoice:")
+  (println (format "       tax rate: %d%% from %s, recorded %s"
                    (:percent tax-rate) (:from tax-rate) (:recorded tax-rate)))
-  (println (format "   rounding: %s, %s%s" (name (:mode rounding)) (name (:tax-level rounding))
+  (println (format "       rounding: %s, %s%s" (name (:mode rounding)) (name (:tax-level rounding))
                    (if (:default rounding)
                      " (the default: no rounding rule recorded)"
                      (format " from %s, recorded %s" (:from rounding) (:recorded rounding)))))
-  (println (format "   overpayment policy (%s): %s from %s, recorded %s"
+  (println (format "       on overpayment (%s): %s from %s, recorded %s"
                    (name (:plan policy)) (name (:on-overpayment policy)) (:from policy) (:recorded policy))))
 
 (defn -main [& _]
@@ -252,7 +258,8 @@
       (println (format "     September was paid under %s, the plan in force on its first day."
                        paid-under)))
     (println (format "   %s  October issued: %s" (on october) (summary (inv october))))
-    (println (format "     credit balance %s: %s" (yen (:credit-balance october)) (settled october)))
+    (println (format "     October's invoice %s; credit %s applied; %s due"
+                     (yen (:total (inv october))) (yen (:credit-applied october)) (yen (:due october))))
 
     (println "\n6. A cancellation")
     (println (format "   %s  recorded: %s cancels from %s (%s)"
@@ -266,8 +273,9 @@
     (doseq [nov [november-before november-after]]
       (println (format "     %s: %s, due %s" (on nov) (summary (inv nov)) (yen (:due nov)))))
 
-    (println "\n7. One issued figure, explained, read back from the ledger as it is now")
-    (println "   September's credit, with the facts and rules as they stood when issued:")
+    (println "\n7. One issued figure, explained")
+    (println "   September's credit, read back today, showing the facts and rules as")
+    (println "   they stood when it was issued:")
     (explain explained)
     (println "   Credit entries, read off issued facts (no balance is stored):")
     (doseq [{:keys [kind amount period-start recorded]} credits]
