@@ -1,7 +1,9 @@
 # Issue 11: README and one-command demo
 
-Status: demo and README written; goals 5–6 (reader checks, verdict) pending.
-Issues 1 to 10 are done; their conclusions are in ARCHITECTURE.md and PRODUCT.md.
+Status: done on 2026-12-05. Goals 1 to 4 met; goal 5 ran its first pass twice (fresh AI
+readers) and the author withdrew the ten-minute bar instead of doing the timed read;
+verdict in PRODUCT.md. All seven MVP exit conditions are met; release is the
+author's decision.
 
 ## Purpose
 

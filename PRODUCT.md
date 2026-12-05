@@ -16,8 +16,10 @@ knew it on any date, and get the reasoning with the answer."
 - The author, as a learner: reach working fluency in the things Clojure does
   unusually well (immutable facts, time-travel queries, rules as data, REPL-driven
   development).
-- An engineer reading the repository as a portfolio piece: understand within ten
-  minutes why this design suits Clojure and what trade-offs were made.
+- An engineer reading the repository as a portfolio piece: see, from the code, tests
+  and documents together, why this design suits Clojure and what trade-offs were
+  made. It is a proof of ability; being judged from the README alone in ten minutes
+  is not a requirement (author, 2026-12-05).
 
 Not for: real billing, payment processing, tax compliance. The pricing and tax rules
 in it are worked examples.
@@ -195,6 +197,15 @@ repository has no README and no demo.
 - What changes with the result: what the reader could not restate is cut or moved up;
   if the code itself is what confuses, that part is restructured before stage 2.
 
+Verdict (issue 11, decided by the author on 2026-12-05). Not held as stated, and the
+bar is withdrawn. Two readers with no context (fresh AI sessions) each restated the
+central idea, the billing model and the difference between a correction and a new
+rule after one reading of the README; the one who did not know Datomic needed 12 to
+15 minutes, not ten, and kept the later design decisions only as titles. The author
+decided that this is a portfolio, a proof of ability, and that being judged from the
+README alone in ten minutes is not a requirement: the README is an honest entry
+point and the repository is the evidence. The author did not do the timed reading.
+
 ## Scenarios
 
 | Scenario | State |
@@ -215,9 +226,11 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. README and one-command demo (MVP exit 7; checks the fifth hypothesis; in progress,
-   PLAN.md).
-   Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
+Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
+author's decision.
+
+1. Before stage 2: define the ledger port (a question function and write operations
+   in domain terms, with validation) and rename namespaces to core, port, adapter.
 2. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).
 4. Stage 2: HTTP API, tenants and authentication.
@@ -264,6 +277,10 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a
   cancellation: the paid period is kept in full, no refund and no credit.
+- Kept as they are, by the author on 2026-12-05: the default rounding stays a constant
+  in code (the one exception to "absence has no business meaning"), and no single
+  entry-point function is added before the port; the demo and tests compose the
+  question themselves.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or
