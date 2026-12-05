@@ -1,0 +1,99 @@
+(ns kura.core
+  "The use cases: ask what is owed as known on a date, record facts, issue an adjustment.
+  Storage is reached only through `kura.port`."
+  (:require [clojure.walk :as walk]
+            [kura.core.owed :as owed]
+            [kura.port :as port]
+            [malli.core :as m]
+            [malli.error :as me])
+  (:import (java.time LocalDate)))
+
+(defn owed-as-known
+  "What is left to settle for the customer's period {:start :end}, as known on the date: the
+  result of `owed/adjustment`, with the invoice and the reasons under :because."
+  [ledger customer-id {:keys [start end]} known-on]
+  (let [known (port/knowledge ledger customer-id start known-on)]
+    (owed/adjustment (assoc known :start start :invoice (owed/invoice (assoc known :start start :end end))))))
+
+(def ^:private fact-schema (m/schema port/Fact))
+(def ^:private kinds (into {} (map (fn [[kind _ schema]] [kind (mapv first (m/children schema))]))
+                           (m/children fact-schema)))
+
+(defn- refuse [message data] (throw (ex-info message data)))
+(defn- show [x] (pr-str (walk/postwalk #(if (instance? LocalDate %) (symbol (str %)) %) x)))
+
+(defn- check-shape [fact]
+  (when-let [explained (m/explain fact-schema fact)]
+    (let [kind (when (map? fact) (:fact fact))]
+      (if-let [ks (kinds kind)]
+        (refuse (str "Refused " (show fact) ": " (pr-str (me/humanize explained))
+                     "; a " kind " fact has exactly the keys " (pr-str ks))
+                {:fact fact :errors (me/humanize explained)})
+        (refuse (str "Unknown fact " (pr-str kind) " in " (show fact) "; a fact is a map whose :fact is one of "
+                     (pr-str (keys kinds)))
+                {:fact fact})))))
+
+(defn- check-against-record
+  "Refuses a fact that contradicts what is on record: a sign-up on a day the customer already
+  has a plan change, a plan change or cancellation for a customer not on record, a move of a
+  plan change that is not on record or onto a day already taken, and a cancellation dated on
+  or before the first day of a period already issued, which would empty that period."
+  [ledger recorded-on {:keys [fact customer from to] :as f}]
+  (when customer
+    (let [starts (set (map :from (:changes (port/knowledge ledger customer from recorded-on))))]
+      (case fact
+        :sign-up (when (starts from)
+                   (refuse (str "Refused " (show f) ": " customer " already has a plan change from " from
+                                "; to correct its plan, record a :plan-change with that date")
+                           {:fact f}))
+        (:plan-change :cancellation) (when (empty? starts)
+                                       (refuse (str "Refused " (show f) ": no customer " (pr-str customer)
+                                                    " is on record; record a :sign-up first")
+                                               {:fact f}))
+        :plan-change-moved (cond
+                             (not (starts from))
+                             (refuse (str "Refused " (show f) ": " customer " has no plan change from " from
+                                          " to move; its plan changes start on " (show (sort starts)))
+                                     {:fact f})
+                             (starts to)
+                             (refuse (str "Refused " (show f) ": " customer " already has a plan change from " to
+                                          "; move it to a day with none")
+                                     {:fact f}))
+        nil)
+      (when (= :cancellation fact)
+        (when-let [issued (seq (sort (remove #(.isBefore ^LocalDate % from)
+                                             (port/issued-periods ledger customer recorded-on))))]
+          ;; shortcut: refuses even when a later sign-up keeps that period whole; compare the
+          ;; period's invoice with and without the cancellation if that case is wanted
+          (refuse (str "Refused " (show f) ": periods from " (show issued) " are already issued to " customer
+                       ", and a cancellation dated on or before a period's first day would empty it;"
+                       " a cancellation is dated after the first day of the last issued period")
+                  {:fact f :issued issued}))))))
+
+(defn record!
+  "Validates facts and stores them as recorded on the date, all or nothing. A fact whose
+  natural key is on record corrects it (see `port/Fact`)."
+  [ledger recorded-on facts]
+  (run! check-shape facts)
+  ;; shortcut: each fact is checked against what was recorded before this list, not against
+  ;; earlier facts in it; check in order if a caller needs, say, a sign-up and a move in one list
+  (run! #(check-against-record ledger recorded-on %) facts)
+  ;; shortcut: the checks run before the transaction, so a second writer could slip in between;
+  ;; move them into the transaction when stage 2 has more than one writer
+  (port/record! ledger recorded-on facts))
+
+(defn issue!
+  "Computes the customer's adjustment for the period {:start :end} as known on recorded-on,
+  stores it as issued on that date and returns it, in one step, so a stale adjustment cannot
+  be issued. Refuses an adjustment with nothing to settle."
+  [ledger recorded-on customer-id {:keys [start] :as period}]
+  (let [{:keys [action] :as adjustment} (owed-as-known ledger customer-id period recorded-on)]
+    (when (contains? #{:none nil} action)
+      (refuse (str "Nothing to issue: " customer-id "'s period from " start
+                   (if action
+                     (str " is settled as known on " recorded-on)
+                     " is overpaid, but no overpayment policy is in force for its plan; record a :policy first"))
+              {:customer-id customer-id :period-start start :action action}))
+    ;; shortcut: as in record!, a second writer between asking and storing goes unseen
+    (port/record-issued! ledger recorded-on customer-id start adjustment)
+    adjustment))

@@ -1,8 +1,11 @@
 # Issue 12: the ledger port
 
-Status: purpose, goals and shape agreed by the author on 2026-12-05; implementation is
-in progress. Issues 1 to 11 are done and stage 1 met the MVP exit; their
-conclusions are in ARCHITECTURE.md and PRODUCT.md.
+Status: done. Verdict and structure agreed by the author on 2026-12-05 and recorded
+in PRODUCT.md and ARCHITECTURE.md.
+
+- "A protocol with three operations": it has four. Refusing a cancellation that would
+  empty an issued period needs every period issued to the customer, and `knowledge`
+  names one period, so a fourth read, `issued-periods`, was added.
 
 ## Purpose
 
@@ -47,7 +50,7 @@ ARCHITECTURE.md are closed. This checks the sixth riskiest hypothesis in PRODUCT
 flowchart LR
   C[tests, demo, later HTTP] -->|owed-as-known, record!, issue!| A[kura.core: use cases]
   A -->|plain maps| O[kura.core.owed: pure arithmetic, unchanged]
-  A -->|the three operations below| P{{kura.port: Ledger protocol and fact shapes}}
+  A -->|the four operations below| P{{kura.port: Ledger protocol and fact shapes}}
   P -.implemented by.-> D[kura.adapter.datomic: today's kura.ledger]
   D --> DB[(Datomic Local)]
 ```
@@ -56,7 +59,7 @@ Each part, one purpose:
 
 - `kura.core.owed` (today `kura.owed`): the arithmetic. Not changed, only renamed.
 - `kura.port`: what the core needs from storage, in billing terms. A protocol with
-  three operations, and the shapes of the facts as data (validated with Malli, the
+  four operations, and the shapes of the facts as data (validated with Malli, the
   dependency ARCHITECTURE.md already names for this):
   - `knowledge`: everything known on a date that bears on one customer and period,
     as one plain map (plan changes, prices, tax rates, rounding rules,
@@ -64,6 +67,8 @@ Each part, one purpose:
   - `record!`: a recorded date and a list of facts as maps, for example
     `{:fact :plan-change :customer "c1" :plan :pro :from date}`.
   - `record-issued!`: store an adjustment as issued.
+  - `issued-periods`: the first day of every period issued to a customer, as known on a
+    date.
 - `kura.core` (new): the use cases. `owed-as-known` (goal 1), `record!` (validate,
   then store), `issue!` (ask, compute, store in one step; goal 4).
 - `kura.adapter.datomic` (today `kura.ledger`): the only code that knows Datomic.

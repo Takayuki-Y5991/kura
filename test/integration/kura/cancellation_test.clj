@@ -2,10 +2,10 @@
   "A customer who cancels keeps the paid period, owes nothing after it, and may sign up
   again. A termination for a policy violation bills the same way."
   (:require [clojure.test :refer [deftest is testing]]
-            [datomic.client.api :as d]
-            [kura.ledger :as ledger]
-            [kura.owed :as owed]
-            [kura.slice-test :refer [date inst fresh-conn]])
+            [kura.adapter.datomic :as datomic]
+            [kura.core :as core]
+            [kura.port :as port]
+            [kura.slice-test :refer [date]])
   (:import (clojure.lang ExceptionInfo)))
 
 (def ^:private periods
@@ -13,27 +13,13 @@
 
 (defn- adjustment
   "The customer's adjustment for a period as known on the given date, with its reasons."
-  [conn known-on customer period]
-  (let [db (ledger/as-known conn (date known-on))
-        [start end] (map date (periods period))]
-    (owed/adjustment
-     {:start start
-      :invoice (owed/invoice {:start start :end end
-                              :changes (ledger/plan-changes db customer)
-                              :prices (ledger/prices db)
-                              :tax-rates (ledger/tax-rates db)
-                              :roundings (ledger/roundings db)
-                              :cancellations (ledger/cancellations db customer)})
-      :issued (ledger/issued db customer start)
-      :policies (ledger/policies db)
-      :credits (ledger/credits db customer)})))
+  [ledger known-on customer period]
+  (core/owed-as-known ledger customer (zipmap [:start :end] (map date (periods period))) (date known-on)))
 
 (defn- issue!
   "Issues the period's adjustment as computed on the given date, and returns it."
-  [conn on customer period]
-  (let [adj (adjustment conn on customer period)]
-    (ledger/issue! conn (date on) customer (date (first (periods period))) adj)
-    adj))
+  [ledger on customer period]
+  (core/issue! ledger (date on) customer (zipmap [:start :end] (map date (periods period)))))
 
 (defn- settled [adj] (select-keys adj [:subtotal :tax :total :action :credit-applied :due]))
 (defn- invoiced [adj]
@@ -41,66 +27,62 @@
       (select-keys [:lines :subtotal :tax :total])
       (update :lines (partial mapv #(dissoc % :because)))))
 (defn- named [adj] (some-> (get-in adj [:because :invoice :because :cancellation]) (dissoc :id)))
+(defn- credits [ledger customer] (get-in (adjustment ledger "2026-11-30" customer :aug) [:because :credits]))
 
-(defn- conn-with-rules
+(defn- ledger-with-rules
   "August and October have 31 days: Basic 100 a day, Pro 200; September 30 days. Both plans
   carry an overpayment as credit, so a credit from a cancellation would show."
   []
-  (doto (fresh-conn)
-    (ledger/record! (date "2026-07-01")
-                    (into [{:tax/percent 10 :tax/effective-from (inst "2026-01-01")}]
-                          (for [[plan yen] {:basic 3100 :pro 6200}
-                                fact [{:price/plan plan :price/monthly-yen yen :price/tax-treatment :exclusive
-                                       :price/effective-from (inst "2026-01-01")}
-                                      {:policy/plan plan :policy/on-overpayment :carry-credit
-                                       :policy/effective-from (inst "2026-01-01")}]]
-                            fact)))))
+  (doto (datomic/fresh-ledger)
+    (core/record! (date "2026-07-01")
+                  (into [{:fact :tax-rate :percent 10 :from (date "2026-01-01")}]
+                        (for [[plan yen] {:basic 3100 :pro 6200}
+                              fact [{:fact :price :plan plan :yen yen :from (date "2026-01-01") :tax-treatment :exclusive}
+                                    {:fact :policy :plan plan :on-overpayment :carry-credit :from (date "2026-01-01")}]]
+                          fact)))))
 
-(defn- sign-up! [conn on customer plan]
-  (ledger/record! conn (date on) [{:db/id "c" :customer/id customer}
-                                  {:plan-change/customer "c" :plan-change/plan plan
-                                   :plan-change/effective-from (inst on)}]))
+(defn- sign-up! [ledger on customer plan]
+  (core/record! ledger (date on) [{:fact :sign-up :customer customer :plan plan :from (date on)}]))
 
 (defn- cancelled-on-20-august
   "A ledger where c1 signs up on Basic on 1 August, August (3100 + 310) is issued on
   2 August, and on 20 August a cancellation for the reason is recorded, dated that day."
   [reason]
-  (doto (conn-with-rules)
+  (doto (ledger-with-rules)
     (sign-up! "2026-08-01" "c1" :basic)
     (issue! "2026-08-02" "c1" :aug)
-    (ledger/record! (date "2026-08-20")
-                    [{:cancellation/customer [:customer/id "c1"] :cancellation/reason reason
-                      :cancellation/effective-from (inst "2026-08-20")}])))
+    (core/record! (date "2026-08-20")
+                  [{:fact :cancellation :customer "c1" :from (date "2026-08-20") :reason reason}])))
 
 (def ^:private full-august {:lines [{:plan :basic :days 31 :amount 3100}] :subtotal 3100 :tax 310 :total 3410})
 (def ^:private nothing {:subtotal 0 :tax 0 :total 0 :action :none :credit-applied 0 :due 0})
 
 (deftest a-cancellation-keeps-the-paid-period-and-ends-the-next
-  (let [conn (cancelled-on-20-august :customer-request)]
+  (let [ledger (cancelled-on-20-august :customer-request)]
     (testing "1: August as known on and after 20 August is still Basic 31 days, 3100 + 310 = 3410,
               all issued: nothing to adjust and no credit"
       (doseq [known-on ["2026-08-20" "2026-11-30"]
-              :let [aug (adjustment conn known-on "c1" :aug)]]
+              :let [aug (adjustment ledger known-on "c1" :aug)]]
         (is (= full-august (invoiced aug)) known-on)
         (is (= nothing (settled aug)) known-on)
         (is (nil? (named aug)) known-on)))
     (testing "2: September as known on 19 August is Basic 30 days, 3100 + 310 = 3410 due"
-      (let [sep (adjustment conn "2026-08-19" "c1" :sep)]
+      (let [sep (adjustment ledger "2026-08-19" "c1" :sep)]
         (is (= {:lines [{:plan :basic :days 30 :amount 3100}] :subtotal 3100 :tax 310 :total 3410} (invoiced sep)))
         (is (= {:subtotal 3100 :tax 310 :total 3410 :action :charge :credit-applied 0 :due 3410} (settled sep)))))
     (testing "1, 2: as known on 20 August September has no lines and nothing due"
-      (let [sep (adjustment conn "2026-08-20" "c1" :sep)]
+      (let [sep (adjustment ledger "2026-08-20" "c1" :sep)]
         (is (= {:lines [] :subtotal 0 :tax 0 :total 0} (invoiced sep)))
         (is (= nothing (settled sep)))
         (testing "4: and names the cancellation, as the ledger reads it"
           (is (= {:from (date "2026-08-20") :reason :customer-request :recorded (date "2026-08-20")} (named sep)))
           (is (= [(get-in sep [:because :invoice :because :cancellation])]
-                 (ledger/cancellations (d/db conn) "c1"))))
+                 (:cancellations (port/knowledge ledger "c1" (date "2026-09-01") (date "2026-11-30"))))))
         (testing "so issuing September is refused"
           (is (thrown-with-msg? ExceptionInfo #"Nothing to issue"
-                                (ledger/issue! conn (date "2026-08-21") "c1" (date "2026-09-01") sep))))))
+                                (issue! ledger "2026-08-21" "c1" :sep))))))
     (testing "no credit arises"
-      (is (empty? (ledger/credits (d/db conn) "c1"))))))
+      (is (empty? (credits ledger "c1"))))))
 
 (deftest a-termination-bills-like-a-cancellation
   (let [request (cancelled-on-20-august :customer-request)
@@ -109,14 +91,14 @@
       (doseq [known-on ["2026-08-19" "2026-08-20" "2026-11-30"]
               period [:aug :sep]
               :let [[by-request by-violation] (map #(adjustment % known-on "c1" period) [request violation])]]
-        (is (= (settled by-request) (settled by-violation)) [known-on period])
-        (is (= (invoiced by-request) (invoiced by-violation)) [known-on period])))
+        (is (= (settled by-request) (settled by-violation)) (str known-on " " period))
+        (is (= (invoiced by-request) (invoiced by-violation)) (str known-on " " period))))
     (testing "5: September names the termination with its reason"
       (is (= {:from (date "2026-08-20") :reason :policy-violation :recorded (date "2026-08-20")}
              (named (adjustment violation "2026-08-20" "c1" :sep)))))
     (testing "no credit arises from either reason"
-      (is (empty? (ledger/credits (d/db request) "c1")))
-      (is (empty? (ledger/credits (d/db violation) "c1"))))))
+      (is (empty? (credits request "c1")))
+      (is (empty? (credits violation "c1"))))))
 
 (deftest a-sign-up-after-a-cancellation
   (let [soon (doto (cancelled-on-20-august :customer-request) (sign-up! "2026-08-25" "c1" :pro))
@@ -143,12 +125,12 @@
         (is (= {:subtotal 4400 :tax 440 :total 4840 :action :charge :credit-applied 0 :due 4840} (settled adj)))
         (is (= nothing (settled (adjustment later "2026-10-10" "c1" :sep))))
         (testing "4: issued, it reads back with the cancellation behind it, as when it was issued"
-          (let [[fact & more] (ledger/issued (d/db later) "c1" (date "2026-10-01"))]
+          (let [[fact & more] (get-in (adjustment later "2026-11-30" "c1" :oct) [:because :issued])]
             (is (nil? more))
             (is (= (:lines inv) (:lines fact)))
             (is (= (:because inv) (:because fact)))
             (is (= {:from (date "2026-08-20") :reason :customer-request :recorded (date "2026-08-20")}
                    (dissoc (get-in fact [:because :cancellation]) :id)))))))
     (testing "no credit arises"
-      (is (empty? (ledger/credits (d/db later) "c1")))
-      (is (empty? (ledger/credits (d/db soon) "c1"))))))
+      (is (empty? (credits later "c1")))
+      (is (empty? (credits soon "c1"))))))

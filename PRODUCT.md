@@ -1,6 +1,9 @@
 # Kura (working title)
 
-Status: draft, awaiting agreement. Items marked [hypothesis] are guesses, not decisions.
+Status: stage 1 (the MVP) met its exit on 2026-12-05 and the ledger port is in place.
+Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
+the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
+and `kura.adapter.datomic`).
 
 ## Theme
 
@@ -219,6 +222,35 @@ top; if the port cannot hide storage, the API inherits Datomic's shapes.
 - What changes with the result: whatever must leak is named in ARCHITECTURE.md as
   part of the port on purpose, and the HTTP API is designed around it.
 
+Verdict (agreed by the author, issue 12, 2026-12-05). Held, with two things
+crossing on purpose. Every test and the demo now ask with `core/owed-as-known`, write
+facts as maps in billing terms, correct by natural key and issue with `core/issue!`; only
+`kura.adapter.datomic` requires Datomic, and a test enforces it. What still crosses:
+
+- Entity ids, as opaque `:id` values in what is read back (the reasons under `:because`,
+  issued facts, credit entries). Callers compare them; none supplies one.
+- The recorded date, an argument of every write and the `known-on` of every read. It is
+  the domain's own second time axis, but its rule (in increasing order, never after today)
+  is Datomic's transaction time showing through; the port now states and refuses it.
+- One more Datomic behaviour had to be absorbed: as of an instant, Datomic Local keeps only
+  the first of several transactions stamped with it, so "as known on a date" missed later
+  recordings that day until the adapter asked as of the day's last moment.
+
+The write-side critical points were closed at the port, and `kura.core.owed` changed only
+its name: unknown choices and fact shapes are refused by Malli, a stale adjustment cannot be
+issued because `issue!` computes it, a cancellation that would empty an issued period is
+refused, and recorded dates out of order or in the future are refused with a plain message.
+What weakens it:
+
+- The port grew a fourth read (`issued-periods`) for one check; each check also reads the
+  customer's whole knowledge, so a write costs several queries.
+- Checks run before the transaction, not inside it: two writers could race past them. Fine
+  for one local user; stage 2 needs them inside the transaction.
+- Each fact is checked against what was recorded before its list, not earlier facts in it,
+  and the cancellation check refuses even when a later sign-up keeps the period whole.
+- Not checked: that a plan has a price, or that a moved plan change stays on its side of a
+  cancellation.
+
 ## Scenarios
 
 | Scenario | State |
@@ -242,17 +274,14 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
-1. Before stage 2: define the ledger port (a question function and write operations
-   in domain terms, with validation) and rename namespaces to core, port, adapter
-   (in progress, PLAN.md).
-2. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
-3. Usage-based pricing fed by a stream of usage events (S6).
-4. Stage 2: HTTP API, tenants and authentication.
+1. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
+2. Usage-based pricing fed by a stream of usage events (S6).
+3. Stage 2: HTTP API, tenants and authentication.
    First step: choose production storage, then run `test/integration` a second time
    against Datomic Pro in Docker. In-memory Datomic Local stays the default for a
    clean clone and for CI (agreed 2026-12-05).
-5. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-6. Stage 3: browser view in ClojureScript sharing code with the server.
+4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+5. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 

@@ -1,10 +1,10 @@
 (ns kura.owed-properties-test
   "Rules every invoice and adjustment must obey, checked by test.check on small generated
-  inputs to kura.owed. A failure prints the shrunk input that breaks the rule."
+  inputs to kura.core.owed. A failure prints the shrunk input that breaks the rule."
   (:require [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
-            [kura.owed :as owed])
+            [kura.core.owed :as owed])
   (:import (java.time LocalDate)
            (java.time.temporal ChronoUnit)))
 

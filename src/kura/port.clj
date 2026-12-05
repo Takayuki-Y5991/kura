@@ -1,0 +1,40 @@
+(ns kura.port
+  "What the core needs from storage, in billing terms: the Ledger protocol and the shapes
+  of the facts it records."
+  (:import (java.time LocalDate)))
+
+(defprotocol Ledger
+  (knowledge [ledger customer-id period-start known-on]
+    "Everything known on known-on that bears on the customer and the period starting on
+    period-start, as one plain map: :changes :prices :tax-rates :roundings :cancellations
+    :policies, :issued for that period and :credits from every period.")
+  (record! [ledger recorded-on facts]
+    "Stores facts of the shape `Fact` as recorded on the date, all or nothing. A fact whose
+    natural key is on record corrects that fact. Refuses a date earlier than the last one
+    recorded or later than today.")
+  (record-issued! [ledger recorded-on customer-id period-start adjustment]
+    "Stores a result of `owed/adjustment` as issued for the period starting on period-start.")
+  ;; the fourth read: a late cancellation is checked against every issued period, and
+  ;; `knowledge` names only one
+  (issued-periods [ledger customer-id known-on]
+    "The first day of every period issued to the customer, as known on the date, as a set."))
+
+(def ^:private date [:fn {:error/message "should be a java.time.LocalDate"} #(instance? LocalDate %)])
+
+(defn- fact [kind & entries] [kind (into [:map {:closed true} [:fact [:= kind]]] entries)])
+
+(def Fact
+  "A fact or rule, as a Malli schema dispatched on :fact. Its natural key, which a later fact
+  with the same key corrects: a sign-up or plan change (customer, from); a price or policy
+  (plan, from); a tax rate or rounding rule (from); a cancellation (customer, from).
+  :plan-change-moved changes the date of the customer's plan change from :from to :to."
+  [:multi {:dispatch :fact}
+   (fact :sign-up [:customer :string] [:plan :keyword] [:from date])
+   (fact :plan-change [:customer :string] [:plan :keyword] [:from date])
+   (fact :plan-change-moved [:customer :string] [:from date] [:to date])
+   (fact :price [:plan :keyword] [:yen :int] [:from date] [:tax-treatment [:enum :exclusive :inclusive]])
+   (fact :tax-rate [:percent :int] [:from date])
+   (fact :policy [:plan :keyword] [:on-overpayment [:enum :refund :carry-credit]] [:from date])
+   (fact :rounding [:mode [:enum :half-up :half-even :down :up]] [:tax-level [:enum :per-line :per-invoice]]
+         [:from date])
+   (fact :cancellation [:customer :string] [:from date] [:reason [:enum :customer-request :policy-violation]])])

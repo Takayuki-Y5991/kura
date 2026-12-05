@@ -2,8 +2,7 @@
   "Rules the ledger must obey on every generated story, replayed date by date: each story is
   loaded once and read as known on each of its recorded dates, which are distinct."
   (:require [clojure.test :refer [deftest is]]
-            [kura.answer-key-test :refer [adjustment customer load!]]
-            [kura.ledger :as ledger]
+            [kura.answer-key-test :refer [adjustment load!]]
             [kura.stories :as stories]
             [kura.stories-test :refer [seeds]])
   (:import (java.time LocalDate)))
@@ -15,19 +14,20 @@
   - on every recorded date the credit balance, made less used, is not negative."
   [seed]
   (let [story (stories/story seed)
-        conn (load! story)
+        ledger (load! story)
         sum (fn [k xs] (reduce + (map k xs)))]
     (into (vec (for [{:keys [on facts]} (:recordings story)
-                     :let [[op ^LocalDate start] (first facts)]
-                     :when (= :issue op)
-                     :let [invoice (get-in (adjustment conn on start (.plusMonths start 1)) [:because :invoice])
-                           issued (ledger/issued (ledger/as-known conn on) customer start)
+                     :let [{:keys [fact ^LocalDate start]} (first facts)]
+                     :when (= :issue fact)
+                     :let [adj (adjustment ledger on start (.plusMonths start 1))
+                           invoice (get-in adj [:because :invoice])
+                           issued (get-in adj [:because :issued])
                            figures #(into {} (for [k [:subtotal :tax :total]] [k (% k)]))]
                      :when (not= (figures invoice) (figures #(sum % issued)))]
                  {:rule :issued-sums-to-the-invoice :on on :start start
                   :invoice (figures invoice) :issued (figures #(sum % issued))}))
           (for [{:keys [on]} (:recordings story)
-                :let [credits (ledger/credits (ledger/as-known conn on) customer)
+                :let [credits (get-in (adjustment ledger on on (.plusDays ^LocalDate on 1)) [:because :credits])
                       balance (- (sum :amount (filter #(= :made (:kind %)) credits))
                                  (sum :amount (filter #(= :used (:kind %)) credits)))]
                 :when (neg? balance)]

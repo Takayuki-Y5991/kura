@@ -1,7 +1,9 @@
-(ns kura.ledger
-  "Reads and writes billing facts in Datomic. The only namespace that touches storage."
+(ns kura.adapter.datomic
+  "The Ledger port on Datomic: reads and writes billing facts. The only namespace that
+  touches storage."
   (:require [clojure.set :as set]
-            [datomic.client.api :as d])
+            [datomic.client.api :as d]
+            [kura.port :as port])
   (:import (java.time LocalDate ZoneOffset)
            (java.util Date)))
 
@@ -103,56 +105,67 @@
 (defn- ->date [^Date inst]
   (.toLocalDate (.atZone (.toInstant inst) ZoneOffset/UTC)))
 
-(defn record!
-  "Transacts tx-data as recorded on the given date (Datomic's own transaction time)."
-  [conn recorded-on tx-data]
+(defn- latest
+  "The time of the last transaction."
+  [db]
+  ;; shortcut: scans every transaction, cache the latest instant when the ledger grows
+  (ffirst (d/q '[:find (max ?i) :where [_ :db/txInstant ?i]] db)))
+
+(defn transact!
+  "Transacts tx-data as recorded on the given date (Datomic's own transaction time). Refuses
+  a date later than today or earlier than the last one recorded, which Datomic cannot take."
+  [conn ^LocalDate recorded-on tx-data]
+  (let [today (LocalDate/now ZoneOffset/UTC)
+        last-on (->date (latest (d/db conn)))]
+    (when (.isAfter recorded-on today)
+      (throw (ex-info (str "Recorded date " recorded-on " is later than today, " today
+                           "; the recorded date is the day of recording, today or earlier")
+                      {:recorded-on recorded-on :today today})))
+    (when (.isBefore recorded-on last-on)
+      (throw (ex-info (str "Recorded date " recorded-on " is earlier than " last-on ", the last date recorded;"
+                           " the ledger records in date order, so record it on " last-on " or later")
+                      {:recorded-on recorded-on :last-recorded last-on}))))
   (d/transact conn {:tx-data (conj (vec tx-data)
                                    {:db/id "datomic.tx" :db/txInstant (->inst recorded-on)})}))
 
-(defn issue!
+(defn- transact-issued!
   "Records a result of `owed/adjustment` as issued to the customer for the period starting
   on the given date, in one transaction: its amounts, action and credit applied, the lines
-  of the invoice it was measured from, and references to the facts and rules behind them.
-  Refuses an adjustment with nothing to settle."
+  of the invoice it was measured from, and references to the facts and rules behind them."
   [conn recorded-on customer-id ^LocalDate period-start adjustment]
   (let [{:keys [action] {:keys [invoice policy]} :because} adjustment
         {:keys [tax-rate rounding cancellation]} (:because invoice)]
-    (when (contains? #{:none nil} action)
-      (throw (ex-info (str "Nothing to issue: the adjustment's action is " (pr-str action))
-                      {:customer-id customer-id :period-start period-start :action action})))
-    ;; shortcut: records the adjustment as given, even one computed from a database that has since changed;
-    ;; compute and issue in one step when the port is defined, before stage 2
-    (record! conn recorded-on
-             [(cond-> {:issued/customer [:customer/id customer-id]
-                       :issued/period-start (->inst period-start)
-                       :issued/subtotal (:subtotal adjustment)
-                       :issued/tax (:tax adjustment)
-                       :issued/total (:total adjustment)
-                       :issued/settled-as action
-                       :issued/credit-applied (:credit-applied adjustment)
-                       :issued/lines (mapv (fn [{:keys [plan days amount because]}]
-                                             {:issued-line/plan plan :issued-line/days days
-                                              :issued-line/amount amount
-                                              :issued-line/plan-change (-> because :plan-change :id)
-                                              :issued-line/price (-> because :price :id)})
-                                           (:lines invoice))
-                       :issued/tax-rate (:id tax-rate)
-                       :issued/rounding-mode (:mode rounding)
-                       :issued/tax-level (:tax-level rounding)}
-                policy (assoc :issued/policy (:id policy))
-                cancellation (assoc :issued/cancellation (:id cancellation))
-                (:id rounding) (assoc :issued/rounding (:id rounding)))])))
+    (transact! conn recorded-on
+               [(cond-> {:issued/customer [:customer/id customer-id]
+                         :issued/period-start (->inst period-start)
+                         :issued/subtotal (:subtotal adjustment)
+                         :issued/tax (:tax adjustment)
+                         :issued/total (:total adjustment)
+                         :issued/settled-as action
+                         :issued/credit-applied (:credit-applied adjustment)
+                         :issued/lines (mapv (fn [{:keys [plan days amount because]}]
+                                               {:issued-line/plan plan :issued-line/days days
+                                                :issued-line/amount amount
+                                                :issued-line/plan-change (-> because :plan-change :id)
+                                                :issued-line/price (-> because :price :id)})
+                                             (:lines invoice))
+                         :issued/tax-rate (:id tax-rate)
+                         :issued/rounding-mode (:mode rounding)
+                         :issued/tax-level (:tax-level rounding)}
+                  policy (assoc :issued/policy (:id policy))
+                  cancellation (assoc :issued/cancellation (:id cancellation))
+                  (:id rounding) (assoc :issued/rounding (:id rounding)))])))
 
 (defn as-known
-  "The database as it was known on the given date."
-  [conn known-on]
+  "The database as it was known on the given date: everything recorded on or before it."
+  [conn ^LocalDate known-on]
   (let [db (d/db conn)
-        at (->inst known-on)
-        latest (ffirst (d/q '[:find (max ?i) :where [_ :db/txInstant ?i]] db))]
+        ;; the day's last moment: as of an instant, Datomic keeps only the first of the transactions
+        ;; stamped with it, and every recording on a date is stamped with that date's midnight
+        at (Date. (dec (.getTime (->inst (.plusDays known-on 1)))))]
     ;; Datomic Local rejects as-of a time after the last transaction ("Db not yet available"),
     ;; and nothing later is known anyway, so the current value is the answer.
-    ;; shortcut: scans every transaction, cache the latest instant when the ledger grows
-    (if (pos? (compare at latest)) db (d/as-of db at))))
+    (if (pos? (compare at (latest db))) db (d/as-of db at))))
 
 (defn- recorded
   "The date an entity last changed, from the transaction times of its attributes."
@@ -330,3 +343,74 @@
                    (cond-> []
                      (= :carry-credit settled-as) (conj (assoc entry :kind :made :amount (- total)))
                      (pos? (or credit-applied 0)) (conj (assoc entry :kind :used :amount credit-applied))))))))
+
+(defn- entity
+  "m as the entity on record that matches the where clauses on ?e, or else as a new one named
+  by key, so the same key twice in one list is one entity."
+  [db key where m]
+  (assoc m :db/id (or (ffirst (d/q {:query {:find '[?e] :where where} :args [db]})) (pr-str key))))
+
+(defn- tx-data
+  "One fact of the shape `port/Fact` as transaction data. A fact whose natural key is on
+  record updates that entity: Datomic keeps the old values, so a correction adds history."
+  [db {:keys [fact customer plan from] :as f}]
+  (let [from (some-> from ->inst)
+        c (str "customer " customer)
+        of-customer (fn [kind] [['?c :customer/id customer] ['?e (keyword kind "customer") '?c]
+                                ['?e (keyword kind "effective-from") from]])]
+    (case fact
+      (:sign-up :plan-change)
+      [{:db/id c :customer/id customer}
+       (entity db [:plan-change customer from] (of-customer "plan-change")
+               {:plan-change/customer c :plan-change/plan plan :plan-change/effective-from from})]
+      :plan-change-moved
+      [[:db/add (ffirst (d/q {:query {:find '[?e] :where (of-customer "plan-change")} :args [db]}))
+        :plan-change/effective-from (->inst (:to f))]]
+      :cancellation
+      [{:db/id c :customer/id customer}
+       (entity db [:cancellation customer from] (of-customer "cancellation")
+               {:cancellation/customer c :cancellation/reason (:reason f) :cancellation/effective-from from})]
+      :price
+      [(entity db [:price plan from] [['?e :price/plan plan] ['?e :price/effective-from from]]
+               {:price/plan plan :price/monthly-yen (:yen f) :price/tax-treatment (:tax-treatment f)
+                :price/effective-from from})]
+      :policy
+      [(entity db [:policy plan from] [['?e :policy/plan plan] ['?e :policy/effective-from from]]
+               {:policy/plan plan :policy/on-overpayment (:on-overpayment f) :policy/effective-from from})]
+      :tax-rate
+      [(entity db [:tax-rate from] [['?e :tax/effective-from from]]
+               {:tax/percent (:percent f) :tax/effective-from from})]
+      :rounding
+      [(entity db [:rounding from] [['?e :rounding/effective-from from]]
+               {:rounding/mode (:mode f) :rounding/tax-level (:tax-level f) :rounding/effective-from from})])))
+
+(defrecord DatomicLedger [conn]
+  port/Ledger
+  (knowledge [_ customer-id period-start known-on]
+    (let [db (as-known conn known-on)]
+      {:changes (plan-changes db customer-id) :prices (prices db) :tax-rates (tax-rates db)
+       :roundings (roundings db) :cancellations (cancellations db customer-id) :policies (policies db)
+       :issued (issued db customer-id period-start) :credits (credits db customer-id)}))
+  (record! [_ recorded-on facts]
+    (let [db (d/db conn)]
+      (transact! conn recorded-on (mapcat #(tx-data db %) facts))
+      nil))
+  (record-issued! [_ recorded-on customer-id period-start adjustment]
+    (transact-issued! conn recorded-on customer-id period-start adjustment)
+    nil)
+  (issued-periods [_ customer-id known-on]
+    (set (map (comp ->date first)
+              (d/q '[:find ?start :in $ ?cid
+                     :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
+                   (as-known conn known-on) customer-id)))))
+
+(defn fresh-ledger
+  "A new, empty in-memory ledger. The schema is recorded on 1 January 2026, so that any later
+  date can be recorded: a plain transaction would stamp it with today."
+  []
+  (let [client (d/client {:server-type :datomic-local :system "kura" :storage-dir :mem})
+        db-name (str (random-uuid))]
+    (d/create-database client {:db-name db-name})
+    (let [conn (d/connect client {:db-name db-name})]
+      (transact! conn (LocalDate/of 2026 1 1) schema)
+      (->DatomicLedger conn))))

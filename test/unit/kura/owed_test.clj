@@ -1,7 +1,7 @@
 (ns kura.owed-test
-  "kura.owed on plain maps, no database: rounding rules, tax treatment, credit and cancellation."
+  "kura.core.owed on plain maps, no database: rounding rules, tax treatment, credit and cancellation."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.owed :as owed])
+            [kura.core.owed :as owed])
   (:import (java.time LocalDate)))
 
 (defn- date [s] (LocalDate/parse s))

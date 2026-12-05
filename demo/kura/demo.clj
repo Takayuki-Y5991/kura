@@ -3,115 +3,87 @@
   `story` records it in a fresh in-memory ledger and returns what the ledger answered at
   each step; `-main` prints that. Every figure printed is read from the ledger at run time."
   (:require [clojure.string :as str]
-            [datomic.client.api :as d]
-            [kura.ledger :as ledger]
-            [kura.owed :as owed])
+            [kura.adapter.datomic :as datomic]
+            [kura.core :as core]
+            [kura.port :as port])
   (:import (java.time LocalDate)
            (java.util Locale)))
 
 (def customer "c1")
 
 (defn- date [s] (LocalDate/parse s))
-(defn- inst [s] (ledger/->inst (date s)))
+(defn- month [start] {:start (date start) :end (.plusMonths (date start) 1)})
 
 (defn- now
-  "The ledger as known today: everything recorded so far."
-  [conn]
-  (ledger/as-known conn (LocalDate/now)))
+  "Everything known today that bears on the customer, for the month starting on start."
+  [ledger start]
+  (port/knowledge ledger customer (date start) (LocalDate/now)))
 
-(defn- record! [conn on tx-data] (ledger/record! conn (date on) tx-data))
-
-(defn- fresh-conn
-  "A new, empty in-memory ledger."
-  []
-  (let [client (d/client {:server-type :datomic-local :system "kura-demo" :storage-dir :mem})
-        db-name (str (random-uuid))]
-    (d/create-database client {:db-name db-name})
-    (doto (d/connect client {:db-name db-name})
-      (ledger/record! (date "2026-01-01") ledger/schema))))
+(defn- record! [ledger on facts] (core/record! ledger (date on) facts))
 
 (defn- adjustment
   "The customer's adjustment for the month starting on start, as known on the given date.
   The invoice it was measured from is under [:because :invoice]."
-  [conn known-on start]
-  (let [db (ledger/as-known conn (date known-on))
-        start (date start)]
-    (-> (owed/adjustment
-         {:start start
-          :invoice (owed/invoice {:start start :end (.plusMonths start 1)
-                                  :changes (ledger/plan-changes db customer)
-                                  :prices (ledger/prices db)
-                                  :tax-rates (ledger/tax-rates db)
-                                  :roundings (ledger/roundings db)
-                                  :cancellations (ledger/cancellations db customer)})
-          :issued (ledger/issued db customer start)
-          :policies (ledger/policies db)
-          :credits (ledger/credits db customer)})
-        (assoc :known-on (date known-on)))))
+  [ledger known-on start]
+  (-> (core/owed-as-known ledger customer (month start) (date known-on))
+      (assoc :known-on (date known-on))))
 
-(defn- invoice [conn known-on start]
-  (let [adj (adjustment conn known-on start)]
+(defn- invoice [ledger known-on start]
+  (let [adj (adjustment ledger known-on start)]
     (assoc (get-in adj [:because :invoice]) :known-on (:known-on adj))))
 
 (defn- issue!
   "Issues the month's adjustment as computed on the given date, and returns it."
-  [conn on start]
-  (let [adj (adjustment conn on start)]
-    (ledger/issue! conn (date on) customer (date start) adj)
-    adj))
+  [ledger on start]
+  (assoc (core/issue! ledger (date on) customer (month start)) :known-on (date on)))
 
-(defn- rules [db]
-  {:prices (sort-by (juxt :plan :from) (ledger/prices db))
-   :tax-rates (ledger/tax-rates db)
-   :policies (sort-by :plan (ledger/policies db))})
+(defn- rules [known]
+  {:prices (sort-by (juxt :plan :from) (:prices known))
+   :tax-rates (:tax-rates known)
+   :policies (sort-by :plan (:policies known))})
 
 (defn story
   "Records the story in a fresh ledger and returns what the ledger answered at each step."
   []
-  (let [conn (fresh-conn)
-        _ (record! conn "2026-06-15"
-                   [{:price/plan :basic :price/monthly-yen 3100 :price/tax-treatment :exclusive
-                     :price/effective-from (inst "2026-01-01")}
-                    {:price/plan :pro :price/monthly-yen 6200 :price/tax-treatment :exclusive
-                     :price/effective-from (inst "2026-01-01")}
+  (let [ledger (datomic/fresh-ledger)
+        jan (date "2026-01-01")
+        _ (record! ledger "2026-06-15"
+                   [{:fact :price :plan :basic :yen 3100 :from jan :tax-treatment :exclusive}
+                    {:fact :price :plan :pro :yen 6200 :from jan :tax-treatment :exclusive}
                     ;; mis-entered on purpose: the price rise to 6510 typed with two digits swapped
-                    {:db/id "rise" :price/plan :pro :price/monthly-yen 5610 :price/tax-treatment :exclusive
-                     :price/effective-from (inst "2026-09-01")}
-                    {:tax/percent 10 :tax/effective-from (inst "2026-01-01")}
-                    {:policy/plan :basic :policy/on-overpayment :carry-credit
-                     :policy/effective-from (inst "2026-01-01")}
-                    {:policy/plan :pro :policy/on-overpayment :carry-credit
-                     :policy/effective-from (inst "2026-01-01")}])
-        rules-first (rules (now conn))
-        _ (record! conn "2026-07-01" [{:db/id "c" :customer/id customer}
-                                      {:plan-change/customer "c" :plan-change/plan :basic
-                                       :plan-change/effective-from (inst "2026-07-01")}])
-        july-first (issue! conn "2026-07-02" "2026-07-01")
-        _ (record! conn "2026-07-20" [{:plan-change/customer [:customer/id customer] :plan-change/plan :pro
-                                       :plan-change/effective-from (inst "2026-07-11")}])
-        ;; both asked after the change was recorded: "before" is the database value as of 19 July
-        july-before (invoice conn "2026-07-19" "2026-07-01")
-        july-after (invoice conn "2026-07-20" "2026-07-01")
-        july-adjustment (issue! conn "2026-07-21" "2026-07-01")
-        august (issue! conn "2026-08-01" "2026-08-01")
+                    {:fact :price :plan :pro :yen 5610 :from (date "2026-09-01") :tax-treatment :exclusive}
+                    {:fact :tax-rate :percent 10 :from jan}
+                    {:fact :policy :plan :basic :on-overpayment :carry-credit :from jan}
+                    {:fact :policy :plan :pro :on-overpayment :carry-credit :from jan}])
+        rules-first (rules (now ledger "2026-07-01"))
+        _ (record! ledger "2026-07-01" [{:fact :sign-up :customer customer :plan :basic :from (date "2026-07-01")}])
+        july-first (issue! ledger "2026-07-02" "2026-07-01")
+        _ (record! ledger "2026-07-20" [{:fact :plan-change :customer customer :plan :pro :from (date "2026-07-11")}])
+        ;; both asked after the change was recorded: "before" is the ledger as known on 19 July
+        july-before (invoice ledger "2026-07-19" "2026-07-01")
+        july-after (invoice ledger "2026-07-20" "2026-07-01")
+        july-adjustment (issue! ledger "2026-07-21" "2026-07-01")
+        august (issue! ledger "2026-08-01" "2026-08-01")
         rise (->> (:prices rules-first) (filter #(= (date "2026-09-01") (:from %))) first)
-        _ (record! conn "2026-08-20" [[:db/add (:id rise) :price/monthly-yen 6510]])
-        rise-corrected (->> (ledger/prices (now conn)) (filter #(= (:id rise) (:id %))) first)
-        september-before (invoice conn "2026-08-19" "2026-09-01")
-        september-after (invoice conn "2026-08-20" "2026-09-01")
-        september (issue! conn "2026-09-01" "2026-09-01")
-        _ (record! conn "2026-09-12" [{:plan-change/customer [:customer/id customer] :plan-change/plan :basic
-                                       :plan-change/effective-from (inst "2026-09-10")}])
-        downgrade (issue! conn "2026-09-13" "2026-09-01")
-        october (issue! conn "2026-10-01" "2026-10-01")
-        _ (record! conn "2026-10-14" [{:cancellation/customer [:customer/id customer]
-                                       :cancellation/reason :customer-request
-                                       :cancellation/effective-from (inst "2026-10-14")}])
-        cancellation (first (ledger/cancellations (now conn) customer))
-        october-after-cancel (adjustment conn "2026-10-14" "2026-10-01")
-        november-before (adjustment conn "2026-10-13" "2026-11-01")
-        november-after (adjustment conn "2026-10-14" "2026-11-01")
-        db (now conn)]
+        ;; the same price, plan and date, recorded again: a correction
+        _ (record! ledger "2026-08-20" [{:fact :price :plan :pro :yen 6510 :from (date "2026-09-01")
+                                         :tax-treatment :exclusive}])
+        rise-corrected (->> (:prices (now ledger "2026-09-01")) (filter #(= (:id rise) (:id %))) first)
+        september-before (invoice ledger "2026-08-19" "2026-09-01")
+        september-after (invoice ledger "2026-08-20" "2026-09-01")
+        september (issue! ledger "2026-09-01" "2026-09-01")
+        _ (record! ledger "2026-09-12" [{:fact :plan-change :customer customer :plan :basic
+                                         :from (date "2026-09-10")}])
+        downgrade (issue! ledger "2026-09-13" "2026-09-01")
+        october (issue! ledger "2026-10-01" "2026-10-01")
+        _ (record! ledger "2026-10-14" [{:fact :cancellation :customer customer :from (date "2026-10-14")
+                                         :reason :customer-request}])
+        cancellation (first (:cancellations (now ledger "2026-10-01")))
+        october-after-cancel (adjustment ledger "2026-10-14" "2026-10-01")
+        november-before (adjustment ledger "2026-10-13" "2026-11-01")
+        november-after (adjustment ledger "2026-10-14" "2026-11-01")
+        ;; read back from the ledger as it stands at the end, after everything above
+        known (now ledger "2026-09-01")]
     {:rules rules-first
      :july-first july-first
      :july-before july-before :july-after july-after :july-adjustment july-adjustment
@@ -121,14 +93,13 @@
      :september september :downgrade downgrade :october october
      :cancellation cancellation :october-after-cancel october-after-cancel
      :november-before november-before :november-after november-after
-     ;; read back from the ledger as it stands at the end, after everything above
-     :explained (let [september (ledger/issued db customer (date "2026-09-01"))
+     :explained (let [september (:issued known)
                       credit (first (filter #(= :carry-credit (:settled-as %)) september))
                       before? #(neg? (compare (:recorded %) (:recorded credit)))]
                   (assoc credit :already-issued
                          (reduce + (map :total (filter before? september)))))
-     :credits (sort-by :recorded (ledger/credits db customer))
-     :plan-changes (sort-by :recorded (ledger/plan-changes db customer))}))
+     :credits (sort-by :recorded (:credits known))
+     :plan-changes (sort-by :recorded (:changes known))}))
 
 ;; --- printing ---
 

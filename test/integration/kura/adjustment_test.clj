@@ -2,101 +2,82 @@
   "Plans are paid in advance. A mid-period change is settled as a difference against
   what was already issued."
   (:require [clojure.test :refer [deftest is testing]]
-            [datomic.client.api :as d]
-            [kura.ledger :as ledger]
-            [kura.owed :as owed]
-            [kura.slice-test :refer [date inst fresh-conn]]))
+            [kura.adapter.datomic :as datomic]
+            [kura.core :as core]
+            [kura.slice-test :refer [date]]))
 
 (def october {:start "2026-10-01" :end "2026-11-01"})
 
 (defn- adjustment
   "The October adjustment for a customer as known on the given date."
-  [conn known-on customer]
-  (let [db (ledger/as-known conn (date known-on))
-        start (date (:start october))]
-    (owed/adjustment
-     {:start start
-      :invoice (owed/invoice {:start start :end (date (:end october))
-                              :changes (ledger/plan-changes db customer)
-                              :prices (ledger/prices db)
-                              :tax-rates (ledger/tax-rates db)
-                              :roundings (ledger/roundings db)})
-      :issued (ledger/issued db customer start)
-      :policies (ledger/policies db)
-      :credits (ledger/credits db customer)})))
+  [ledger known-on customer]
+  (core/owed-as-known ledger customer (update-vals october date) (date known-on)))
 
 (defn- settle
   "The October adjustment for a customer as known on the given date, amounts and action only."
-  [conn known-on customer]
-  (-> (adjustment conn known-on customer)
+  [ledger known-on customer]
+  (-> (adjustment ledger known-on customer)
       (select-keys [:subtotal :tax :total :action :because])
       (update :because #(some-> (:policy %) (select-keys [:plan :on-overpayment])))))
 
 (defn- issue!
   "Issues October's adjustment as computed on the given date, after checking it has the given amounts."
-  [conn on customer amounts]
-  (let [adj (adjustment conn on customer)]
-    (is (= amounts (select-keys adj (keys amounts))))
-    (ledger/issue! conn (date on) customer (date (:start october)) adj)))
+  [ledger on customer amounts]
+  (is (= amounts (select-keys (adjustment ledger on customer) (keys amounts))))
+  (core/issue! ledger (date on) customer (update-vals october date)))
 
-(defn- conn-with-rules []
-  (doto (fresh-conn)
-    (ledger/record! (date "2026-09-01")
-                    [{:price/plan :basic :price/monthly-yen 3100 :price/effective-from (inst "2026-01-01")}
-                     {:price/plan :pro :price/monthly-yen 5890 :price/effective-from (inst "2026-01-01")}
-                     {:tax/percent 10 :tax/effective-from (inst "2026-01-01")}
-                     {:policy/plan :basic :policy/on-overpayment :carry-credit
-                      :policy/effective-from (inst "2026-01-01")}
-                     {:policy/plan :pro :policy/on-overpayment :refund
-                      :policy/effective-from (inst "2026-01-01")}])))
+(defn- ledger-with-rules []
+  (doto (datomic/fresh-ledger)
+    (core/record! (date "2026-09-01")
+                  [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                   {:fact :price :plan :pro :yen 5890 :from (date "2026-01-01") :tax-treatment :exclusive}
+                   {:fact :tax-rate :percent 10 :from (date "2026-01-01")}
+                   {:fact :policy :plan :basic :on-overpayment :carry-credit :from (date "2026-01-01")}
+                   {:fact :policy :plan :pro :on-overpayment :refund :from (date "2026-01-01")}])))
 
-(defn- sign-up! [conn customer plan]
-  (ledger/record! conn (date "2026-10-01")
-                  [{:db/id "c" :customer/id customer}
-                   {:plan-change/customer "c" :plan-change/plan plan
-                    :plan-change/effective-from (inst "2026-10-01")}]))
+(defn- sign-up! [ledger customer plan]
+  (core/record! ledger (date "2026-10-01")
+                [{:fact :sign-up :customer customer :plan plan :from (date "2026-10-01")}]))
 
-(defn- change-plan! [conn on customer plan effective]
-  (ledger/record! conn (date on)
-                  [{:plan-change/customer [:customer/id customer] :plan-change/plan plan
-                    :plan-change/effective-from (inst effective)}]))
+(defn- change-plan! [ledger on customer plan effective]
+  (core/record! ledger (date on)
+                [{:fact :plan-change :customer customer :plan plan :from (date effective)}]))
 
 (deftest upgrade-is-charged-the-difference
-  (let [conn (conn-with-rules)]
-    (sign-up! conn "up" :basic)
+  (let [ledger (ledger-with-rules)]
+    (sign-up! ledger "up" :basic)
     (testing "the month is charged in advance"
       (is (= {:subtotal 3100 :tax 310 :total 3410 :action :charge :because nil}
-             (settle conn "2026-10-01" "up"))))
-    (issue! conn "2026-10-02" "up" {:subtotal 3100 :tax 310 :total 3410})
+             (settle ledger "2026-10-01" "up"))))
+    (issue! ledger "2026-10-02" "up" {:subtotal 3100 :tax 310 :total 3410})
     (testing "once issued, nothing more is owed"
-      (is (= :none (:action (settle conn "2026-10-02" "up")))))
+      (is (= :none (:action (settle ledger "2026-10-02" "up")))))
 
-    (change-plan! conn "2026-10-25" "up" :pro "2026-10-20")
+    (change-plan! ledger "2026-10-25" "up" :pro "2026-10-20")
     (testing "12 days of Pro (2280) less 12 unused days of Basic (1200), plus tax"
       (is (= {:subtotal 1080 :tax 108 :total 1188 :action :charge :because nil}
-             (settle conn "2026-10-25" "up"))))
+             (settle ledger "2026-10-25" "up"))))
 
-    (issue! conn "2026-10-26" "up" {:subtotal 1080 :tax 108 :total 1188})
+    (issue! ledger "2026-10-26" "up" {:subtotal 1080 :tax 108 :total 1188})
     (testing "original plus adjustment equals the month as now known"
       (is (= {:subtotal 0 :tax 0 :total 0 :action :none :because nil}
-             (settle conn "2026-10-26" "up"))))))
+             (settle ledger "2026-10-26" "up"))))))
 
 (deftest downgrade-follows-the-policy-of-the-plan-paid-under
-  (let [conn (conn-with-rules)]
-    (sign-up! conn "down" :pro)
-    (issue! conn "2026-10-02" "down" {:subtotal 5890 :tax 589 :total 6479})
-    (change-plan! conn "2026-10-25" "down" :basic "2026-10-20")
+  (let [ledger (ledger-with-rules)]
+    (sign-up! ledger "down" :pro)
+    (issue! ledger "2026-10-02" "down" {:subtotal 5890 :tax 589 :total 6479})
+    (change-plan! ledger "2026-10-25" "down" :basic "2026-10-20")
 
     (testing "Pro was paid for the month, and Pro's policy is to refund"
       (is (= {:subtotal -1080 :tax -108 :total -1188 :action :refund
               :because {:plan :pro :on-overpayment :refund}}
-             (settle conn "2026-10-25" "down"))))
+             (settle ledger "2026-10-25" "down"))))
 
-    (let [pro-policy (->> (ledger/policies (d/db conn)) (filter #(= :pro (:plan %))) first :id)]
-      (ledger/record! conn (date "2026-10-27")
-                      [[:db/add pro-policy :policy/on-overpayment :carry-credit]]))
+    (core/record! ledger (date "2026-10-27")
+                  [{:fact :policy :plan :pro :on-overpayment :carry-credit :from (date "2026-01-01")}])
 
     (testing "the policy is data: changing it changes the action, with no code change"
-      (is (= :carry-credit (:action (settle conn "2026-10-27" "down")))))
+      (is (= :carry-credit (:action (settle ledger "2026-10-27" "down")))))
     (testing "and the earlier view still says refund"
-      (is (= :refund (:action (settle conn "2026-10-25" "down")))))))
+      (is (= :refund (:action (settle ledger "2026-10-25" "down")))))))

@@ -6,8 +6,9 @@ Nothing is deleted: a correction adds a new value, and the old one stays readabl
 can ask what a customer should have been charged for any period, as the ledger knew it
 on any date, and get the reasons with the answer.
 
-It is two namespaces (`kura.owed` and `kura.ledger`), their tests and a demo, built to
-show what Clojure and Datomic do well. It is not for real billing.
+It is a pure core (`kura.core.owed`, `kura.core`), a port (`kura.port`) and a Datomic
+adapter (`kura.adapter.datomic`), their tests and a demo, built to show what Clojure and
+Datomic do well. It is not for real billing.
 
 ## Run it
 
@@ -15,8 +16,8 @@ Requires a JDK and the Clojure CLI; developed with JDK 21 and CLI 1.12. Datomic 
 runs in-process, in memory.
 
 ```sh
-clojure -M:test    # all tests, about 10 seconds; it ends with:
-                   # Ran 44 tests containing 1510 assertions.
+clojure -M:test    # all tests, about 15 seconds; it ends with:
+                   # Ran 51 tests containing 1537 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -66,30 +67,26 @@ produced it.
 ```mermaid
 flowchart LR
   W["record! and issue!<br/>(each transaction stamped<br/>with its recorded date)"] --> D[("Datomic: facts and rules,<br/>each with an effective date")]
-  D -->|"as-known: the database value<br/>as of date Y"| R["kura.ledger readers<br/>(plain maps)"]
-  R --> O["kura.owed<br/>invoice, adjustment<br/>(pure functions)"]
+  D -->|"as-known: the database value<br/>as of date Y"| R["kura.adapter.datomic readers<br/>(plain maps)"]
+  R --> O["kura.core.owed<br/>invoice, adjustment<br/>(pure functions)"]
   O --> A["the invoice as known on Y,<br/>each line with :because"]
 ```
 
 ## How you ask
 
-No single function answers "what is left to settle for this month, as known on this
-date"; the caller composes it. For customer `"c1"`, `inv` is the invoice as known then;
-the result is what remains to settle against what was already issued. `start` and
-`known-on` are `java.time.LocalDate`; `ledger` and `owed` are the two namespaces.
+One call answers "what is left to settle for this month, as known on this date" for
+customer `"c1"`: the result is what remains to settle against what was already issued,
+with the invoice as known then under `[:because :invoice]`. `start` and `known-on` are
+`java.time.LocalDate`; `core` is `kura.core`.
 
 ```clojure
-(let [db (ledger/as-known conn known-on)        ; the ledger as known on that date
-      inv (owed/invoice {:start start :end (.plusMonths start 1)
-                         :changes (ledger/plan-changes db "c1") :prices (ledger/prices db)
-                         :tax-rates (ledger/tax-rates db) :roundings (ledger/roundings db)
-                         :cancellations (ledger/cancellations db "c1")})]
-  (owed/adjustment {:start start :invoice inv :issued (ledger/issued db "c1" start)
-                    :policies (ledger/policies db) :credits (ledger/credits db "c1")}))
+(core/owed-as-known ledger "c1" {:start start :end (.plusMonths start 1)} known-on)
 ```
 
-No shared function does this yet, nor sets up a connection or installs the schema: the
-demo and the integration tests do all three themselves.
+`ledger` is `(kura.adapter.datomic/fresh-ledger)`, an empty in-memory ledger. Facts are
+recorded as maps in billing terms, as in
+`(core/record! ledger recorded-on [{:fact :plan-change :customer "c1" :plan :pro :from date}])`,
+and `(core/issue! ledger recorded-on "c1" period)` computes and records in one step.
 
 An explanation, read back from an issued credit (demo step 7, lines elided):
 
@@ -138,20 +135,24 @@ transaction time. Effective time is an ordinary attribute (`.../effective-from`)
 suits this because "as known on date Y" is one `as-of` call. The costs:
 
 - Choosing the rule in force on a date is our code, run over every row of a kind.
-- The caller sets recorded time through `ledger/record!`. Datomic refuses a
-  transaction time later than the machine's clock, or earlier than the previous
-  transaction. Two recordings on the same date are accepted. So stories must be dated
-  in the past, in increasing order. The demo and tests carry fixed 2026 dates, so they
-  need a machine clock later than those.
-- The schema must be installed through `record!` with an early date. A plain
-  transaction stamps it with today, and every earlier recording is refused.
+- The caller sets recorded time through `core/record!` and `core/issue!`. Datomic
+  refuses a transaction time later than the machine's clock, or earlier than the
+  previous transaction, and the adapter refuses both first with a plain message. Two
+  recordings on the same date are accepted. So stories must be dated in the past, in
+  increasing order. The demo and tests carry fixed 2026 dates, so they need a machine
+  clock later than those.
+- `fresh-ledger` installs the schema with an early date. A plain transaction would
+  stamp it with today, and every earlier recording would be refused.
 - Dates are UTC midnight. Time zones are not handled.
 
-**2. A pure core and one storage namespace.** `kura.owed` turns plain maps into an
-invoice or an adjustment, with no database and no clock. `kura.ledger` is the only
-namespace that touches Datomic, and its readers return plain maps. So the core is
-tested without a database, as in `credit-is-applied-after-tax-up-to-the-charge` in
-`test/unit/kura/owed_test.clj`. The cost: there is no write API in domain terms yet.
+**2. A pure core and one storage namespace.** `kura.core.owed` turns plain maps into an
+invoice or an adjustment, with no database and no clock. `kura.adapter.datomic` is the
+only namespace that touches Datomic (a test enforces it). `kura.core` reaches it through
+the `Ledger` protocol in `kura.port`: reads return plain maps, writes take facts as maps
+in billing terms, and a correction is the same fact recorded again with the same key. So
+the core is tested without a database, as in `credit-is-applied-after-tax-up-to-the-charge`
+in `test/unit/kura/owed_test.clj`. The cost: Datomic entity ids still show, as opaque
+`:id` values in what the ledger returns.
 
 **3. Rules as data, formulas as code chosen by data.** Prices, the tax rate and each
 plan's overpayment policy are data with effective dates. So are three choices: the
@@ -159,14 +160,14 @@ rounding mode (one of four), the tax level (tax rounded per line or per invoice)
 each price's tax treatment (added on top, or included). A change needs no code change,
 and a past period keeps the rule of its time. The formulas stayed code, selected by
 data (the `modes` map and a `case` in `owed.clj`). The cost: a new formula needs a code
-change, and choices are not validated on write. Look at
+change, and a new choice a change to the fact shapes in `port.clj`. Look at
 `test/integration/kura/rounding_test.clj`.
 
 **4. What was issued is the record.** Recomputing reproduces an old invoice only while
 the code is unchanged, so what was actually charged is stored. `issue!` stores the
 amounts, the lines and the rounding mode and tax level used, as values. It stores
 references to the facts and rules behind them (the policy, cancellation and rounding
-rule only when one applied). `ledger/issued` reads the referenced facts back as of the
+rule only when one applied). The adapter's `issued` reads the referenced facts back as of the
 issuing transaction, so nothing is copied and the explanation survives later
 corrections. The costs:
 
@@ -179,14 +180,14 @@ ARCHITECTURE.md, "Critical points", lists the rest. Look at
 
 **5. Credit is read off issued facts; no balance is stored.** An issued fact says how it
 was settled (`:charge`, `:refund` or `:carry-credit`) and how much credit it used.
-`ledger/credits` lists the entries and `owed/adjustment` sums them, so the balance
+The adapter's `credits` lists the entries and `owed/adjustment` sums them, so the balance
 reproduces as known on any date. The costs:
 
 - An adjustment needs the customer's credit entries from every period.
 - Credit is used up only when an adjustment is issued; until then, two periods asked
   about on the same date are each offered the whole balance.
-- `issue!` records what it is given unchecked, even an adjustment computed before a
-  later recording. A wrong credit-applied figure can drive the balance below zero.
+- `issue!` records only what it computes itself, as known on its recorded date, so an
+  adjustment computed before a later recording cannot be issued.
 
 Look at `a-carried-credit-reduces-later-charges` in
 `test/integration/kura/credit_test.clj`.
@@ -197,10 +198,10 @@ without a tax treatment is exclusive; an issued fact without a settlement neithe
 nor used credit. The deliberate exception: with no rounding rule recorded, a default in
 code applies (half up, per line), and the invoice's `:because` says so. The cost:
 readers carry the old shapes for good. Look at
-`an-issued-fact-from-before-still-reads-back` in `issued_test.clj`.
+`an-issued-fact-from-before-still-reads-back` in `test/integration/kura/adapter/datomic_test.clj`.
 
 **7. Testing in three layers.** Hand-written reference tests; seeded stories checked
-against an answer key computed without `kura.owed` or `kura.ledger`
+against an answer key computed without `kura.core` or the ledger
 (`code-matches-the-answer-key` in `test/integration/kura/answer_key_test.clj`); and
 test.check properties. The cost: every new rule needs answer-key logic too.
 
@@ -210,12 +211,15 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 - Synthetic data, in memory only. No HTTP API, tenants, authentication or payments.
 - Not built yet: a mid-period tax change, usage reported late, expiring trials or
   discounts.
-- A cancellation recorded late, dated before a period already issued, empties that
-  period. Nothing forbids it.
+- Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
+  customer or plan change not on record; a cancellation that would empty a period already
+  issued; a recorded date out of order or in the future. Not checked: that a plan has a
+  price, or that a moved plan change stays on its side of a cancellation.
 
 ## Where to read next
 
-`PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/owed.clj`,
-`src/kura/ledger.clj`, `test/integration/kura/slice_test.clj` and `demo/kura/demo.clj`.
+`PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/core/owed.clj`, `src/kura/core.clj`,
+`src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`
+and `demo/kura/demo.clj`.
 
 "Kura" is a working title.

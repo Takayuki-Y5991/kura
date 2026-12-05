@@ -1,4 +1,4 @@
-(ns kura.owed
+(ns kura.core.owed
   "Pure billing arithmetic: facts and rules in, an invoice out. No database, no clock."
   (:import (java.math RoundingMode)
            (java.time.temporal ChronoUnit)))

@@ -1,6 +1,7 @@
 # Kura (working title) architecture
 
-Structure reviewed by the author on 2026-12-03. Covers stage 1 (core ledger) only.
+Structure reviewed by the author on 2026-12-03; ports and adapters built and agreed
+on 2026-12-05. Covers stage 1 (core ledger) and the port in front of it.
 
 ## Purpose and users
 
@@ -10,14 +11,12 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 
 ```mermaid
 flowchart LR
-  C[caller or test] -->|record! facts and rules, with recorded-on date| L[kura.ledger]
-  C -->|issue! a computed adjustment| L
-  L -->|transact| D[(Datomic Local)]
-  C -->|as-known date| L
-  D -->|one database value as of that date| L
-  L -->|plan changes, prices, tax rates, rounding rules as plain maps| O[kura.owed]
-  L -->|issued amounts for the period; credit entries from every period| O
-  O -->|invoice: lines, subtotal, tax, total; adjustment: difference, credit applied, amount due| C
+  C[tests, demo, later HTTP] -->|owed-as-known, record!, issue!| A[kura.core]
+  A -->|plain maps| O[kura.core.owed]
+  A -->|knowledge, record!, record-issued!, issued-periods| P{{kura.port}}
+  P -.implemented by.-> L[kura.adapter.datomic]
+  L -->|transact; one database value as of a date| D[(Datomic Local)]
+  O -->|invoice and adjustment, with :because| A
 ```
 
 The central idea: facts (what customers did) and rules (prices, tax rates) live in the
@@ -27,13 +26,17 @@ old value. No query mentions recorded time.
 
 ## Purpose of each component
 
-- `kura.ledger`: store facts and rules, and return them as they were known on a date.
-  The only code that touches Datomic.
-- `kura.owed`: turn facts and rules into an invoice. Pure; no database and no clock.
+- `kura.core`: the use cases. Ask what is owed as known on a date, record facts,
+  issue an adjustment. The only namespace callers use.
+- `kura.core.owed`: turn facts and rules into an invoice and an adjustment. Pure; no
+  database and no clock.
+- `kura.port`: what the core needs from storage, in billing terms.
+- `kura.adapter.datomic`: store facts and rules, and return them as they were known
+  on a date. The only code that touches Datomic.
 
-Explanations need no component of their own. `kura.ledger` returns each fact and rule
-with the date it was last recorded, and `kura.owed` attaches the exact inputs it used
-to each line and to the tax, under `:because`.
+Explanations need no component of their own. The adapter returns each fact and rule
+with the date it was last recorded, and `kura.core.owed` attaches the exact inputs it
+used to each line and to the tax, under `:because`.
 
 ## Tools and frameworks (do not hand-build what these already do)
 
@@ -49,7 +52,8 @@ to each line and to the tax, under `:because`.
   hand-written tests stay as the fixed reference. Each new rule or fact adds its
   stories and its answer-key logic. 250 seeds; the rarest tag (credit left over
   after a use) rests on three seeds, so check tag coverage after changing the generator.
-- Schema validation at the boundaries: Malli. [hypothesis, not yet used]
+- Malli 0.20.4 validates facts at the write boundary (`kura.core/record!`); the
+  schemas are plain data in `kura.port`.
 - Property-based tests: test.check 1.1.3, test-only (issue 10). Properties of
   `owed/invoice` and `owed/adjustment` run on small generated maps and shrink; ledger
   properties run over the seeded stories and name the seed. The adjustment properties
@@ -76,7 +80,7 @@ to each line and to the tax, under `:because`.
   refund. Revisit by making credit its own entity if any of those is wanted. A
   promotion such as "next month free" is a discount before tax (scenario S8), not
   this credit.
-- What was issued keeps its explanation (issue 8, agreed 2026-12-05). `ledger/issue!`
+- What was issued keeps its explanation (issue 8, agreed 2026-12-05). `core/issue!`
   is the only way to record an issued amount. Computed figures (amounts, lines) are
   stored as values; facts and rules behind them are stored as references and read
   back from the database value as of the issuing transaction, so nothing is copied
@@ -89,15 +93,19 @@ to each line and to the tax, under `:because`.
   the period is ignored. No refund or credit arises, there is no reversal, and the
   ledger has no notion of a billing cycle. The day service stops is not computed.
   A downgrade still prorates; only cancellation keeps the whole period.
-- Business logic is pure functions over data; storage stays in `kura.ledger`.
-- Ports and adapters, decided by the author on 2026-12-03. Three layers: core (pure
-  domain logic), ports (what the core needs from outside, stated in domain terms),
-  adapters (Datomic, and HTTP from stage 2). Today `kura.owed` is core and
-  `kura.ledger` is the Datomic adapter. The port is missing: reads already return
-  plain maps, but writes still take Datomic transaction data. Defining the port and
-  renaming the namespaces to match is done before stage 2 starts. The story fact
-  vocabulary in the answer-key test is the first sketch of the write port and moves
-  into the port when it is defined.
+- Business logic is pure functions over data; storage stays in the adapter.
+- Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
+  `kura.port` states what the core needs from storage in billing terms: a protocol of
+  four operations and the shapes of the facts as closed maps. Callers use
+  `kura.core` only. Only `kura.adapter.datomic` and its own test require Datomic;
+  `kura.boundary-test` enforces it. What still crosses the port on purpose: opaque
+  ids inside `:because` (how an issued amount points at its reasons; no caller
+  supplies one) and the recorded date as an argument.
+- A correction is said in the fact's own terms. A fact has a natural key (plan
+  change and cancellation: customer and effective date; price and policy: plan and
+  effective date; tax rate and rounding rule: effective date), and recording a fact
+  whose key is on record corrects it. Moving a plan change to another day is its own
+  fact. Accepted cost: a mistaken duplicate is taken as a correction.
 - Wiring: Integrant, introduced when a second stateful component appears (the HTTP
   server in stage 2). Not before; one connection needs no wiring library.
 - Strategies in code, chosen by data (settled by issue 6, 2026-12-05; verdict in
@@ -114,13 +122,17 @@ to each line and to the tax, under `:because`.
 
 ## Critical points
 
-- The fact and rule schema in `kura.ledger`. Everything depends on it, and changing
-  it later means migrating stored data.
-- Recorded time can be set explicitly only in increasing order and never in the
-  future. Tests rely on this; every write goes through `ledger/record!`, which always
-  sets the recorded time from its date argument, never from the clock.
-- Datomic Local rejects an as-of time later than the last transaction;
-  `ledger/as-known` handles it by returning the current value.
+- The fact and rule schema in `kura.adapter.datomic`, and the fact shapes in
+  `kura.port`. Everything depends on them; changing the schema later means migrating
+  stored data, and changing a fact shape breaks every caller.
+- Recorded time is an argument of every write, never the clock. It can only increase
+  and never be in the future; the adapter refuses otherwise with a plain message. A
+  real clock, and who may backdate, belong to stage 2.
+- Every recording on a date is stamped with that date's midnight, and Datomic, asked
+  as of an instant, keeps only the first transaction stamped with it. So `as-known`
+  asks as of the day's last moment (found and fixed in issue 12; before that, a second
+  recording on the same day was missing from that day's view). It returns the current
+  value for a date after the last transaction, which Datomic Local would reject.
 - Effective dates are calendar dates stored as UTC-midnight instants. A real rule
   for time zones is needed before stage 2.
 - Money is whole yen. Amounts stay exact (ratios) until one rounding step, set by
@@ -131,9 +143,9 @@ to each line and to the tax, under `:because`.
 - An adjustment needs the customer's credit entries from every period, not the period
   alone. The amount due is a record only once issued: two open periods asked on the
   same date each see the whole balance.
-- `issue!` records the adjustment it is given. One computed from a database that has
-  since changed is recorded as is, and its credit applied can then exceed the
-  balance. Computing and issuing in one step comes with the port, before stage 2.
+- `core/issue!` asks, computes and stores in one step, so a stale adjustment cannot
+  be issued (issue 12). The adapter's `record-issued!` still stores what it is given;
+  only `kura.core` calls it.
 - An issued explanation's values are those of the issuing moment, but it is assembled
   by today's reader code: changing the readers changes how old explanations look.
   Line order is restored by sorting on the plan change's start, not stored. Reading
@@ -141,14 +153,17 @@ to each line and to the tax, under `:because`.
   reads get slow.
 - Datomic Local fails a `:find` that names an entity both bare and inside a pull;
   readers take the id through the pull.
-- A cancellation is meant to be recorded on the day it is made. One recorded late,
-  dated before a period already issued, empties that period and creates an
-  overpayment; so does amending a returning sign-up to before the cancellation. The
-  ledger does not forbid either; the stories avoid them. Check at the write port.
+- A cancellation dated on or before the first day of a period already issued is
+  refused, because it would empty that period and create an overpayment. The check
+  also refuses when a later sign-up would have kept the period whole.
 - A plan change dated on or after a cancellation counts as a new sign-up even if
-  recorded before it. Harmless while plan changes apply at once; if scheduled plan
-  changes are added, sign-up must become its own fact.
-- Choices are not validated when recorded. An unknown rounding mode fails only in a
-  calculation that actually rounds a fraction; an unknown tax level always fails; an
-  unknown tax treatment is silently read as exclusive. Validate at the write boundary
-  when Malli is introduced.
+  recorded before it. Harmless while plan changes apply at once. `:sign-up` is its
+  own fact at the port but is stored as a plan change; if scheduled plan changes are
+  added, it must become its own stored fact.
+- Validation happens in `kura.core/record!` and `issue!`, before the transaction. A
+  second writer could slip in between the check and the write; move the checks into
+  the transaction when stage 2 has more than one writer. Within one list of facts,
+  each fact is checked against what was recorded before the list, not against the
+  facts ahead of it. Not checked at all: that a plan has a price; that a moved plan
+  change stays on its side of a cancellation; the same key twice in one list with
+  different values (Datomic's own conflict error comes through).
