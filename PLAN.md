@@ -1,47 +1,62 @@
-# Issue 9: property-based tests for the ledger invariants
+# Issue 9: cancellation, later reversed (S5)
 
 Status: purpose and goals drafted 2026-12-05, awaiting the author's agreement. Means
 not chosen yet. Issues 1 to 8 are done; their conclusions are in ARCHITECTURE.md and
-PRODUCT.md.
+PRODUCT.md. The property-test plan drafted before this is kept in git (d6a626c) and
+follows this issue.
 
 ## Purpose
 
-The author and a reader can trust the figures beyond the cases someone thought of:
-the rules every invoice, adjustment and credit must obey are stated once as
-properties and checked against inputs nobody wrote by hand. This meets MVP exit 5,
-and it is done before the README so that the README claims only what has been
-checked. It does not test the fifth riskiest hypothesis; the README issue does.
+A reader can follow a customer who leaves and comes back: a cancellation stops the
+charges from its effective date, a reversal restores them, and "what did we believe
+on date Y" still answers correctly on both sides of each. This closes the last gap in
+MVP exit 1 (cancellations recorded as immutable facts).
+
+## How cancellation behaves (proposal; the author's billing judgement is needed here)
+
+From memory of the overseas services (Stripe and Chargebee both offer "at period
+end" and "immediately"); to be confirmed against their documentation before the
+means are chosen.
+
+- A cancellation is a fact with an effective date. No day on or after that date is
+  charged, until a later sign-up or plan change starts a plan again.
+- The normal case is cancellation at the end of the paid period: the effective date
+  is the next period's first day, nothing is refunded or credited, and later periods
+  simply have nothing to invoice.
+- A cancellation effective mid-period is not forbidden. The unused days are an
+  overpayment and follow the plan's overpayment policy, exactly like a downgrade.
+  Under `:carry-credit` the credit stays on the balance and is used if the customer
+  returns.
+- A reversal is a new fact, never a deletion. From the day it is recorded the
+  customer is treated as never having cancelled; the view as known before it still
+  shows the cancellation.
+- A reversal recorded after uncharged periods have passed makes those periods owed,
+  and they are settled as adjustments like any backdated change.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`)
 
-1. Invoice properties, on generated inputs to the pure `owed/invoice`:
-   - total = subtotal + tax;
-   - the lines sum to the total less the tax added on tax-exclusive lines (so with
-     only exclusive prices the lines sum to the subtotal, and with only inclusive
-     prices to the total);
-   - the lines' days sum to the days of the period on which a plan was in force;
-   - every line amount is within one yen of the exact amount, and for the same input
-     rounding down never exceeds half up or half even, which never exceed rounding up.
-2. Adjustment properties, on generated inputs to the pure `owed/adjustment`: the
-   amount due is never negative; the credit applied never exceeds the balance or the
-   charge; subtotal + tax = total.
-3. Ledger properties, on the generated stories: straight after any issue, everything
-   issued for that period sums to the period's invoice as then known (subtotal, tax
-   and total each); the credit balance is never negative on any recorded date.
-4. A failing property names an input that reproduces it: a shrunk input for the pure
-   properties, the seed for the stories.
-5. Each property is shown able to fail: a deliberately broken rule is caught.
-6. If a property fails on today's code, work stops and the finding is reported
-   before any fix; whether the code or the property is wrong is the author's call.
+1. A cancellation at period end: the period is charged in full, the next period's
+   invoice has no lines and nothing is due.
+2. A mid-period cancellation: the period's invoice stops at the effective date, and
+   the overpayment is settled by the paid plan's policy.
+3. A reversal recorded before the effective date: the next period is invoiced as if
+   never cancelled; as known before the reversal it is still empty.
+4. A reversal recorded after an uncharged period: that period now shows a charge as
+   an adjustment; nothing issued earlier is edited.
+5. A customer who cancels and later signs up again is charged from the new start;
+   a carried credit from the cancellation reduces the first new charge.
+6. `:because` shows the cancellation, or its reversal, wherever it decided a figure.
+7. Generated stories include cancellations and reversals (tagged S5; a missing tag
+   fails), the answer key computes them independently, and all seeds match.
+   PRODUCT.md marks S5 covered.
 
 ## Not in this issue
 
-- Rewriting the story generator on test.check, or shrinking a story. The stories keep
-  their seeds; shrinking applies to the pure functions, where inputs are small maps.
-- Export and re-import (dropped on 2026-12-05).
-- Scenarios S4, S5, S8; the README and demo.
+- Cancellation fees, minimum terms, notice periods, pausing a subscription.
+- Paying a stranded credit out as a refund (refunds stay as decided on 2026-12-05).
+- Property-based tests, S4, S8, the README and demo.
 
 ## Means
 
-To be written after a prototype. Expected: test.check, already named in
-ARCHITECTURE.md as planned, as a test-only dependency. No schema change.
+To be written after the behaviour is agreed. The schema gains a fact, so a diagram
+comes before code.

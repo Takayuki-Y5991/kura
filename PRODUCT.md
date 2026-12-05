@@ -213,10 +213,12 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 
 ## Issue candidates (in order; delete when done)
 
-1. Property-based tests for the ledger invariants (MVP exit 5; in progress, PLAN.md).
-   Then: README and one-command demo (MVP exit 7; checks the fifth hypothesis).
+1. S5, cancellation and its reversal (MVP exit 1; in progress, PLAN.md). Put first by
+   the author on 2026-12-05 so the property tests cover the complete fact set.
+   Then: property-based tests (MVP exit 5; goals drafted in commit d6a626c's PLAN.md),
+   then README and one-command demo (MVP exit 7; checks the fifth hypothesis).
    Before stage 2: define the ledger port and rename namespaces to core, port, adapter.
-2. Remaining scenarios: S4, S5, S8. Each scenario adds its generated stories.
+2. Remaining scenarios: S4, S8. Each scenario adds its generated stories.
 3. Usage-based pricing fed by a stream of usage events (S6).
 4. Stage 2: HTTP API, tenants and authentication.
    First step: choose production storage, then run `test/integration` a second time
