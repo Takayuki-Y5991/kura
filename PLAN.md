@@ -98,8 +98,8 @@ open scenario.
 ## Not in this issue
 
 - Tiered, volume, package and percentage pricing; an allowance included in a plan;
-  prices of a fraction of a yen per unit. (Re-pricing a whole period on a late report
-  is what would let tiers work where Recurly refuses them; worth a later issue.)
+  prices of a fraction of a yen per unit.
+- Billing late usage on a later invoice (Recurly's way); editing a report in place.
 - Usage with a time of day; a stream or queue of events; limits on how far back a
   report may be dated; invoices that bill at a usage threshold.
 - Stage 2.
