@@ -16,8 +16,8 @@ Requires a JDK and the Clojure CLI; developed with JDK 21 and CLI 1.12. Datomic 
 runs in-process, in memory.
 
 ```sh
-clojure -M:test    # all tests, about 15 seconds; it ends with:
-                   # Ran 51 tests containing 1537 assertions.
+clojure -M:test    # all tests, about 17 seconds; it ends with:
+                   # Ran 67 tests containing 1431 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -166,8 +166,8 @@ change, and a new choice a change to the fact shapes in `port.clj`. Look at
 **4. What was issued is the record.** Recomputing reproduces an old invoice only while
 the code is unchanged, so what was actually charged is stored. `issue!` stores the
 amounts, the lines and the rounding mode and tax level used, as values. It stores
-references to the facts and rules behind them (the policy, cancellation and rounding
-rule only when one applied). The adapter's `issued` reads the referenced facts back as of the
+references to the facts and rules behind them (the policy, cancellation, discount and
+rounding rule only when one applied). The adapter's `issued` reads the referenced facts back as of the
 issuing transaction, so nothing is copied and the explanation survives later
 corrections. The costs:
 
@@ -179,7 +179,8 @@ ARCHITECTURE.md, "Critical points", lists the rest. Look at
 `an-issued-amount-reads-back-as-issued` in `test/integration/kura/issued_test.clj`.
 
 **5. Credit is read off issued facts; no balance is stored.** An issued fact says how it
-was settled (`:charge`, `:refund` or `:carry-credit`) and how much credit it used.
+was settled (`:charge`, `:refund`, `:carry-credit`, or `:none` for a record of zero, such
+as a free period) and how much credit it used.
 The adapter's `credits` lists the entries and `owed/adjustment` sums them, so the balance
 reproduces as known on any date. The costs:
 
@@ -212,10 +213,12 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   (`a-mid-period-rate-applies-from-the-next-period` in
   `test/integration/kura/tax_change_test.clj`).
 - Synthetic data, in memory only. No HTTP API, tenants, authentication or payments.
-- Not built yet: usage reported late, expiring trials or discounts.
+- Not built yet: usage reported late; fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a cancellation that would empty a period already
-  issued; a recorded date out of order or in the future. Not checked: that a plan has a
+  issued; a discount outside 1 to 100 percent, ending on or before its first day, or
+  changing the discount of a period already issued; a recorded date out of order or in
+  the future. Not checked: that a plan has a
   price, or that a moved plan change stays on its side of a cancellation.
 
 ## Where to read next

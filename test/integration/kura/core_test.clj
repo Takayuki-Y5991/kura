@@ -31,8 +31,8 @@
       (refused #"Refused .*:on-overpayment \[\"should be either :refund or :carry-credit\"\]"
                (record! ledger on {:fact :policy :plan :pro :on-overpayment :keep :from jan})))
     (testing "an unknown fact names the facts, and a missing or extra key names the keys"
-      (refused #"Unknown fact :discount .*one of \(:sign-up :plan-change :plan-change-moved :price"
-               (record! ledger on {:fact :discount :customer "c1" :percent 10 :from jan}))
+      (refused #"Unknown fact :coupon .*a fact is a map whose :fact is one of \(.*:plan-change-moved.*:discount.*\)"
+               (record! ledger on {:fact :coupon :customer "c1" :percent 10 :from jan}))
       (refused #"Refused .*:tax-treatment \[\"missing required key\"\].*exactly the keys \[:fact :plan :yen :from :tax-treatment\]"
                (record! ledger on {:fact :price :plan :pro :yen 6200 :from jan}))
       (refused #"Refused .*:id \[\"disallowed key\"\].*exactly the keys \[:fact :percent :from\]"
@@ -68,6 +68,44 @@
       (record! ledger "2026-10-03" {:fact :cancellation :customer "c1" :from (date "2026-10-02")
                                     :reason :customer-request})
       (is (= :none (:action (adjustment ledger "2026-10-03" "c1")))))))
+
+(defn- discount [customer percent from until]
+  {:fact :discount :customer customer :percent percent :from (date from) :until (date until)})
+
+(deftest a-wrong-discount-is-refused
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+    (testing "a percentage outside 1 to 100, and an end day not after the first day"
+      (refused #"Refused .*:percent \[\"should be a whole percent from 1 to 100\"\].*exactly the keys \[:fact :customer :percent :from :until\]"
+               (record! ledger "2026-10-02" (discount "c1" 0 "2026-11-01" "2026-12-01")))
+      (refused #"Refused .*:percent \[\"should be a whole percent from 1 to 100\"\]"
+               (record! ledger "2026-10-02" (discount "c1" 101 "2026-11-01" "2026-12-01")))
+      (refused #":until 2026-11-01 is not after :from 2026-11-01; :until is the first day no longer covered"
+               (record! ledger "2026-10-02" (discount "c1" 10 "2026-11-01" "2026-11-01"))))
+    (testing "a discount for a customer not on record"
+      (refused #"no customer \"nobody\" is on record; record a :sign-up first"
+               (record! ledger "2026-10-02" (discount "nobody" 10 "2026-11-01" "2026-12-01"))))))
+
+(deftest a-discount-cannot-change-an-issued-period
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+        november {:start (date "2026-11-01") :end (date "2026-12-01")}]
+    (record! ledger "2026-10-02" (discount "c1" 10 "2026-10-15" "2026-11-15"))
+    (issue! ledger "2026-10-02" "c1")
+    (testing "November issued with 10% off: 3100 x 90% = 2790 + 279 tax"
+      (is (= 3069 (:total (core/issue! ledger (date "2026-11-01") "c1" november)))))
+    (testing "a new discount that would cover an issued period"
+      (refused #"it would change the discount of periods from \(2026-10-01\), already issued to c1"
+               (record! ledger "2026-11-02" (discount "c1" 50 "2026-10-01" "2026-10-15"))))
+    (testing "a correction that would stop covering one, or change its percentage"
+      (refused #"it would change the discount of periods from \(2026-11-01\), already issued to c1"
+               (record! ledger "2026-11-02" (discount "c1" 10 "2026-10-15" "2026-10-20")))
+      (refused #"it would change the discount of periods from \(2026-11-01\), already issued to c1"
+               (record! ledger "2026-11-02" (discount "c1" 20 "2026-10-15" "2026-11-15"))))
+    (testing "taken: a correction that keeps the issued periods as they were, and one for later periods"
+      (record! ledger "2026-11-02" (discount "c1" 10 "2026-10-15" "2026-12-15"))
+      (record! ledger "2026-11-02" (discount "c1" 100 "2026-12-01" "2027-01-01"))
+      (is (= [[10 (date "2026-12-15")] [100 (date "2027-01-01")]]
+             (map (juxt :percent :until) (sort-by :from (:discounts (port/knowledge ledger "c1" (:start november)
+                                                                                    (date "2026-11-02"))))))))))
 
 (deftest recorded-dates-run-forward-and-not-past-today
   (let [ledger (ledger-with-rules)

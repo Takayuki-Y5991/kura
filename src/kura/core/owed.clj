@@ -12,6 +12,12 @@
   [rules date]
   (->> rules (remove #(pos? (compare (:from %) date))) (sort-by :from) last))
 
+(defn discount-on
+  "The discount for a period starting on date: of those whose [:from :until) holds the date,
+  the one that started latest, or nil."
+  [discounts date]
+  (in-force (filter #(pos? (compare (:until %) date)) discounts) date))
+
 (def ^:private default-rounding
   "Used when no rounding rule is in force."
   {:mode :half-up :tax-level :per-line :default true})
@@ -34,14 +40,16 @@
   tax-rates: [{:percent long :from LocalDate}]
   roundings: [{:mode keyword :tax-level keyword :from LocalDate}]
   cancellations: [{:from LocalDate :reason keyword}], optional
-  Prices, tax and rounding are those in force on the first day of the period.
+  discounts: [{:percent long :from LocalDate :until LocalDate}], optional
+  Prices, tax, rounding and the discount are those in force on the first day of the period.
   The latest cancellation dated on or before that day ends every plan change dated before
   it; one dated inside the period is ignored, so the paid period is kept whole. When it
   ended any plan change, it is named under :because :cancellation.
-  Amounts stay exact until one rounding step; an :inclusive price carves its tax out,
-  any other price adds it on top.
+  A discount takes its percent off each line's exact amount, before tax; it is named under
+  :because :discount. Amounts stay exact until one rounding step; an :inclusive price carves
+  its tax out, any other price adds it on top.
   Each line, and the tax, carries under :because the exact inputs that produced it."
-  [{:keys [start end changes prices tax-rates roundings cancellations]}]
+  [{:keys [start end changes prices tax-rates roundings cancellations discounts]}]
   (let [period-days (days start end)
         cancellation (in-force cancellations start)
         ;; shortcut: a plan change dated on or after a cancellation counts as a new sign-up even if
@@ -50,11 +58,14 @@
         rounding (or (in-force roundings start) default-rounding)
         round #(to-yen % (:mode rounding))
         price (fn [plan] (in-force (filter #(= plan (:plan %)) prices) start))
+        discount (discount-on discounts start)
+        ;; whole periods only, like prices and tax: a discount never splits a period (S8)
+        kept (if discount (/ (- 100 (:percent discount)) 100) 1)
         lines (vec (for [[{:keys [plan from] :as change} nxt] (partition 2 1 [nil] (sort-by :from (remove ended? changes)))
                          :let [n (days (later from start) (earlier (or (:from nxt) end) end))
                                rule (price plan)]
                          :when (pos? n)]
-                     {:plan plan :days n :amount (round (/ (* (:yen rule) n) period-days))
+                     {:plan plan :days n :amount (round (* kept (/ (* (:yen rule) n) period-days)))
                       :because {:plan-change change :price rule}}))
         ;; the rate in force on the first day taxes the whole period, as with prices; not split (S4, decided 2026-12-05)
         rate (in-force tax-rates start)
@@ -69,7 +80,8 @@
         total (+ (reduce + (map :amount lines)) added)]
     {:lines lines :subtotal (- total tax) :tax tax :total total
      :because (cond-> {:tax-rate rate :rounding rounding}
-                (some ended? changes) (assoc :cancellation cancellation))}))
+                (some ended? changes) (assoc :cancellation cancellation)
+                discount (assoc :discount discount))}))
 
 (defn adjustment
   "What to settle for a period now: the invoice as currently known, minus everything

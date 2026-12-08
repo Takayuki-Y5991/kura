@@ -191,3 +191,56 @@
     (testing "June: the second cancellation ends :q, nothing to pay"
       (is (= (assoc empty-invoice :cancellation (cancel "2026-05-10"))
              (billed "2026-06-01" "2026-07-01" changes both))))))
+
+(defn- discounted
+  "March's invoice of plan :p, 31 days, at the price, tax 10%, with the discounts and rounding
+  rules given: its figures and the discount it names."
+  ([discounts] (discounted discounts {:yen 3100 :tax-treatment :exclusive} nil))
+  ([discounts price roundings]
+   (let [inv (owed/invoice {:start (date "2026-03-01") :end (date "2026-04-01") :changes signed-up
+                            :prices [(assoc price :plan :p :from jan)] :tax-rates [{:percent 10 :from jan}]
+                            :roundings roundings :discounts discounts})]
+     (merge (select-keys inv [:subtotal :tax :total])
+            {:amounts (mapv :amount (:lines inv))}
+            (select-keys (:because inv) [:discount])))))
+
+(defn- off [percent from until] {:percent percent :from (date from) :until (date until)})
+
+(deftest a-discount-covering-the-first-day-applies-to-the-whole-period
+  (let [full {:amounts [3100] :subtotal 3100 :tax 310 :total 3410}]
+    (testing "20% from 1 March to 1 April: 3100 x 80% = 2480, tax 248, total 2728, and the discount is named"
+      (is (= {:amounts [2480] :subtotal 2480 :tax 248 :total 2728 :discount (off 20 "2026-03-01" "2026-04-01")}
+             (discounted [(off 20 "2026-03-01" "2026-04-01")]))))
+    (testing "one that starts on 2 March, or ends on 1 March (its first day no longer covered), does not apply;
+              nothing is named and the figures are those with no discount"
+      (is (= full (discounted [(off 20 "2026-03-02" "2026-05-01")]) (discounted [(off 20 "2026-02-01" "2026-03-01")])
+             (discounted nil))))
+    (testing "one that covers the first day and ends inside the period still covers the whole period"
+      (is (= 2480 (first (:amounts (discounted [(off 20 "2026-02-01" "2026-03-02")]))))))))
+
+(deftest the-discount-that-started-later-applies
+  (testing "10% from 1 February and 50% from 15 February both cover 1 March: 50% applies, not 60% or 55%:
+            3100 x 50% = 1550, tax 155, total 1705"
+    (is (= {:amounts [1550] :subtotal 1550 :tax 155 :total 1705 :discount (off 50 "2026-02-15" "2026-04-01")}
+           (discounted [(off 10 "2026-02-01" "2026-05-01") (off 50 "2026-02-15" "2026-04-01")])))))
+
+(deftest a-free-period-keeps-its-lines-at-zero
+  (testing "100%: the line stays, 3100 x 0% = 0, tax 0, total 0"
+    (is (= {:amounts [0] :subtotal 0 :tax 0 :total 0 :discount (off 100 "2026-03-01" "2026-04-01")}
+           (discounted [(off 100 "2026-03-01" "2026-04-01")])))))
+
+(deftest a-discount-is-taken-off-before-the-single-rounding-and-before-tax
+  (testing "3101 x 50% = 1550.5, rounded once by the mode: half up 1551 + tax 155.1 -> 155 = 1706;
+            half even 1550 + 155 = 1705"
+    (is (= {:amounts [1551] :subtotal 1551 :tax 155 :total 1706}
+           (dissoc (discounted [(off 50 "2026-03-01" "2026-04-01")] {:yen 3101 :tax-treatment :exclusive}
+                               (rule :half-up :per-line))
+                   :discount)))
+    (is (= {:amounts [1550] :subtotal 1550 :tax 155 :total 1705}
+           (dissoc (discounted [(off 50 "2026-03-01" "2026-04-01")] {:yen 3101 :tax-treatment :exclusive}
+                               (rule :half-even :per-invoice))
+                   :discount))))
+  (testing "tax inside: 2000 x 70% = 1400, its tax 1400 x 10/110 = 127.27.. -> 127, subtotal 1273"
+    (is (= {:amounts [1400] :subtotal 1273 :tax 127 :total 1400}
+           (dissoc (discounted [(off 30 "2026-03-01" "2026-04-01")] {:yen 2000 :tax-treatment :inclusive} nil)
+                   :discount)))))

@@ -7,7 +7,7 @@
   (knowledge [ledger customer-id period-start known-on]
     "Everything known on known-on that bears on the customer and the period starting on
     period-start, as one plain map: :changes :prices :tax-rates :roundings :cancellations
-    :policies, :issued for that period and :credits from every period.")
+    :policies :discounts, :issued for that period and :credits from every period.")
   (record! [ledger recorded-on facts]
     "Stores facts of the shape `Fact` as recorded on the date, all or nothing. A fact whose
     natural key is on record corrects that fact. Refuses a date earlier than the last one
@@ -26,8 +26,9 @@
 (def Fact
   "A fact or rule, as a Malli schema dispatched on :fact. Its natural key, which a later fact
   with the same key corrects: a sign-up or plan change (customer, from); a price or policy
-  (plan, from); a tax rate or rounding rule (from); a cancellation (customer, from).
-  :plan-change-moved changes the date of the customer's plan change from :from to :to."
+  (plan, from); a tax rate or rounding rule (from); a cancellation or discount (customer, from).
+  :plan-change-moved changes the date of the customer's plan change from :from to :to.
+  A discount takes :percent off every period whose first day is in [:from :until)."
   [:multi {:dispatch :fact}
    (fact :sign-up [:customer :string] [:plan :keyword] [:from date])
    (fact :plan-change [:customer :string] [:plan :keyword] [:from date])
@@ -37,4 +38,5 @@
    (fact :policy [:plan :keyword] [:on-overpayment [:enum :refund :carry-credit]] [:from date])
    (fact :rounding [:mode [:enum :half-up :half-even :down :up]] [:tax-level [:enum :per-line :per-invoice]]
          [:from date])
-   (fact :cancellation [:customer :string] [:from date] [:reason [:enum :customer-request :policy-violation]])])
+   (fact :cancellation [:customer :string] [:from date] [:reason [:enum :customer-request :policy-violation]])
+   (fact :discount [:customer :string] [:percent [:int {:min 1 :max 100 :error/message "should be a whole percent from 1 to 100"}]] [:from date] [:until date])])

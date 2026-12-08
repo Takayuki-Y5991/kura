@@ -36,20 +36,22 @@
 (defn- check-against-record
   "Refuses a fact that contradicts what is on record: a sign-up on a day the customer already
   has a plan change, a plan change or cancellation for a customer not on record, a move of a
-  plan change that is not on record or onto a day already taken, and a cancellation dated on
-  or before the first day of a period already issued, which would empty that period."
+  plan change that is not on record or onto a day already taken, a cancellation dated on
+  or before the first day of a period already issued, which would empty that period, and a
+  discount that ends on or before its first day or would change the discount of an issued period."
   [ledger recorded-on {:keys [fact customer from to] :as f}]
   (when customer
-    (let [starts (set (map :from (:changes (port/knowledge ledger customer from recorded-on))))]
+    (let [known (port/knowledge ledger customer from recorded-on)
+          starts (set (map :from (:changes known)))]
       (case fact
         :sign-up (when (starts from)
                    (refuse (str "Refused " (show f) ": " customer " already has a plan change from " from
                                 "; to correct its plan, record a :plan-change with that date")
                            {:fact f}))
-        (:plan-change :cancellation) (when (empty? starts)
-                                       (refuse (str "Refused " (show f) ": no customer " (pr-str customer)
-                                                    " is on record; record a :sign-up first")
-                                               {:fact f}))
+        (:plan-change :cancellation :discount) (when (empty? starts)
+                                                 (refuse (str "Refused " (show f) ": no customer " (pr-str customer)
+                                                              " is on record; record a :sign-up first")
+                                                         {:fact f}))
         :plan-change-moved (cond
                              (not (starts from))
                              (refuse (str "Refused " (show f) ": " customer " has no plan change from " from
@@ -68,7 +70,20 @@
           (refuse (str "Refused " (show f) ": periods from " (show issued) " are already issued to " customer
                        ", and a cancellation dated on or before a period's first day would empty it;"
                        " a cancellation is dated after the first day of the last issued period")
-                  {:fact f :issued issued}))))))
+                  {:fact f :issued issued})))
+      (when (= :discount fact)
+        (when-not (.isAfter ^LocalDate (:until f) from)
+          (refuse (str "Refused " (show f) ": :until " (:until f) " is not after :from " from
+                       "; :until is the first day no longer covered")
+                  {:fact f}))
+        ;; a new discount, or a correction of the one with the same first day
+        (let [after (conj (remove #(= from (:from %)) (:discounts known)) (select-keys f [:percent :from :until]))
+              applying #(select-keys (owed/discount-on % %2) [:from :percent])]
+          (when-let [changed (seq (sort (filter #(not= (applying (:discounts known) %) (applying after %))
+                                                (port/issued-periods ledger customer recorded-on))))]
+            (refuse (str "Refused " (show f) ": it would change the discount of periods from " (show changed)
+                         ", already issued to " customer "; a discount is given only for periods not yet issued")
+                    {:fact f :issued changed})))))))
 
 (defn record!
   "Validates facts and stores them as recorded on the date, all or nothing. A fact whose
@@ -85,10 +100,13 @@
 (defn issue!
   "Computes the customer's adjustment for the period {:start :end} as known on recorded-on,
   stores it as issued on that date and returns it, in one step, so a stale adjustment cannot
-  be issued. Refuses an adjustment with nothing to settle."
+  be issued. Refuses an adjustment with nothing to settle, except a period with lines and
+  nothing issued yet, such as a free one: that is issued as a record of zero."
   [ledger recorded-on customer-id {:keys [start] :as period}]
-  (let [{:keys [action] :as adjustment} (owed-as-known ledger customer-id period recorded-on)]
-    (when (contains? #{:none nil} action)
+  (let [{:keys [action] {:keys [invoice issued]} :because :as adjustment}
+        (owed-as-known ledger customer-id period recorded-on)]
+    (when (and (contains? #{:none nil} action)
+               (not (and (= :none action) (seq (:lines invoice)) (empty? issued))))
       (refuse (str "Nothing to issue: " customer-id "'s period from " start
                    (if action
                      (str " is settled as known on " recorded-on)

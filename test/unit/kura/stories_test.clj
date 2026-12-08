@@ -3,8 +3,8 @@
   (:require [clojure.test :refer [deftest is]]
             [kura.stories :as stories]))
 
-;; 250, not 50: :credit-left-over appears on 5 seeds, the first at 59
-(def seeds (range 250))
+;; the random seeds, then the stories built on purpose
+(def seeds (concat (range 250) (keys stories/scripted)))
 
 (deftest same-seed-same-story
   (is (= (stories/story 7) (stories/story 7)))

@@ -12,8 +12,8 @@
 (def tax-levels [:per-line :per-invoice])
 (def treatments [:exclusive :inclusive])
 (def reasons [:customer-request :policy-violation])
-(def all-tags (into #{:S1 :S2 :S3 :S4 :S5 :S7 :S9 :S10 :returned :prepaid :default-rounding
-                      :credit-made :credit-used :credit-left-over}
+(def all-tags (into #{:S1 :S2 :S3 :S4 :S5 :S7 :S8 :S9 :S10 :returned :prepaid :default-rounding
+                      :credit-made :credit-used :credit-left-over :free-period}
                    (concat modes tax-levels treatments)))
 
 (defn- pick [^Random rng coll] (nth coll (.nextInt rng (count coll))))
@@ -32,6 +32,9 @@
     (:sign-up :plan-change) (update state :changes conj {:plan plan :from from})
     :plan-change-moved (update state :changes (partial mapv #(if (= from (:from %)) (assoc % :from to) %)))
     :cancellation (update state :cancellations conj {:reason (:reason f) :from from})
+    ;; a discount on record with the same first day is corrected
+    :discount (update state :discounts #(conj (vec (remove (fn [d] (= from (:from d))) %))
+                                              {:percent (:percent f) :from from :until (:until f)}))
     :issue (update-in state [:issued (:start f)] (fnil conj []) (:expected f))))
 
 ;; --- the answer key: the true plan on each day, then prepaid arithmetic ---
@@ -56,12 +59,15 @@
           (remove #(after? (:from %) day) entries)))
 
 (defn- expected-invoice
-  "The invoice, with :tags naming the rounding and tax treatments it used, and what a
-  cancellation did to it."
+  "The invoice, with :tags naming the rounding and tax treatments it used, what a cancellation
+  did to it, and the discount it took off."
   [state start end]
   (let [days (take-while #(.isBefore ^LocalDate % end) (days-from start))
         price (fn [plan] (governing (filter #(= plan (:plan %)) (:prices state)) start))
         rule (governing (:roundings state) start)
+        ;; the discount that started last among those still running on the first day
+        discount (governing (filter #(after? (:until %) start) (:discounts state)) start)
+        kept (- 100 (:percent discount 0))
         {:keys [mode level]} (or rule {:mode :half-up :level :per-line})
         ;; one timeline of plan changes and the cancellations known by the first day, a change
         ;; winning a tie; a day governed by a cancellation has no plan
@@ -72,7 +78,7 @@
                          :let [plan (:plan (first run))]
                          :when plan]
                      {:plan plan :days (count run)
-                      :amount (to-yen (/ (* (:yen (price plan)) (count run)) (count days)) mode)}))
+                      :amount (to-yen (/ (* (:yen (price plan)) (count run) kept) (* (count days) 100)) mode)}))
         percent (:percent (governing (:tax state) start))
         treated (group-by #(:treatment (price (:plan %))) lines)
         tax (fn [treatment divisor]
@@ -92,7 +98,9 @@
                                    (:reason (governing ended start))))
              (some (fn [{:keys [plan from]}]
                      (and plan (some #(not (after? (:from %) from)) (:cancellations state))))
-                   (map first runs)) (conj :returned))}))
+                   (map first runs)) (conj :returned)
+             (and discount (seq lines)) (conj :S8)
+             (and (= 0 kept) (seq lines)) (conj :free-period))}))
 
 (defn- credit-balance
   "Credit carried by everything issued so far, in every period, less credit applied."
@@ -182,12 +190,27 @@
         from (pick rng free)]
     [[{:fact :tax-rate :percent (if (= 8 (:percent (governing (:tax state) from))) 10 8) :from from}] #{}]))
 
-(defn- issue [rng state periods today]
-  (let [[start end] (pick rng (vec (remove #(after? (first %) today) periods)))
-        invoice (expected-invoice state start end)
+(defn- discount
+  "A discount from a day near one of the periods' first days, 1 to 75 days long, 100% half the
+  time; a correction when one on record has that first day. Never one that covers, or whose
+  correction stops covering, an issued period, which the ledger refuses."
+  [rng state periods]
+  (let [from (.plusDays ^LocalDate (first (pick rng periods)) (between rng -10 3))
+        until (.plusDays from (between rng 1 75))
+        percent (if (.nextBoolean rng) 100 (between rng 1 99))
+        old (some #(when (= from (:from %)) %) (:discounts state))
+        covers? (fn [d day] (and d (not (after? (:from d) day)) (after? (:until d) day)))]
+    (when-not (some #(or (covers? {:from from :until until} %) (covers? old %)) (keys (:issued state)))
+      [[{:fact :discount :customer customer :percent percent :from from :until until}] #{}])))
+
+(defn- issue-of
+  "An issue of the period [start end) as known now, with its tags, or nil when there is nothing
+  to settle, unless the period has lines and nothing issued yet: that is issued as a record of zero."
+  [state [start end]]
+  (let [invoice (expected-invoice state start end)
         due (expected-adjustment state start invoice)
         applied (:credit-applied due)]
-    (when (not= :none (:action due))
+    (when (or (not= :none (:action due)) (and (seq (:lines invoice)) (empty? (get-in state [:issued start]))))
       [[{:fact :issue :customer customer :start start
          :expected (-> (select-keys due [:subtotal :tax :total :credit-applied])
                        (assoc :settled-as (:action due) :lines (:lines invoice)))}]
@@ -196,60 +219,119 @@
          (pos? applied) (conj :credit-used)
          (and (pos? applied) (> (:credit-balance due) applied)) (conj :credit-left-over))])))
 
+(defn- issue [rng state periods today]
+  (issue-of state (pick rng (vec (remove #(after? (first %) today) periods)))))
+
+;; --- telling a story: recordings, what is known after each, and the answers then ---
+
+(defn- periods-from [^LocalDate signup] (vec (for [m (range 3)] [(.plusMonths signup m) (.plusMonths signup (inc m))])))
+
+(defn- begun [opening signup periods]
+  (let [state (reduce learn {} (mapcat :facts opening))]
+    {:state state :recordings opening :tags #{} :key (vec (answers state signup periods))}))
+
+(defn- told
+  "The story after recording facts on today, with their tags; nil facts record nothing."
+  [{:keys [state recordings tags key]} periods today [facts new-tags]]
+  (let [state (reduce learn state facts)
+        now (answers state today periods)]
+    {:state state
+     :recordings (cond-> recordings facts (conj {:on today :facts facts}))
+     :tags (cond-> (into tags new-tags)
+             (some #(and (seq (get-in state [:issued (:start %)]))
+                         (not= :none (:action (:adjustment %)))) now) (conj :prepaid))
+     :key (cond-> key facts (into now))}))
+
+(defn- ended [seed {:keys [recordings tags key]}]
+  {:seed seed :recordings recordings :answers key
+   :tags (cond-> (into tags (mapcat :tags) key)
+           ;; an earlier answer must survive a later one that differs
+           (some #(apply not= (map :invoice %)) (vals (group-by :start key))) (conj :S7))})
+
+(defn- day [s] (LocalDate/parse s))
+
+(def scripted
+  "Stories built on purpose for what random events reach too rarely, by name: an opening, then
+  dated steps, each facts or {:issue period-start}. They are answered like any other story."
+  (let [rules (fn [basic pro]
+                {:on (day "2026-02-01")
+                 :facts [{:fact :price :plan :basic :yen basic :from (day "2026-01-01") :tax-treatment :exclusive}
+                         {:fact :price :plan :pro :yen pro :from (day "2026-01-01") :tax-treatment :exclusive}
+                         {:fact :tax-rate :percent 10 :from (day "2026-01-01")}
+                         {:fact :policy :plan :basic :on-overpayment :carry-credit :from (day "2026-01-01")}
+                         {:fact :policy :plan :pro :on-overpayment :carry-credit :from (day "2026-01-01")}]})
+        sign-up (fn [plan on] {:on (day on) :facts [{:fact :sign-up :customer customer :plan plan :from (day on)}]})]
+    {;; a downgrade early in March carries most of Pro's charge, more than April on Basic uses
+     :credit-left-over
+     {:signup (day "2026-03-01")
+      :opening [(rules 1000 6000) (sign-up :pro "2026-03-01")]
+      :steps [["2026-03-02" {:issue "2026-03-01"}]
+              ["2026-03-03" [{:fact :plan-change :customer customer :plan :basic :from (day "2026-03-03")}]]
+              ["2026-03-04" {:issue "2026-03-01"}]
+              ["2026-04-01" {:issue "2026-04-01"}]]}
+     ;; the first month free, issued as a record of zero, then the second in full
+     :free-first-month
+     {:signup (day "2026-05-01")
+      :opening [(rules 3010 6010) (sign-up :basic "2026-05-01")]
+      :steps [["2026-05-02" [{:fact :discount :customer customer :percent 100 :from (day "2026-05-01")
+                              :until (day "2026-06-01")}]]
+              ["2026-05-03" {:issue "2026-05-01"}]
+              ["2026-06-01" {:issue "2026-06-01"}]]}}))
+
+(defn- scripted-story [seed {:keys [signup opening steps]}]
+  (let [periods (periods-from signup)]
+    (ended seed (reduce (fn [t [on step]]
+                          (told t periods (day on)
+                                (if (map? step)
+                                  (issue-of (:state t) (some #(when (= (day (:issue step)) (first %)) %) periods))
+                                  [step #{}])))
+                        (begun opening signup periods)
+                        steps))))
+
 (defn story
-  "The story for a seed: {:seed :tags :recordings [{:on date :facts [...]}] :answers [...]}.
+  "The story for a seed, or for the name of a `scripted` one:
+  {:seed :tags :recordings [{:on date :facts [...]}] :answers [...]}.
   Facts are maps of the shape `kura.port/Fact`, for `customer`, and one more that is not a
   fact but an instruction to issue: {:fact :issue :customer :start period-start
   :expected {:subtotal :tax :total :settled-as :credit-applied :lines [{:plan :days :amount}]}}.
-  An issue settles the adjustment as its action (:charge :refund :carry-credit); a charge
-  applies the credit balance up to its total. Its lines are those of the invoice it was
-  measured from. An issue is always recorded alone. A cancellation is dated the day it is
+  An issue settles the adjustment as its action (:charge :refund :carry-credit, or :none for
+  a record of zero); a charge applies the credit balance up to its total. Its lines are those
+  of the invoice it was measured from. An issue is always recorded alone. A cancellation is dated the day it is
   recorded; a change dated on or after it is a new sign-up."
   [seed]
-  (let [rng (Random. seed)
-        jan (LocalDate/of 2026 1 1)
-        signup (LocalDate/of 2026 (int (between rng 3 6)) 1)
-        periods (vec (for [m (range 3)] [(.plusMonths signup m) (.plusMonths signup (inc m))]))
-        rules (cond-> (vec (concat (for [p plans
-                                         :let [yen (* 10 (between rng 100 900))]]
-                                     {:fact :price :plan p :yen yen :from jan :tax-treatment (pick rng treatments)})
-                                   [{:fact :tax-rate :percent (pick rng [8 10]) :from jan}]
-                                   (for [p plans] {:fact :policy :plan p :on-overpayment (pick rng [:refund :carry-credit])
-                                                   :from jan})))
-                (.nextBoolean rng) (conj (let [mode (pick rng modes)]
-                                           {:fact :rounding :mode mode :tax-level (pick rng tax-levels) :from jan})))
-        opening [{:on (LocalDate/of 2026 2 1) :facts rules}
-                 {:on signup :facts [{:fact :sign-up :customer customer :plan (pick rng plans) :from signup}]}]
-        state (reduce learn {} (mapcat :facts opening))]
-    (loop [n (between rng 4 8)
-           today signup
-           state state
-           recordings opening
-           tags #{}
-           key (vec (answers state signup periods))]
-      (if (zero? n)
-        {:seed seed :recordings recordings :answers key
-         :tags (cond-> (into tags (mapcat :tags) key)
-                 ;; an earlier answer must survive a later one that differs
-                 (some #(apply not= (map :invoice %)) (vals (group-by :start key))) (conj :S7))}
-        (let [today (.plusDays ^LocalDate today (between rng 1 12))
-              ;; issue weighted 6x: spending a carried credit, with some left over, needs several issues per story;
-              ;; the order only decides which seeds get which story (this one gives :credit-left-over 5 of 250)
-              [facts new-tags] (or (case (pick rng [:change :change :amend :future-price :rounding :issue :issue :issue :issue
-                                                    :cancel :tax-change :issue :issue])
-                                     :change nil
-                                     :cancel (cancel rng state today)
-                                     :amend (amend rng state signup today)
-                                     :future-price (future-price rng state today)
-                                     :rounding (rounding-rule rng state today)
-                                     :tax-change (tax-change rng state today)
-                                     :issue (issue rng state periods today))
-                                   (change rng state signup today))
-              state (reduce learn state facts)
-              now (answers state today periods)]
-          (recur (dec n) today state
-                 (cond-> recordings facts (conj {:on today :facts facts}))
-                 (cond-> (into tags new-tags)
-                   (some #(and (seq (get-in state [:issued (:start %)]))
-                               (not= :none (:action (:adjustment %)))) now) (conj :prepaid))
-                 (cond-> key facts (into now))))))))
+  (if (keyword? seed)
+    (scripted-story seed (scripted seed))
+    (let [rng (Random. seed)
+          jan (LocalDate/of 2026 1 1)
+          signup (LocalDate/of 2026 (int (between rng 3 6)) 1)
+          periods (periods-from signup)
+          rules (cond-> (vec (concat (for [p plans
+                                           :let [yen (* 10 (between rng 100 900))]]
+                                       {:fact :price :plan p :yen yen :from jan :tax-treatment (pick rng treatments)})
+                                     [{:fact :tax-rate :percent (pick rng [8 10]) :from jan}]
+                                     (for [p plans] {:fact :policy :plan p :on-overpayment (pick rng [:refund :carry-credit])
+                                                     :from jan})))
+                  (.nextBoolean rng) (conj (let [mode (pick rng modes)]
+                                             {:fact :rounding :mode mode :tax-level (pick rng tax-levels) :from jan})))
+          opening [{:on (LocalDate/of 2026 2 1) :facts rules}
+                   {:on signup :facts [{:fact :sign-up :customer customer :plan (pick rng plans) :from signup}]}]]
+      (loop [n (between rng 4 8)
+             today signup
+             t (begun opening signup periods)]
+        (if (zero? n)
+          (ended seed t)
+          (let [today (.plusDays ^LocalDate today (between rng 1 12))
+                state (:state t)
+                ;; issue is the commonest event: credit and prepaid cases need several issues per story
+                step (or (case (pick rng [:change :change :amend :future-price :rounding :issue :issue :issue :issue
+                                          :cancel :tax-change :issue :issue :discount :discount])
+                           :change nil
+                           :cancel (cancel rng state today)
+                           :amend (amend rng state signup today)
+                           :future-price (future-price rng state today)
+                           :rounding (rounding-rule rng state today)
+                           :tax-change (tax-change rng state today)
+                           :discount (discount rng state periods)
+                           :issue (issue rng state periods today))
+                         (change rng state signup today))]
+            (recur (dec n) today (told t periods today step))))))))

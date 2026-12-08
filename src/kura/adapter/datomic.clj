@@ -96,6 +96,18 @@
    {:db/ident :cancellation/effective-from :db/valueType :db.type/instant
     :db/cardinality :db.cardinality/one}
    {:db/ident :cancellation/reason :db/valueType :db.type/keyword
+    :db/cardinality :db.cardinality/one}
+   ;; A percentage off a customer's periods whose first day is in [effective-from until): 1 to 100.
+   {:db/ident :discount/customer :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :discount/percent :db/valueType :db.type/long
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :discount/effective-from :db/valueType :db.type/instant
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :discount/until :db/valueType :db.type/instant
+    :db/cardinality :db.cardinality/one}
+   ;; The discount behind an issued amount, when one applied.
+   {:db/ident :issued/discount :db/valueType :db.type/ref
     :db/cardinality :db.cardinality/one}])
 
 ;; shortcut: calendar dates are stored as UTC midnight, revisit when time zones matter
@@ -134,7 +146,7 @@
   of the invoice it was measured from, and references to the facts and rules behind them."
   [conn recorded-on customer-id ^LocalDate period-start adjustment]
   (let [{:keys [action] {:keys [invoice policy]} :because} adjustment
-        {:keys [tax-rate rounding cancellation]} (:because invoice)]
+        {:keys [tax-rate rounding cancellation discount]} (:because invoice)]
     (transact! conn recorded-on
                [(cond-> {:issued/customer [:customer/id customer-id]
                          :issued/period-start (->inst period-start)
@@ -154,6 +166,7 @@
                          :issued/tax-level (:tax-level rounding)}
                   policy (assoc :issued/policy (:id policy))
                   cancellation (assoc :issued/cancellation (:id cancellation))
+                  discount (assoc :issued/discount (:id discount))
                   (:id rounding) (assoc :issued/rounding (:id rounding)))])))
 
 (defn as-known
@@ -203,6 +216,24 @@
             db customer-id)
        (map (fn [[e reason from w1 w2]]
               {:id e :from (->date from) :reason reason :recorded (recorded w1 w2)}))))
+
+(defn discounts
+  "Every discount for a customer in the given database value."
+  [db customer-id]
+  (->> (d/q '[:find ?e ?percent ?from ?until ?w1 ?w2 ?w3
+              :in $ ?cid
+              :where
+              [?c :customer/id ?cid]
+              [?e :discount/customer ?c]
+              [?e :discount/percent ?percent ?t1]
+              [?e :discount/effective-from ?from ?t2]
+              [?e :discount/until ?until ?t3]
+              [?t1 :db/txInstant ?w1]
+              [?t2 :db/txInstant ?w2]
+              [?t3 :db/txInstant ?w3]]
+            db customer-id)
+       (map (fn [[e percent from until w1 w2 w3]]
+              {:id e :percent percent :from (->date from) :until (->date until) :recorded (recorded w1 w2 w3)}))))
 
 (defn prices
   "Every price rule in the given database value. :tax-treatment is present only when recorded."
@@ -274,7 +305,7 @@
 (defn- as-issued
   "An issued fact's lines and reasons in the shape `owed` produced them, each referenced fact
   and rule as it stood at the issuing transaction tx. Lines are in effective-date order."
-  [db customer-id tx {:issued/keys [lines tax-rate rounding policy cancellation rounding-mode tax-level]}]
+  [db customer-id tx {:issued/keys [lines tax-rate rounding policy cancellation discount rounding-mode tax-level]}]
   ;; shortcut: runs the readers on the database as of each issued fact and picks by id, so a read
   ;; costs several whole-table queries per fact; pull the referenced entities if reads get slow
   (let [then (d/as-of db tx)
@@ -293,16 +324,17 @@
                                    (pick (roundings then) rounding)
                                    {:mode rounding-mode :tax-level tax-level :default true})}
                 policy (assoc :policy (pick (policies then) policy))
-                cancellation (assoc :cancellation (pick (cancellations then customer-id) cancellation)))}))
+                cancellation (assoc :cancellation (pick (cancellations then customer-id) cancellation))
+                discount (assoc :discount (pick (discounts then customer-id) discount)))}))
 
 (defn issued
   "Everything issued to a customer for the period starting on the given date.
   :settled-as and :credit-applied are present only when recorded; :lines and :because
-  (tax rate, rounding, and the policy and cancellation when one decided it) only when issued
+  (tax rate, rounding, and the policy, cancellation and discount when one decided it) only when issued
   with `issue!`."
   [db customer-id ^LocalDate period-start]
   (->> (d/q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied
-                              :issued/tax-rate :issued/rounding :issued/policy :issued/cancellation
+                              :issued/tax-rate :issued/rounding :issued/policy :issued/cancellation :issued/discount
                               :issued/rounding-mode :issued/tax-level
                               {:issued/lines [:issued-line/plan :issued-line/days :issued-line/amount
                                               :issued-line/plan-change :issued-line/price]}])
@@ -370,6 +402,11 @@
       [{:db/id c :customer/id customer}
        (entity db [:cancellation customer from] (of-customer "cancellation")
                {:cancellation/customer c :cancellation/reason (:reason f) :cancellation/effective-from from})]
+      :discount
+      [{:db/id c :customer/id customer}
+       (entity db [:discount customer from] (of-customer "discount")
+               {:discount/customer c :discount/percent (:percent f) :discount/effective-from from
+                :discount/until (->inst (:until f))})]
       :price
       [(entity db [:price plan from] [['?e :price/plan plan] ['?e :price/effective-from from]]
                {:price/plan plan :price/monthly-yen (:yen f) :price/tax-treatment (:tax-treatment f)
@@ -390,6 +427,7 @@
     (let [db (as-known conn known-on)]
       {:changes (plan-changes db customer-id) :prices (prices db) :tax-rates (tax-rates db)
        :roundings (roundings db) :cancellations (cancellations db customer-id) :policies (policies db)
+       :discounts (discounts db customer-id)
        :issued (issued db customer-id period-start) :credits (credits db customer-id)}))
   (record! [_ recorded-on facts]
     (let [db (d/db conn)]

@@ -31,8 +31,9 @@
 (def ^:private invoice-input
   "Input to owed/invoice: one calendar month of 2026, plans :a :b (and :c), each priced
   from the period's first day or before, one tax rate, zero or one rounding rule, 0-5
-  plan changes on distinct days from 60 days before the period to inside it, and 0-2
-  cancellations from 60 days before the period to 5 days after it, often next to its edges."
+  plan changes on distinct days from 60 days before the period to inside it, 0-2
+  cancellations from 60 days before the period to 5 days after it, often next to its edges,
+  and 0-2 discounts on distinct first days in the same range, 1 to 70 days long, often 100%."
   (gen/let [month (gen/choose 1 12)
             plans (gen/elements [[:a :b] [:a :b :c]])]
     (let [start (LocalDate/of 2026 (int month) 1)
@@ -55,9 +56,17 @@
                                                                    (gen/elements [-1 0 1 (dec period-days) period-days])])
                                                     reason (gen/elements [:customer-request :policy-violation])]
                                             {:from (day d) :reason reason})
-                                          0 2)]
+                                          0 2)
+                discounts (gen/vector-distinct-by :from
+                                                  (gen/let [d (gen/one-of [(gen/choose -60 (+ period-days 5))
+                                                                           (gen/elements [-1 0 1])])
+                                                            length (gen/choose 1 70)
+                                                            percent (gen/one-of [(gen/return 100) (gen/choose 1 100)])]
+                                                    {:percent percent :from (day d) :until (day (+ d length))})
+                                                  {:max-elements 2})]
         {:start start :end end :changes changes :prices (vec (apply concat prices))
-         :tax-rates [{:percent percent :from jan}] :roundings roundings :cancellations cancellations}))))
+         :tax-rates [{:percent percent :from jan}] :roundings roundings :cancellations cancellations
+         :discounts discounts}))))
 
 ;; --- independent readings of the input, not taken from owed ---
 
@@ -101,6 +110,11 @@
                  :when (:plan latest)]
              d))))
 
+(defn- discount-of
+  "The discount whose dates cover the period's first day and that started latest, or nil."
+  [{:keys [start discounts]}]
+  (last (sort-by :from (filter #(and (not (after? (:from %) start)) (after? (:until %) start)) discounts))))
+
 ;; --- invoice properties ---
 
 (defspec ^{:doc "The total is the subtotal plus the tax."} total-is-subtotal-plus-tax runs
@@ -120,13 +134,35 @@
   (prop/for-all [in invoice-input]
     (= (days-in-force in) (reduce + (map :days (:lines (owed/invoice in)))))))
 
-(defspec ^{:doc "Every line amount is less than one yen from yen x days / period-days, exact."}
+(defspec ^{:doc "Every line amount is less than one yen from yen x days / period-days x (100 - the
+  discount's percent) / 100, exact (restated in issue 14: the discount is taken off before rounding)."}
   line-amounts-are-within-a-yen-of-exact runs
   (prop/for-all [{:keys [start end] :as in} invoice-input]
-    (let [period-days (.between ChronoUnit/DAYS start end)]
+    (let [period-days (.between ChronoUnit/DAYS start end)
+          kept (/ (- 100 (:percent (discount-of in) 0)) 100)]
       (every? (fn [{:keys [plan days amount]}]
-                (< (abs (- amount (/ (* (:yen (price-of in plan)) days) period-days))) 1))
+                (< (abs (- amount (* kept (/ (* (:yen (price-of in plan)) days) period-days)))) 1))
               (:lines (owed/invoice in))))))
+
+(defspec ^{:doc "With no discount covering the period's first day, the invoice is the one with no
+  discounts at all."}
+  no-covering-discount-changes-nothing runs
+  (prop/for-all [in invoice-input]
+    (or (some? (discount-of in)) (= (owed/invoice in) (owed/invoice (dissoc in :discounts))))))
+
+(defspec ^{:doc "A discount never raises the total, the tax or any line."} a-discount-never-raises-a-figure runs
+  (prop/for-all [in invoice-input]
+    (let [with (owed/invoice in)
+          without (owed/invoice (dissoc in :discounts))]
+      (and (<= (:total with) (:total without)) (<= (:tax with) (:tax without))
+           (every? true? (map <= (map :amount (:lines with)) (map :amount (:lines without))))))))
+
+(defspec ^{:doc "Under a 100% discount every line stays, with its days, at zero, and the total is zero."}
+  a-free-period-costs-nothing runs
+  (prop/for-all [in invoice-input]
+    (let [{:keys [lines total]} (owed/invoice in)]
+      (or (not= 100 (:percent (discount-of in)))
+          (and (= 0 total) (every? zero? (map :amount lines)) (= (days-in-force in) (reduce + (map :days lines))))))))
 
 (defspec ^{:doc "With only the rounding mode changed, each line rounded down is at most half up and
   half even, each of which is at most rounded up."}

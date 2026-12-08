@@ -1,8 +1,8 @@
 # Issue 14: a trial or discount that expires (S8)
 
-Status: purpose, goals, behaviour and shape agreed by the author on 2026-12-05;
-implementation is in progress. Issues 1 to 13 are done; their conclusions are in
-ARCHITECTURE.md and PRODUCT.md.
+Status: done. Behaviour and shape agreed on 2026-12-05; result and the verdict on the
+seventh hypothesis accepted by the author on 2026-12-08. Issues 1 to 13 are done too;
+conclusions are in ARCHITECTURE.md and PRODUCT.md. Next issue not chosen: S6 or stage 2.
 
 ## Purpose
 
@@ -30,8 +30,8 @@ a 100 percent coupon for one period is Stripe's own documented example.
    to the whole of that period. A discount never splits a period (same rule as
    prices and tax, S4).
 3. It is taken off before tax: each line is reduced, then tax is computed on the
-   reduced amount. The line shows the amount charged and names the discount under
-   `:because`. Rounding stays a single step.
+   reduced amount. The line shows the amount charged, and the invoice names the
+   discount under `:because`. Rounding stays a single step.
 4. A trial is a discount of 100 percent on the first period or periods. A trial
    counted in days (14 days free) is not built.
 5. One discount at a time: if two cover the same period, the one that started later
@@ -106,7 +106,8 @@ gains `:discount`. With 100 percent the lines stay, at zero.
 Changed parts, each still with one purpose:
 
 - `kura.port`: one fact shape; `knowledge` returns `:discounts`.
-- `kura.core`: the three refusals of goal 5.
+- `kura.core`: the three refusals of goal 5, and a discount for a customer not on
+  record; `issue!` issues a record of zero (decision 3).
 - `kura.core.owed/invoice`: the rule above. `adjustment` does not change.
 - `kura.adapter.datomic`: the entity, its reader, the reference on issued facts.
 - Stories: a discount event and its answer-key logic; a story built on purpose for
