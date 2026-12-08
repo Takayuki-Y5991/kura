@@ -213,7 +213,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   (`a-mid-period-rate-applies-from-the-next-period` in
   `test/integration/kura/tax_change_test.clj`).
 - Synthetic data, in memory only. No HTTP API, tenants, authentication or payments.
-- Not built yet: usage reported late; fixed-amount discounts and trials counted in days.
+- Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a cancellation that would empty a period already
   issued; a discount outside 1 to 100 percent, ending on or before its first day, or

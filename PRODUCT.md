@@ -35,7 +35,7 @@ in it are worked examples.
 3. Product surface: browser view, renewal and payment-retry workflows.
 
 The complexity is meant to come from the billing domain itself (mid-cycle changes,
-backdated corrections, proration, usage pricing, rule changes over time), because
+backdated corrections, proration, discounts, rule changes over time), because
 that is where Clojure has something to show. The service shell in stage 2 is
 ordinary web work and is kept thin.
 
@@ -291,7 +291,7 @@ could force a period to be split.
 | S3 future price change | covered by test |
 | S4 tax rate changes mid-period | covered by test and generated stories |
 | S5 cancellation at the end of the paid period (no reversal) | covered by test and generated stories |
-| S6 usage reported late | open |
+| S6 usage reported late | not built: fixed-price plans only (author, 2026-12-08) |
 | S7 reproduce an invoice as issued | covered by test |
 | S8 trial or discount that expires, including "next month free" | covered by test and generated stories |
 | S9 changes recorded out of order | covered by generated stories |
@@ -305,13 +305,12 @@ paid plan's policy) are covered by test since issue 4 on 2026-12-03.
 Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
-1. Usage-based pricing fed by a stream of usage events (S6).
-2. Stage 2: HTTP API, tenants and authentication.
+1. Stage 2: HTTP API, tenants and authentication.
    First step: choose production storage, then run `test/integration` a second time
    against Datomic Pro in Docker. In-memory Datomic Local stays the default for a
    clean clone and for CI (agreed 2026-12-05).
-3. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-4. Stage 3: browser view in ClojureScript sharing code with the server.
+2. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+3. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -361,6 +360,11 @@ author's decision.
   with a first and a last-plus-one day, counted from the contract date like the
   billing period; whole periods only; before tax; one at a time; never on a period
   already issued; a free period is issued as a record of zero.
+- Fixed-price plans only, decided by the author on 2026-12-08: Kura is a subscription
+  ledger with plans paid in advance, and usage-based (metered) pricing is not built.
+  S6 is closed without being built. A proposal that followed Stripe (late usage kept
+  but not billed, lateness judged once at the write) was drawn and withdrawn; it is
+  in the history of PLAN.md at commit 2134a93 if metering is ever wanted.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or
