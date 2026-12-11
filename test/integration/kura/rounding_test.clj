@@ -1,7 +1,7 @@
 (ns kura.rounding-test
   "Rounding and tax treatment are rules recorded with effective dates, like prices."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.slice-test :refer [date]]))
 
@@ -24,7 +24,7 @@
   (core/record! ledger (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan plan :from (date "2026-10-01")}]))
 
 (deftest the-rounding-rule-is-data
-  (let [ledger (datomic/fresh-ledger)
+  (let [ledger (system/ledger)
         half-up {:mode :half-up :tax-level :per-line :from (date "2026-01-01") :recorded (date "2026-09-01")}
         october-figures {:lines [{:plan :basic :days 10 :amount 968} {:plan :pro :days 21 :amount 4068}]
                          :subtotal 5036 :tax 504 :total 5540}
@@ -67,7 +67,7 @@
       (is (= half-up (get-in (november ledger "2026-11-04") [:because :rounding]))))))
 
 (deftest the-tax-treatment-is-data
-  (let [ledger (datomic/fresh-ledger)
+  (let [ledger (system/ledger)
         default {:mode :half-up :tax-level :per-line :default true}
         exclusive {:lines [{:plan :basic :days 31 :amount 1000}] :subtotal 1000 :tax 100 :total 1100}
         exclusive-nov (assoc-in exclusive [:lines 0 :days] 30)]

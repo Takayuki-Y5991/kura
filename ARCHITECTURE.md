@@ -1,7 +1,8 @@
 # Kura (working title) architecture
 
 Structure reviewed by the author on 2026-12-03; ports and adapters built and agreed
-on 2026-12-05. Covers stage 1 (core ledger) and the port in front of it.
+on 2026-12-05. Covers stage 1 (core ledger), the port in front of it, and the storage
+chosen for stage 2 in issue 15 (2026-12-11).
 
 ## Purpose and users
 
@@ -15,9 +16,17 @@ flowchart LR
   A -->|plain maps| O[kura.core.owed]
   A -->|knowledge, record!, record-issued!, issued-periods| P{{kura.port}}
   P -.implemented by.-> L[kura.adapter.datomic]
-  L -->|transact; one database value as of a date| D[(Datomic Local)]
+  L -->|client API| D[(Datomic Local, in memory)]
+  R[kura.adapter.datomic-pro] -.extends the Api of.-> L
+  R -->|peer API| T[(Datomic Pro: transactor in Docker, dev storage)]
   O -->|invoice and adjustment, with :because| A
+  F[config/local.edn or config/pro.edn] -.Integrant starts one ledger.-> L
+  F -.-> R
 ```
+
+Both adapters are one record with one schema, one set of readers and one set of writes.
+They differ only in four calls (current database, transact, query, as-of), which go
+through the `Api` protocol. The configuration file, not code, says which one runs.
 
 The central idea: facts (what customers did) and rules (prices, tax rates) live in the
 same database, so one database value taken as of a date holds everything that was
@@ -32,7 +41,20 @@ old value. No query mentions recorded time.
   database and no clock.
 - `kura.port`: what the core needs from storage, in billing terms.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
-  on a date. The only code that touches Datomic.
+  on a date. Binds them to Datomic Local through the client API, and holds what the Pro
+  adapter reuses: the record, the schema, the readers, the writes and the `Api`
+  protocol of four calls.
+- `kura.adapter.datomic-pro`: the four `Api` calls on Datomic Pro's peer API, and
+  opening a ledger on the transactor. Loaded only when the configuration names it.
+- `config/local.edn`, `config/pro.edn`: which ledger to start, with its options. Each
+  has one key; Integrant reads it and starts that adapter (`ig/init-key` lives with
+  each adapter). The files sit at the repository root, outside the classpath: they
+  describe this machine's two setups, not the library, and a deployment brings its own.
+- `kura.system` (in `demo/`): the one place tests and the demo get a ledger. It reads
+  `config/local.edn`, or the file the system property `kura.config` names (the `:pro`
+  alias sets it), and halts every system it started when the JVM exits.
+- `docker/`: one Datomic Pro transactor on dev storage, built from the official zip,
+  and `durability.sh`, the restart and backup/restore check.
 
 Explanations need no component of their own. The adapter returns each fact and rule
 with the date it was last recorded, and `kura.core.owed` attaches the exact inputs it
@@ -42,9 +64,15 @@ used to each line and to the tax, under `:because`.
 
 - Clojure 1.12 on the JVM, Clojure CLI with deps.edn.
 - Datomic Local (`com.datomic/local` 1.0.301), in-process; in memory for tests.
+- Datomic Pro peer library (`com.datomic/peer` 1.0.7745), only behind the `:pro` alias;
+  the default classpath does without it. The transactor of the same version runs in
+  Docker (`docker/compose.yaml`).
+- Integrant 1.0.1, for wiring only.
 - Tests: clojure.test through cognitect test-runner. `test/unit` needs no database;
   `test/integration` uses Datomic in memory. `clojure -M:test` runs both;
   `clojure -M:test -d test/unit` or `-d test/integration` runs one.
+  `clojure -M:test:pro` runs the same tests on the transactor, each ledger in a new
+  database that is deleted when the run ends.
 - Seeded story generator with an answer key (`kura.stories`, test/unit):
   `java.util.Random`, no new dependency.
   The answer key is a second implementation of the billing rules (a day-by-day
@@ -59,6 +87,30 @@ used to each line and to the tax, under `:because`.
   `owed/invoice` and `owed/adjustment` run on small generated maps and shrink; ledger
   properties run over the seeded stories and name the seed. The adjustment properties
   assume credit used never exceeds credit made.
+
+## Storage (chosen in issue 15, 2026-12-11)
+
+Datomic Pro through the peer API (option C), on dev storage first, with the transactor
+in Docker. Compared from Datomic's official documentation, checked on 2026-12-11.
+
+| Option | For | Against |
+|---|---|---|
+| A. Datomic Local on disk | Nothing to run beside the process; the client API the tests already use. | "Best suited for small, single-process applications". Backup is copying the directory, and whether that is safe while it runs is not documented. |
+| B. Datomic Pro, client API through a peer server | The same client API as Local. | A peer server cannot create or delete databases ("create-database is not available with peer-server"), so no database per test or per tenant. |
+| C. Datomic Pro, peer API (chosen) | Runs in-process next to one transactor and can create and delete databases. `backup-db` runs against a live system and is incremental; backup and restore move a database between storages. | A second Datomic API beside the client one (hence the `Api` protocol), and a transactor to run. |
+
+- Cost: Datomic Pro has no licence fee since April 2023, and its binaries are under
+  Apache 2.0; it is not open source. To run it costs one transactor process and its
+  storage. There is no official Docker image; ours is built from the official zip.
+- Storage under Pro: dev storage (H2 inside the transactor) "is intended for
+  development". PostgreSQL storage is the later production path, reached by backup
+  and restore. Datomic does not support a single-host installation, for reliability;
+  that is accepted while the only user is local.
+- Tenants: not decided here. Datomic's capacity guidance says many small databases on
+  one system is reasonable, so a database per tenant stays open on C. It needs
+  create-database, which B lacks.
+- Data: there is no official tool to move Datomic Local data to Pro. Stage 1 data
+  regenerates from its seeds, so none is moved.
 
 ## Constraints and things we will not do
 
@@ -102,8 +154,8 @@ used to each line and to the tax, under `:because`.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: a protocol of
   four operations and the shapes of the facts as closed maps. Callers use
-  `kura.core` only. Only `kura.adapter.datomic` and its own test require Datomic;
-  `kura.boundary-test` enforces it. What still crosses the port on purpose: opaque
+  `kura.core` only. Only the two Datomic adapters and the Local adapter's own test
+  require Datomic; `kura.boundary-test` enforces it. What still crosses the port on purpose: opaque
   ids inside `:because` (how an issued amount points at its reasons; no caller
   supplies one) and the recorded date as an argument.
 - A correction is said in the fact's own terms. A fact has a natural key (plan
@@ -111,8 +163,9 @@ used to each line and to the tax, under `:because`.
   effective date; tax rate and rounding rule: effective date), and recording a fact
   whose key is on record corrects it. Moving a plan change to another day is its own
   fact. Accepted cost: a mistaken duplicate is taken as a correction.
-- Wiring: Integrant, introduced when a second stateful component appears (the HTTP
-  server in stage 2). Not before; one connection needs no wiring library.
+- Wiring: Integrant, introduced in issue 15 (2026-12-11) when the second adapter
+  appeared. It is used only to choose and start the storage from an edn file. The HTTP
+  server joins the same system in stage 2.
 - Strategies in code, chosen by data (settled by issue 6, 2026-12-05; verdict in
   PRODUCT.md). Rule parameters and the choice between named strategies (rounding
   mode, tax rounding level, tax treatment of a price) are data with effective dates.
@@ -136,8 +189,9 @@ used to each line and to the tax, under `:because`.
 - Every recording on a date is stamped with that date's midnight, and Datomic, asked
   as of an instant, keeps only the first transaction stamped with it. So `as-known`
   asks as of the day's last moment (found and fixed in issue 12; before that, a second
-  recording on the same day was missing from that day's view). It returns the current
-  value for a date after the last transaction, which Datomic Local would reject.
+  recording on the same day was missing from that day's view). Datomic Pro behaves the
+  same. It returns the current value for a date after the last transaction, which
+  Datomic Local would reject and Pro accepts.
 - Effective dates are calendar dates stored as UTC-midnight instants. A real rule
   for time zones is needed before stage 2.
 - Money is whole yen. Amounts stay exact (ratios) until one rounding step, set by
@@ -156,8 +210,20 @@ used to each line and to the tax, under `:because`.
   Line order is restored by sorting on the plan change's start, not stored. Reading
   issued facts runs every rule reader once per fact; pull the references directly if
   reads get slow.
-- Datomic Local fails a `:find` that names an entity both bare and inside a pull;
-  readers take the id through the pull.
+- Datomic Local fails a `:find` that names an entity both bare and inside a pull, and
+  so does Pro; readers take the id through the pull.
+- Query results are a vector on Datomic Local and a set on Pro, so no reader may
+  depend on their order.
+- A refused transaction throws an `ExceptionInfo` on Local but another exception type
+  on Pro. Nothing catches Datomic's errors today; whatever does must handle both.
+- The Pro password in `config/pro.edn` and `docker/transactor.properties` is a
+  dev-only one, not a secret. Real storage needs its password from outside the
+  repository.
+- Backup and restore are Datomic's, run in the container (`<db>` a database name):
+  `docker exec kura-transactor bin/datomic backup-db "datomic:dev://localhost:4334/<db>?password=kura-dev" file:/backup/<db>`
+  and `docker exec kura-transactor bin/datomic restore-db file:/backup/<db> "datomic:dev://localhost:4334/<new-db>?password=kura-dev"`.
+  Restore needs the peers stopped. It was checked only into emptied
+  storage, under a new name (`docker/durability.sh`), not over a live database.
 - A cancellation dated on or before the first day of a period already issued is
   refused, because it would empty that period and create an overpayment. The check
   also refuses when a later sign-up would have kept the period whole.

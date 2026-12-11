@@ -22,6 +22,15 @@ clojure -M:test    # all tests, about 17 seconds; it ends with:
 clojure -M:demo    # one customer's story, about 80 lines
 ```
 
+The same tests on Datomic Pro, the storage chosen for stage 2, need Docker:
+
+```sh
+docker compose -f docker/compose.yaml up -d --build   # the transactor; the first build downloads Datomic
+clojure -M:test:pro    # the same tests, each ledger in a new database, deleted at the end
+docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
+docker compose -f docker/compose.yaml stop
+```
+
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To
 *issue* is to record an amount as charged or credited. An *adjustment* is the invoice

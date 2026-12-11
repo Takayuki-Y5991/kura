@@ -2,7 +2,7 @@
   "A customer who cancels keeps the paid period, owes nothing after it, and may sign up
   again. A termination for a policy violation bills the same way."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.port :as port]
             [kura.slice-test :refer [date]])
@@ -33,7 +33,7 @@
   "August and October have 31 days: Basic 100 a day, Pro 200; September 30 days. Both plans
   carry an overpayment as credit, so a credit from a cancellation would show."
   []
-  (doto (datomic/fresh-ledger)
+  (doto (system/ledger)
     (core/record! (date "2026-07-01")
                   (into [{:fact :tax-rate :percent 10 :from (date "2026-01-01")}]
                         (for [[plan yen] {:basic 3100 :pro 6200}

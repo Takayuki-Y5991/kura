@@ -1,7 +1,8 @@
 {:paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.8"}
         com.datomic/local {:mvn/version "1.0.301"}
-        metosin/malli {:mvn/version "0.20.4"}}
+        metosin/malli {:mvn/version "0.20.4"}
+        integrant/integrant {:mvn/version "1.0.1"}}
  :aliases
  {;; REPL (Calva jack-in): test paths without :main-opts, which would run the tests instead
   :dev {:extra-paths ["test/unit" "test/integration" "demo"]}
@@ -10,5 +11,9 @@
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}
                       org.clojure/test.check {:mvn/version "1.1.3"}}
          :main-opts ["-m" "cognitect.test-runner"]}
+  ;; Datomic Pro through the peer API, on the transactor of docker/compose.yaml:
+  ;; clojure -M:test:pro runs the tests with config/pro.edn instead of config/local.edn
+  :pro {:extra-deps {com.datomic/peer {:mvn/version "1.0.7745"}}
+        :jvm-opts ["-Dkura.config=pro"]}
   :demo {:extra-paths ["demo"]
          :main-opts ["-m" "kura.demo"]}}}

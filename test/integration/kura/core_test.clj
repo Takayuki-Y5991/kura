@@ -2,7 +2,7 @@
   "The port refuses a wrong or stale write, with a message that says what was wrong and what
   is allowed, and issues only what it computes itself."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.issued-test :refer [adjustment change-plan! issue! ledger-with-rules october sign-up!]]
             [kura.port :as port]
@@ -118,7 +118,7 @@
       (is (nil? (core/record! ledger (date "2026-09-01") [fact]))))))
 
 (deftest an-overpayment-without-a-policy-is-not-issued
-  (let [ledger (datomic/fresh-ledger)]
+  (let [ledger (system/ledger)]
     (record! ledger "2026-09-01"
              {:fact :price :plan :basic :yen 3100 :from jan :tax-treatment :exclusive}
              {:fact :price :plan :pro :yen 6200 :from jan :tax-treatment :exclusive}

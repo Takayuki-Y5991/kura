@@ -2,7 +2,7 @@
   "Plans are paid in advance. A mid-period change is settled as a difference against
   what was already issued."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.slice-test :refer [date]]))
 
@@ -27,7 +27,7 @@
   (core/issue! ledger (date on) customer (update-vals october date)))
 
 (defn- ledger-with-rules []
-  (doto (datomic/fresh-ledger)
+  (doto (system/ledger)
     (core/record! (date "2026-09-01")
                   [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
                    {:fact :price :plan :pro :yen 5890 :from (date "2026-01-01") :tax-treatment :exclusive}

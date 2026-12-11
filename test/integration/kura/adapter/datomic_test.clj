@@ -6,7 +6,8 @@
             [kura.core :as core]
             [kura.issued-test :refer [adjustment change-plan! figures issue! issued ledger-with-rules october
                                       sign-up!]]
-            [kura.slice-test :refer [date]])
+            [kura.slice-test :refer [date]]
+            [kura.system :as system])
   (:import (clojure.lang ExceptionInfo)))
 
 (defn- inst [s] (datomic/->inst (date s)))
@@ -34,7 +35,7 @@
              (set (map (juxt :total #(some-> (:lines %) figures)) (issued ledger "2026-10-11" "c3"))))))))
 
 (deftest a-price-from-before-the-tax-treatment-is-exclusive
-  (let [ledger (datomic/fresh-ledger)]
+  (let [ledger (system/ledger)]
     ;; the shape before issue 6, written by hand on purpose: no tax treatment
     (datomic/transact! (:conn ledger) (date "2026-09-01")
                        [{:price/plan :basic :price/monthly-yen 3100 :price/effective-from (inst "2026-01-01")}

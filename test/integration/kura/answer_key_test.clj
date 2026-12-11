@@ -1,7 +1,7 @@
 (ns kura.answer-key-test
   "Generated stories, loaded into a fresh ledger and scored against their answer keys."
   (:require [clojure.test :refer [deftest is]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.stories :as stories]
             [kura.stories-test :refer [seeds]])
@@ -20,7 +20,7 @@
   "A fresh ledger with the story recorded. An issue, always recorded alone, issues what the
   code computes for its month; its expected figures are checked on read-back."
   [story]
-  (let [ledger (datomic/fresh-ledger)]
+  (let [ledger (system/ledger)]
     (doseq [{:keys [on facts]} (:recordings story)
             :let [{:keys [fact ^LocalDate start]} (first facts)]]
       (if (= :issue fact)

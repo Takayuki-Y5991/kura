@@ -2,7 +2,7 @@
   "An issued amount keeps its explanation: its lines as values, the facts and rules behind
   them as references, read back as they stood when it was issued."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.port :as port]
             [kura.slice-test :refer [date]]))
@@ -28,7 +28,7 @@
 (defn ledger-with-rules
   "October has 31 days: Basic 100 a day, Pro 200. Pro carries credit, Basic refunds."
   []
-  (doto (datomic/fresh-ledger)
+  (doto (system/ledger)
     (core/record! (date "2026-09-01")
                   [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
                    {:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}

@@ -4,7 +4,7 @@
   tax. Periods are counted from the contract date: a sign-up on 15 October bills 15 October to
   15 November, then 15 November to 15 December."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.slice-test :refer [date]])
   (:import (clojure.lang ExceptionInfo)))
@@ -27,7 +27,7 @@
 (defn- ledger-with-rules
   "Basic 3001 and Pro 6005 a month, tax on top; Lite 1999 with tax inside; tax 10%."
   []
-  (doto (datomic/fresh-ledger)
+  (doto (system/ledger)
     (core/record! (date "2026-05-01")
                   [{:fact :price :plan :basic :yen 3001 :from jan :tax-treatment :exclusive}
                    {:fact :price :plan :pro :yen 6005 :from jan :tax-treatment :exclusive}

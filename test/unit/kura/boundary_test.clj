@@ -1,10 +1,10 @@
 (ns kura.boundary-test
-  "Only the Datomic adapter, and its own test, may require Datomic."
+  "Only the Datomic adapters, and the client adapter's own test, may require Datomic."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]))
 
-(def ^:private allowed '#{kura.adapter.datomic kura.adapter.datomic-test})
+(def ^:private allowed '#{kura.adapter.datomic kura.adapter.datomic-pro kura.adapter.datomic-test})
 
 (defn- ns-form [file]
   (with-open [r (java.io.PushbackReader. (io/reader file))]

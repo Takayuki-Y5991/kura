@@ -1,0 +1,5 @@
+;; Datomic Pro on the dev transactor of docker/compose.yaml, for `clojure -M:test:pro`.
+;; The password is the dev-only one in docker/transactor.properties, not a secret.
+{:kura.adapter.datomic-pro/ledger {:host "localhost" :port 4334 :password "kura-dev"
+                                   ;; a new database per system, deleted when it halts
+                                   :db-name :fresh}}

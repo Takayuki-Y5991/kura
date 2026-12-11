@@ -1,6 +1,7 @@
 # Kura (working title)
 
 Status: stage 1 (the MVP) met its exit on 2026-12-05 and the ledger port is in place.
+Storage for stage 2 is chosen and runs the tests (issue 15, 2026-12-11).
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -54,8 +55,9 @@ ordinary web work and is kept thin.
 5. Property-based tests hold for the ledger invariants (for example: lines sum to the
    total; original invoice plus adjustments equals the recomputed invoice).
 6. Minimum safety and operations: customers are synthetic and no personal data or
-   secrets are in the repository; a persistent ledger is one Datomic Local directory, first
-   exercised in stage 2; tests and the demo run in memory (agreed 2026-12-05). No export and
+   secrets are in the repository; tests and the demo run in memory (agreed 2026-12-05); a
+   persistent ledger is Datomic Pro behind one transactor (chosen in issue 15, 2026-12-11,
+   replacing the earlier "one Datomic Local directory"). No export and
    re-import is built: the data is synthetic and regenerated from seeds, and from
    stage 2 backup and restore are the storage's own (Datomic's), not hand-built.
 7. A clean clone runs the tests and a demo with one command each, and the README
@@ -282,6 +284,42 @@ could force a period to be split.
   periods counted from another contract day are checked by the hand-written tests
   only.
 
+The eighth one [hypothesis, agreed as the thing to check on 2026-12-11]: that the port
+holds: a second storage needs no change in `kura.core`, `kura.core.owed` or
+`kura.port`. Stage 2 runs on production storage, not on Datomic Local in memory. If the
+core has to change to move, the port of issue 12 did not hide storage after all.
+
+- How to check: choose the storage and run `test/integration` a second time, unchanged,
+  against it (issue 15); list everything that changed outside the adapters, with why.
+- What changes with the result: whatever had to change in the core is named in
+  ARCHITECTURE.md as storage showing through, and the port is fixed before the HTTP
+  API is built on it.
+
+Verdict (issue 15, read and accepted by the author on 2026-12-11). Held, for a second
+Datomic API. `kura.core`, `kura.core.owed` and `kura.port` did not change. The same 67
+tests (1431 assertions) pass on Datomic Local in memory (`clojure -M:test`) and on
+Datomic Pro through the peer API (`clojure -M:test:pro`), and the demo's answers are the
+same after a restart and after backup and restore (`docker/durability.sh`). Inside the
+adapters, four Datomic calls moved behind an `Api` protocol. What changed outside them:
+
+- `deps.edn`: Integrant, and the `:pro` alias that adds the peer library, so the default
+  classpath does without it.
+- The boundary test: the second adapter may require Datomic.
+- Every test file and the demo take their ledger from `kura.system` instead of
+  `kura.adapter.datomic/fresh-ledger`, one line each, so that a configuration file can
+  choose the storage.
+- Wiring, new: Integrant and the two files in `config/`.
+
+What weakens it:
+
+- Both adapters are Datomic and share the schema, the readers and Datalog. This shows the
+  port survives a second Datomic API, not a different kind of database.
+- Pro differs from Local where no test looks: a refused transaction throws another
+  exception type, and query results come back as a set, not a vector. Nothing depends on
+  either today.
+- Pro ran on dev storage, one transactor and one peer on one machine. PostgreSQL storage
+  and more than one peer are untried.
+
 ## Scenarios
 
 | Scenario | State |
@@ -306,9 +344,10 @@ Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
 1. Stage 2: HTTP API, tenants and authentication.
-   First step: choose production storage, then run `test/integration` a second time
-   against Datomic Pro in Docker. In-memory Datomic Local stays the default for a
-   clean clone and for CI (agreed 2026-12-05).
+   First step done in issue 15 (2026-12-11): the storage is chosen, and
+   `test/integration` runs a second time against Datomic Pro in Docker
+   (`clojure -M:test:pro`). In-memory Datomic Local stays the default for a clean
+   clone and for CI (agreed 2026-12-05).
 2. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 3. Stage 3: browser view in ClojureScript sharing code with the server.
 
@@ -326,6 +365,14 @@ author's decision.
   Datomic tracks only one time axis. Revisit after issue 1: if modelling effective
   time by hand makes the as-of query convoluted, try XTDB, which has both axes
   built in.
+- Storage for stage 2, decided by the author on 2026-12-11: Datomic Pro through the peer
+  API (option C in ARCHITECTURE.md), on dev storage first and on PostgreSQL later, moved
+  there by Datomic's backup and restore. The transactor runs in Docker, built from the
+  official zip. This names the storage-level backup the export decision below asked for.
+- Integrant introduced early, by the author on 2026-12-11: in issue 15, when the second
+  adapter appeared, not with the HTTP server. It only chooses and starts the storage from
+  an edn file. The Datomic adapter is not split into common, Local and Pro parts until
+  stage 2 wires the service.
 - Billing model, from the author on 2026-12-03: plans are paid in advance, and
   proration is always by day. An upgrade is charged the difference at once; a
   downgrade gives a refund or a credit carried to the next invoice. A "no

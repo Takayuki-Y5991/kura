@@ -1,7 +1,7 @@
 (ns kura.slice-test
   "One customer's story, told as dated recordings, and the invoices it implies."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core])
   (:import (java.time LocalDate)))
 
@@ -31,7 +31,7 @@
    :subtotal 4800 :tax 480 :total 5280})
 
 (deftest one-customer-story
-  (let [ledger (datomic/fresh-ledger)
+  (let [ledger (system/ledger)
         jan (date "2026-01-01")]
     (core/record! ledger (date "2026-09-01")
                   [{:fact :price :plan :basic :yen 3100 :from jan :tax-treatment :exclusive}

@@ -2,7 +2,7 @@
   "S4: the tax rate in force on a period's first day applies to the whole period; a rate that
   takes effect mid-period applies from the next period. The period is not split."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.slice-test :refer [date]]))
 
@@ -21,7 +21,7 @@
 (defn- rate [adj] (dissoc (get-in adj [:because :invoice :because :tax-rate]) :id))
 
 (defn- ledger-at-8-percent []
-  (doto (datomic/fresh-ledger)
+  (doto (system/ledger)
     (core/record! (date "2026-09-01")
                   [{:fact :price :plan :basic :yen 3001 :from (date "2026-01-01") :tax-treatment :exclusive}
                    {:fact :price :plan :pro :yen 6005 :from (date "2026-01-01") :tax-treatment :exclusive}

@@ -1,0 +1,2 @@
+;; Datomic Local in memory: a new, empty database for each system. Default for tests and the demo.
+{:kura.adapter.datomic/ledger {}}

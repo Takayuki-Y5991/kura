@@ -2,7 +2,7 @@
   "An overpayment settled under :carry-credit is a credit, read off issued facts and
   applied after tax to the next charges. Nothing stores a balance."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.adapter.datomic :as datomic]
+            [kura.system :as system]
             [kura.core :as core]
             [kura.slice-test :refer [date]]))
 
@@ -35,7 +35,7 @@
 (defn- ledger-with-rules
   "July has 31 days: Basic 100 a day, Pro 200, Max 300. Max carries credit, Pro refunds."
   []
-  (doto (datomic/fresh-ledger)
+  (doto (system/ledger)
     (core/record! (date "2026-06-01")
                   (into [{:fact :tax-rate :percent 10 :from (date "2026-01-01")}
                          {:fact :policy :plan :max :on-overpayment :carry-credit :from (date "2026-01-01")}

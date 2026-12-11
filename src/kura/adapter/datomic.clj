@@ -1,11 +1,33 @@
 (ns kura.adapter.datomic
-  "The Ledger port on Datomic: reads and writes billing facts. The only namespace that
-  touches storage."
+  "The Ledger port on Datomic: reads and writes billing facts. Binds it to Datomic Local through
+  the client API, and holds what `kura.adapter.datomic-pro` reuses for the peer API."
+  ;; Both what is common to Datomic and the Datomic Local binding; split in three (common, local,
+  ;; pro) when stage 2 wires the service.
   (:require [clojure.set :as set]
             [datomic.client.api :as d]
+            [integrant.core :as ig]
             [kura.port :as port])
   (:import (java.time LocalDate ZoneOffset)
            (java.util Date)))
+
+(defprotocol Api
+  "The calls where Datomic's client API, used here on Datomic Local, and the peer API differ,
+  dispatched on the connection or database value. Everything else in this namespace is shared:
+  `kura.adapter.datomic-pro` extends this to the peer's types and reuses the rest."
+  (db-of [conn] "The current database value.")
+  (transact-data [conn tx-data] "Transacts tx-data, waiting for the result.")
+  (q* [db query args] "Runs the query with db as its first input.")
+  (as-of [db t] "The database as of t: a transaction or an instant."))
+
+;; the client API is the default: its connection and database types are internal to Datomic Local
+(extend-protocol Api
+  Object
+  (db-of [conn] (d/db conn))
+  (transact-data [conn tx-data] (d/transact conn {:tx-data tx-data}))
+  (q* [db query args] (apply d/q query db args))
+  (as-of [db t] (d/as-of db t)))
+
+(defn- q [query db & args] (q* db query args))
 
 (def schema
   [{:db/ident :customer/id :db/valueType :db.type/string
@@ -121,14 +143,14 @@
   "The time of the last transaction."
   [db]
   ;; shortcut: scans every transaction, cache the latest instant when the ledger grows
-  (ffirst (d/q '[:find (max ?i) :where [_ :db/txInstant ?i]] db)))
+  (ffirst (q '[:find (max ?i) :where [_ :db/txInstant ?i]] db)))
 
 (defn transact!
   "Transacts tx-data as recorded on the given date (Datomic's own transaction time). Refuses
   a date later than today or earlier than the last one recorded, which Datomic cannot take."
   [conn ^LocalDate recorded-on tx-data]
   (let [today (LocalDate/now ZoneOffset/UTC)
-        last-on (->date (latest (d/db conn)))]
+        last-on (->date (latest (db-of conn)))]
     (when (.isAfter recorded-on today)
       (throw (ex-info (str "Recorded date " recorded-on " is later than today, " today
                            "; the recorded date is the day of recording, today or earlier")
@@ -137,8 +159,7 @@
       (throw (ex-info (str "Recorded date " recorded-on " is earlier than " last-on ", the last date recorded;"
                            " the ledger records in date order, so record it on " last-on " or later")
                       {:recorded-on recorded-on :last-recorded last-on}))))
-  (d/transact conn {:tx-data (conj (vec tx-data)
-                                   {:db/id "datomic.tx" :db/txInstant (->inst recorded-on)})}))
+  (transact-data conn (conj (vec tx-data) {:db/id "datomic.tx" :db/txInstant (->inst recorded-on)})))
 
 (defn- transact-issued!
   "Records a result of `owed/adjustment` as issued to the customer for the period starting
@@ -172,13 +193,13 @@
 (defn as-known
   "The database as it was known on the given date: everything recorded on or before it."
   [conn ^LocalDate known-on]
-  (let [db (d/db conn)
+  (let [db (db-of conn)
         ;; the day's last moment: as of an instant, Datomic keeps only the first of the transactions
         ;; stamped with it, and every recording on a date is stamped with that date's midnight
         at (Date. (dec (.getTime (->inst (.plusDays known-on 1)))))]
     ;; Datomic Local rejects as-of a time after the last transaction ("Db not yet available"),
     ;; and nothing later is known anyway, so the current value is the answer.
-    (if (pos? (compare at (latest db))) db (d/as-of db at))))
+    (if (pos? (compare at (latest db))) db (as-of db at))))
 
 (defn- recorded
   "The date an entity last changed, from the transaction times of its attributes."
@@ -188,50 +209,50 @@
 (defn plan-changes
   "Every plan change for a customer in the given database value."
   [db customer-id]
-  (->> (d/q '[:find ?e ?plan ?from ?w1 ?w2
-              :in $ ?cid
-              :where
-              [?c :customer/id ?cid]
-              [?e :plan-change/customer ?c]
-              [?e :plan-change/plan ?plan ?t1]
-              [?e :plan-change/effective-from ?from ?t2]
-              [?t1 :db/txInstant ?w1]
-              [?t2 :db/txInstant ?w2]]
-            db customer-id)
+  (->> (q '[:find ?e ?plan ?from ?w1 ?w2
+            :in $ ?cid
+            :where
+            [?c :customer/id ?cid]
+            [?e :plan-change/customer ?c]
+            [?e :plan-change/plan ?plan ?t1]
+            [?e :plan-change/effective-from ?from ?t2]
+            [?t1 :db/txInstant ?w1]
+            [?t2 :db/txInstant ?w2]]
+          db customer-id)
        (map (fn [[e plan from w1 w2]]
               {:id e :plan plan :from (->date from) :recorded (recorded w1 w2)}))))
 
 (defn cancellations
   "Every cancellation for a customer in the given database value."
   [db customer-id]
-  (->> (d/q '[:find ?e ?reason ?from ?w1 ?w2
-              :in $ ?cid
-              :where
-              [?c :customer/id ?cid]
-              [?e :cancellation/customer ?c]
-              [?e :cancellation/reason ?reason ?t1]
-              [?e :cancellation/effective-from ?from ?t2]
-              [?t1 :db/txInstant ?w1]
-              [?t2 :db/txInstant ?w2]]
-            db customer-id)
+  (->> (q '[:find ?e ?reason ?from ?w1 ?w2
+            :in $ ?cid
+            :where
+            [?c :customer/id ?cid]
+            [?e :cancellation/customer ?c]
+            [?e :cancellation/reason ?reason ?t1]
+            [?e :cancellation/effective-from ?from ?t2]
+            [?t1 :db/txInstant ?w1]
+            [?t2 :db/txInstant ?w2]]
+          db customer-id)
        (map (fn [[e reason from w1 w2]]
               {:id e :from (->date from) :reason reason :recorded (recorded w1 w2)}))))
 
 (defn discounts
   "Every discount for a customer in the given database value."
   [db customer-id]
-  (->> (d/q '[:find ?e ?percent ?from ?until ?w1 ?w2 ?w3
-              :in $ ?cid
-              :where
-              [?c :customer/id ?cid]
-              [?e :discount/customer ?c]
-              [?e :discount/percent ?percent ?t1]
-              [?e :discount/effective-from ?from ?t2]
-              [?e :discount/until ?until ?t3]
-              [?t1 :db/txInstant ?w1]
-              [?t2 :db/txInstant ?w2]
-              [?t3 :db/txInstant ?w3]]
-            db customer-id)
+  (->> (q '[:find ?e ?percent ?from ?until ?w1 ?w2 ?w3
+            :in $ ?cid
+            :where
+            [?c :customer/id ?cid]
+            [?e :discount/customer ?c]
+            [?e :discount/percent ?percent ?t1]
+            [?e :discount/effective-from ?from ?t2]
+            [?e :discount/until ?until ?t3]
+            [?t1 :db/txInstant ?w1]
+            [?t2 :db/txInstant ?w2]
+            [?t3 :db/txInstant ?w3]]
+          db customer-id)
        (map (fn [[e percent from until w1 w2 w3]]
               {:id e :percent percent :from (->date from) :until (->date until) :recorded (recorded w1 w2 w3)}))))
 
@@ -239,19 +260,19 @@
   "Every price rule in the given database value. :tax-treatment is present only when recorded."
   [db]
   (let [treatments (into {} (map (fn [[e treatment w]] [e [treatment w]]))
-                         (d/q '[:find ?e ?treatment ?w
-                                :where
-                                [?e :price/tax-treatment ?treatment ?t]
-                                [?t :db/txInstant ?w]]
-                              db))]
-    (->> (d/q '[:find ?e ?plan ?yen ?from ?w1 ?w2
-                :where
-                [?e :price/plan ?plan]
-                [?e :price/monthly-yen ?yen ?t1]
-                [?e :price/effective-from ?from ?t2]
-                [?t1 :db/txInstant ?w1]
-                [?t2 :db/txInstant ?w2]]
-              db)
+                         (q '[:find ?e ?treatment ?w
+                              :where
+                              [?e :price/tax-treatment ?treatment ?t]
+                              [?t :db/txInstant ?w]]
+                            db))]
+    (->> (q '[:find ?e ?plan ?yen ?from ?w1 ?w2
+              :where
+              [?e :price/plan ?plan]
+              [?e :price/monthly-yen ?yen ?t1]
+              [?e :price/effective-from ?from ?t2]
+              [?t1 :db/txInstant ?w1]
+              [?t2 :db/txInstant ?w2]]
+            db)
          (map (fn [[e plan yen from w1 w2]]
                 (let [[treatment w3] (treatments e)]
                   (cond-> {:id e :plan plan :yen yen :from (->date from)
@@ -261,28 +282,28 @@
 (defn tax-rates
   "Every tax-rate rule in the given database value."
   [db]
-  (->> (d/q '[:find ?e ?percent ?from ?w1 ?w2
-              :where
-              [?e :tax/percent ?percent ?t1]
-              [?e :tax/effective-from ?from ?t2]
-              [?t1 :db/txInstant ?w1]
-              [?t2 :db/txInstant ?w2]]
-            db)
+  (->> (q '[:find ?e ?percent ?from ?w1 ?w2
+            :where
+            [?e :tax/percent ?percent ?t1]
+            [?e :tax/effective-from ?from ?t2]
+            [?t1 :db/txInstant ?w1]
+            [?t2 :db/txInstant ?w2]]
+          db)
        (map (fn [[e percent from w1 w2]]
               {:id e :percent percent :from (->date from) :recorded (recorded w1 w2)}))))
 
 (defn roundings
   "Every rounding rule in the given database value."
   [db]
-  (->> (d/q '[:find ?e ?mode ?level ?from ?w1 ?w2 ?w3
-              :where
-              [?e :rounding/mode ?mode ?t1]
-              [?e :rounding/tax-level ?level ?t2]
-              [?e :rounding/effective-from ?from ?t3]
-              [?t1 :db/txInstant ?w1]
-              [?t2 :db/txInstant ?w2]
-              [?t3 :db/txInstant ?w3]]
-            db)
+  (->> (q '[:find ?e ?mode ?level ?from ?w1 ?w2 ?w3
+            :where
+            [?e :rounding/mode ?mode ?t1]
+            [?e :rounding/tax-level ?level ?t2]
+            [?e :rounding/effective-from ?from ?t3]
+            [?t1 :db/txInstant ?w1]
+            [?t2 :db/txInstant ?w2]
+            [?t3 :db/txInstant ?w3]]
+          db)
        (map (fn [[e mode level from w1 w2 w3]]
               {:id e :mode mode :tax-level level :from (->date from)
                :recorded (recorded w1 w2 w3)}))))
@@ -290,14 +311,14 @@
 (defn policies
   "Every plan policy in the given database value."
   [db]
-  (->> (d/q '[:find ?e ?plan ?action ?from ?w1 ?w2
-              :where
-              [?e :policy/plan ?plan]
-              [?e :policy/on-overpayment ?action ?t1]
-              [?e :policy/effective-from ?from ?t2]
-              [?t1 :db/txInstant ?w1]
-              [?t2 :db/txInstant ?w2]]
-            db)
+  (->> (q '[:find ?e ?plan ?action ?from ?w1 ?w2
+            :where
+            [?e :policy/plan ?plan]
+            [?e :policy/on-overpayment ?action ?t1]
+            [?e :policy/effective-from ?from ?t2]
+            [?t1 :db/txInstant ?w1]
+            [?t2 :db/txInstant ?w2]]
+          db)
        (map (fn [[e plan action from w1 w2]]
               {:id e :plan plan :on-overpayment action :from (->date from)
                :recorded (recorded w1 w2)}))))
@@ -308,7 +329,7 @@
   [db customer-id tx {:issued/keys [lines tax-rate rounding policy cancellation discount rounding-mode tax-level]}]
   ;; shortcut: runs the readers on the database as of each issued fact and picks by id, so a read
   ;; costs several whole-table queries per fact; pull the referenced entities if reads get slow
-  (let [then (d/as-of db tx)
+  (let [then (as-of db tx)
         pick (fn [rules ref] (some #(when (= (:db/id ref) (:id %)) %) rules))
         changes (plan-changes then customer-id)
         rules (prices then)]
@@ -333,22 +354,22 @@
   (tax rate, rounding, and the policy, cancellation and discount when one decided it) only when issued
   with `issue!`."
   [db customer-id ^LocalDate period-start]
-  (->> (d/q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied
-                              :issued/tax-rate :issued/rounding :issued/policy :issued/cancellation :issued/discount
-                              :issued/rounding-mode :issued/tax-level
-                              {:issued/lines [:issued-line/plan :issued-line/days :issued-line/amount
-                                              :issued-line/plan-change :issued-line/price]}])
-              ?subtotal ?tax ?total ?when ?t
-              :in $ ?cid ?start
-              :where
-              [?c :customer/id ?cid]
-              [?e :issued/customer ?c]
-              [?e :issued/period-start ?start]
-              [?e :issued/subtotal ?subtotal]
-              [?e :issued/tax ?tax]
-              [?e :issued/total ?total ?t]
-              [?t :db/txInstant ?when]]
-            db customer-id (->inst period-start))
+  (->> (q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied
+                            :issued/tax-rate :issued/rounding :issued/policy :issued/cancellation :issued/discount
+                            :issued/rounding-mode :issued/tax-level
+                            {:issued/lines [:issued-line/plan :issued-line/days :issued-line/amount
+                                            :issued-line/plan-change :issued-line/price]}])
+            ?subtotal ?tax ?total ?when ?t
+            :in $ ?cid ?start
+            :where
+            [?c :customer/id ?cid]
+            [?e :issued/customer ?c]
+            [?e :issued/period-start ?start]
+            [?e :issued/subtotal ?subtotal]
+            [?e :issued/tax ?tax]
+            [?e :issued/total ?total ?t]
+            [?t :db/txInstant ?when]]
+          db customer-id (->inst period-start))
        ;; ?e is read through the pull: Datomic Local fails a :find naming ?e both bare and in a pull
        (map (fn [[fact subtotal tax total at tx]]
               (cond-> (merge {:subtotal subtotal :tax tax :total total :recorded (->date at)}
@@ -361,15 +382,15 @@
   "A customer's credit entries from every period: :made by an issued fact settled as
   :carry-credit (its total, negated), :used by an issued fact's credit applied."
   [db customer-id]
-  (->> (d/q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied]) ?start ?total ?when
-              :in $ ?cid
-              :where
-              [?c :customer/id ?cid]
-              [?e :issued/customer ?c]
-              [?e :issued/period-start ?start]
-              [?e :issued/total ?total ?t]
-              [?t :db/txInstant ?when]]
-            db customer-id)
+  (->> (q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied]) ?start ?total ?when
+            :in $ ?cid
+            :where
+            [?c :customer/id ?cid]
+            [?e :issued/customer ?c]
+            [?e :issued/period-start ?start]
+            [?e :issued/total ?total ?t]
+            [?t :db/txInstant ?when]]
+          db customer-id)
        (mapcat (fn [[{:keys [db/id issued/settled-as issued/credit-applied]} start total at]]
                  (let [entry {:id id :period-start (->date start) :recorded (->date at)}]
                    (cond-> []
@@ -380,7 +401,7 @@
   "m as the entity on record that matches the where clauses on ?e, or else as a new one named
   by key, so the same key twice in one list is one entity."
   [db key where m]
-  (assoc m :db/id (or (ffirst (d/q {:query {:find '[?e] :where where} :args [db]})) (pr-str key))))
+  (assoc m :db/id (or (ffirst (q {:find '[?e] :where where} db)) (pr-str key))))
 
 (defn- tx-data
   "One fact of the shape `port/Fact` as transaction data. A fact whose natural key is on
@@ -396,7 +417,7 @@
        (entity db [:plan-change customer from] (of-customer "plan-change")
                {:plan-change/customer c :plan-change/plan plan :plan-change/effective-from from})]
       :plan-change-moved
-      [[:db/add (ffirst (d/q {:query {:find '[?e] :where (of-customer "plan-change")} :args [db]}))
+      [[:db/add (ffirst (q {:find '[?e] :where (of-customer "plan-change")} db))
         :plan-change/effective-from (->inst (:to f))]]
       :cancellation
       [{:db/id c :customer/id customer}
@@ -430,7 +451,7 @@
        :discounts (discounts db customer-id)
        :issued (issued db customer-id period-start) :credits (credits db customer-id)}))
   (record! [_ recorded-on facts]
-    (let [db (d/db conn)]
+    (let [db (db-of conn)]
       (transact! conn recorded-on (mapcat #(tx-data db %) facts))
       nil))
   (record-issued! [_ recorded-on customer-id period-start adjustment]
@@ -438,9 +459,9 @@
     nil)
   (issued-periods [_ customer-id known-on]
     (set (map (comp ->date first)
-              (d/q '[:find ?start :in $ ?cid
-                     :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
-                   (as-known conn known-on) customer-id)))))
+              (q '[:find ?start :in $ ?cid
+                   :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
+                 (as-known conn known-on) customer-id)))))
 
 (defn fresh-ledger
   "A new, empty in-memory ledger. The schema is recorded on 1 January 2026, so that any later
@@ -452,3 +473,6 @@
     (let [conn (d/connect client {:db-name db-name})]
       (transact! conn (LocalDate/of 2026 1 1) schema)
       (->DatomicLedger conn))))
+
+;; no halt-key!: an in-memory database ends with the JVM
+(defmethod ig/init-key ::ledger [_ _] (fresh-ledger))
