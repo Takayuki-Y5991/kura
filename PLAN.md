@@ -1,7 +1,7 @@
 # Issue 15: production storage for stage 2
 
-Status: purpose and goals drafted on 2026-12-08, awaiting the author's agreement.
-Means not chosen; nothing is built. Issues 1 to 14 are done; their conclusions are in
+Status: purpose and goals agreed by the author on 2026-12-11. Storage options are being
+compared; means not chosen; nothing is built. Issues 1 to 14 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
