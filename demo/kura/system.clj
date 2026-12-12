@@ -16,18 +16,32 @@
                                     (run! ig/halt! @systems))))
     systems))
 
+(def ^:private readers
+  ;; a secret as a char array, which prints as an opaque object, so no record or error shows it
+  {'kura/secret char-array
+   'kura/secret-from-env #(char-array (or (System/getenv %)
+                                          (throw (ex-info (str "The environment variable " % " is not set;"
+                                                               " the configuration reads a secret from it")
+                                                          {}))))})
+
+(defn config
+  "The configuration file, read with the readers #kura/secret and #kura/secret-from-env."
+  []
+  (ig/read-string {:readers readers} (slurp (str "config/" (System/getProperty "kura.config" "local") ".edn"))))
+
 (defn- start
   "Starts the given keys of the configuration file (all when nil) and what they refer to, with
   overrides merged into every key's options. Exits the JVM if they cannot start."
   [ks overrides]
-  (let [file (str "config/" (System/getProperty "kura.config" "local") ".edn")
-        config (update-vals (ig/read-string (slurp file)) #(merge % overrides))
-        ks (or ks (keys config))
-        _ (ig/load-namespaces config ks)
-        system (try (ig/init config ks)
+  (let [system (try (let [config (update-vals (config) #(merge % overrides))
+                          ks (or ks (keys config))]
+                      (ig/load-namespaces config ks)
+                      (ig/init config ks))
                     (catch Exception e
                       ;; nothing runs without its storage: one plain line, not an error per test
                       (binding [*out* *err*] (println (ex-message (or (ex-cause e) e))))
+                      ;; what did start, such as a fresh store's databases, is halted
+                      (some-> (:system (ex-data e)) ig/halt!)
                       (System/exit 1)))]
     (swap! started conj system)
     system))

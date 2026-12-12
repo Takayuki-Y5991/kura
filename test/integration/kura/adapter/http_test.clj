@@ -1,6 +1,6 @@
 (ns kura.adapter.http-test
   "The central question over HTTP, asked of the story of `kura.slice-test` and answered with its
-  hand-computed figures: through the Ring handler, and once through a real socket. Two tenants
+  hand-computed figures: through the Ring handler, and through a real socket. Two tenants
   with a customer c1 each get their own figures; a tenant is found, never created, by asking."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
@@ -32,6 +32,8 @@
   ([handler tenant customer query]
    (answer handler {:request-method :get :uri (str "/tenants/" tenant "/customers/" customer "/owed")
                     :query-string query})))
+
+(def ^:private october-on-10-nov "start=2026-10-01&end=2026-11-01&known-on=2026-11-10")
 
 (defn- figures [invoice] (-> (dissoc invoice :because) (update :lines (partial mapv #(dissoc % :because)))))
 
@@ -84,7 +86,12 @@
     (is (= 500 status))
     (is (= {:error "the service failed to answer; the cause is in its error output"} body))
     (is (str/includes? (str printed) "IllegalStateException: storage at datomic:dev://localhost:4334/") "the cause, on stderr")
-    (is (str/includes? (str printed) "\tat ") "with its stack trace")))
+    (is (str/includes? (str printed) "\tat ") "with its stack trace"))
+  (testing "an Error too, which would otherwise reach the servlet container and its HTML page"
+    (let [broken (reify port/Tenants (tenant-names [_] (throw (AssertionError. "broken"))))]
+      (is (= [500 "the service failed to answer; the cause is in its error output"]
+             (binding [*err* (java.io.StringWriter.)]
+               ((juxt :status (comp :error :body)) (ask (http/handler broken) "c1" october-on-10-nov))))))))
 
 (deftest a-ratio-is-never-written-as-a-decimal
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"A ratio reached the JSON writer: 1/3"
@@ -105,7 +112,39 @@
       (finally (ig/halt! system)))
     (is (thrown? ConnectException (get!)))))
 
-(def ^:private october-on-10-nov "start=2026-10-01&end=2026-11-01&known-on=2026-11-10")
+(defn- raw
+  "The status, content type and body of the answer to the request line, sent as it is over a
+  socket, so that Jetty, not a client library, judges the path."
+  [port request-line]
+  (with-open [socket (java.net.Socket. "localhost" (int port))]
+    (doto (.getOutputStream socket)
+      (.write (.getBytes (str request-line "\r\nHost: localhost\r\nConnection: close\r\n\r\n") "ISO-8859-1"))
+      (.flush))
+    (let [[head body] (str/split (slurp (.getInputStream socket)) #"\r\n\r\n" 2)]
+      [(parse-long (second (str/split head #" ")))
+       (second (re-find #"(?im)^Content-Type: (.*)$" head))
+       (read-json body)])))
+
+(deftest what-jetty-refuses-itself-is-answered-in-the-same-json-shape
+  ;; only a socket shows these: Jetty refuses them before the handler, which the tests above call
+  (let [system (ig/init {::http/server {:tenants (story) :port 0}})
+        port (::http/port (::http/server system))
+        malformed {:error "the request is malformed, such as a path with an encoded slash, a control character, or an empty or dot segment"}]
+    (try
+      (doseq [path ["/tenants/a%2Fb/customers/c1/owed" "/tenants/birch%0A/customers/c1/owed"
+                    "/tenants/birch%00/customers/c1/owed" "/tenants/birch/customers/%2E%2E/owed"
+                    "/tenants/birch/customers//owed" "/tenants//customers/c1/owed"]]
+        (is (= [400 "application/json" malformed] (raw port (str "GET " path "?" october-on-10-nov " HTTP/1.1"))) path))
+      (testing "with no part of the request in the answer"
+        (is (= [414 "application/json" {:error "the URI is too long"}]
+               (raw port (str "GET /tenants/" (apply str (repeat 20000 "a")) "/customers/c1/owed HTTP/1.1")))))
+      (testing "for any method, and for a request Jetty cannot parse at all"
+        (is (= [400 "application/json" malformed] (raw port "PUT /tenants/a%2Fb/customers/c1/owed HTTP/1.1")))
+        (is (= [400 "application/json" malformed] (raw port "GET /tenants HTTP/1.1\r\nBad Header"))))
+      (testing "a literal dot segment reaches the handler, and no route"
+        (is (= [404 "application/json" {:error "no such path"}]
+               (raw port (str "GET /tenants/birch/customers/../customers/c1/owed?" october-on-10-nov " HTTP/1.1")))))
+      (finally (ig/halt! system)))))
 
 (deftest two-tenants-each-answer-from-their-own-ledger
   (let [tenants (doto (story) (-> (core/create-tenant! "acme") demo/story))
@@ -147,6 +186,13 @@
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Refused tenant" (core/ledger-of tenants bad)))
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Refused tenant" (core/create-tenant! tenants bad)))))
       (is (= #{"birch"} (port/tenant-names tenants))))
+    (testing "an empty name too, though its segment matches no route, and with an empty id, both"
+      (is (= [400 (str "tenant: " (-> core/Tenant second :error/message))] (refused "")))
+      (is (= [400 (str "tenant: " (-> core/Tenant second :error/message) "; customer-id: "
+                       (-> core/Customer second :error/message))]
+             ((juxt :status (comp :error :body)) (ask handler "" "" october-on-10-nov))))
+      (testing "but not a path of another shape"
+        (is (= [404 "no such path"] ((juxt :status (comp :error :body)) (answer handler {:request-method :get :uri "/tenants//customers//owed/x"}))))))
     (testing "the longest and shortest names pass"
       (is (nil? (core/ledger-of tenants (apply str "a" (repeat 31 "b")))))
       (is (nil? (core/ledger-of tenants "ab"))))))
@@ -167,8 +213,8 @@
                                ["c1\"" "\"] [?e :customer/id ?cid] [(ground \"c1\") ?cid" "?x" "_" "[:find ?e :where [?e]]"
                                 "c1' OR '1'='1" "#=(java.lang.System/exit 0)"])]
         (is (= [400 (str "customer-id: " (-> core/Customer second :error/message))] (refused customer)) customer)))
-    (testing "an empty id leaves the segment empty, so no route matches"
-      (is (= [404 "no such path"] (refused ""))))
+    (testing "an empty id too, though its segment matches no route"
+      (is (= [400 (str "customer-id: " (-> core/Customer second :error/message))] (refused ""))))
     (testing "every good id is only a customer not on record"
       (doseq [customer core-test/good-ids :when (not= "c1" customer)]
         (is (= 404 (first (refused customer))) customer)))))

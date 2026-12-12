@@ -1,9 +1,11 @@
 # Issue 17: tenants, one database each
 
-Status: implemented, pending the author's final check. Purpose and goals agreed by the
-author on 2026-12-12; nothing is committed. `clojure -M:test` and `clojure -M:test:pro`
-both pass 85 tests (1613 assertions). Issues 1 to 16 are done; their conclusions are in
-ARCHITECTURE.md and PRODUCT.md.
+Status: done; accepted by the author on 2026-12-12. Purpose and goals agreed by the
+author on 2026-12-12. `clojure -M:test` passes 89 tests (1643 assertions), and
+`clojure -M:test:pro` the same 89 (1647 assertions; a few checks run only on Pro,
+which alone can rename a database).
+Issues 1 to 16 are done; their conclusions are in ARCHITECTURE.md and PRODUCT.md.
+The next issue is not chosen.
 
 ## Purpose
 
@@ -86,6 +88,20 @@ flowchart LR
 - Issued facts and credit entries are sorted by the date recorded and then by the
   transaction's t, which Datomic promises grows with each transaction.
 
+Four leftovers fixed after the author's review (2026-12-12; details in ARCHITECTURE.md):
+
+- What Jetty refuses before the route (an encoded slash, NUL or newline, an empty or
+  encoded dot segment, a URI too long) is answered in the JSON error shape, through an
+  error handler set with the adapter's `:configurator`; an `Error` thrown by the handler
+  is a JSON 500 too.
+- An empty tenant name or customer id is 400 with its rule's message at the handler.
+- The Pro password is a char array read with `#kura/secret` or, for a real deployment,
+  `#kura/secret-from-env`, so nothing printable shows it; an exception leaving the Pro
+  adapter that names it is replaced by one with the password hidden.
+- On Pro a tenant is listed only once its schema is in: its database is made under a
+  `creating-` name and renamed when the schema is in; a race's losers delete theirs. On
+  Local, `tenant-names` takes the creation's lock.
+
 How each goal is met:
 
 1. `create-tenant!` makes the database with the schema; again, it opens the same one:
@@ -109,4 +125,4 @@ How each goal is met:
    and finds no query in them.
 7. `credit-entries-recorded-on-one-day-come-in-the-order-recorded` (`kura.credit-test`),
    and the order check in `two-tenants-each-answer-from-their-own-ledger`.
-8. The tenth hypothesis and its draft verdict are in PRODUCT.md, for the author to read.
+8. The tenth hypothesis and its verdict, accepted by the author, are in PRODUCT.md.

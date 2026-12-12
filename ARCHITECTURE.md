@@ -161,7 +161,8 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Tenants: one database per tenant, decided by the author on 2026-12-12 and built in
   issue 17. A tenant's database is named by the store's prefix and the tenant's name
   (`kura-<uuid>-acme` for a fresh store). There is no registry: Datomic's list of
-  databases is the list of tenants, and a tenant exists when its database exists.
+  databases is the list of tenants, and a tenant exists when its database exists under
+  that name, which on Pro it gets only once its schema is in (see "Critical points").
   Asking for a tenant creates nothing; `create-tenant!` makes the database and records
   the schema in it. A tenant's data is reached only through its own connection, so no
   query carries a tenant condition and a forgotten condition cannot leak another
@@ -287,17 +288,29 @@ too, `{"error": "<plain message>"}`. The route of issue 16 without a tenant is g
 | Status | When |
 |---|---|
 | 200 | The tenant exists and the customer is on record as known on `known-on`. |
-| 400 | A parameter missing or not a date (the message names it), a tenant name or a customer id that breaks its rule, or `end` not after `start`. |
+| 400 | A parameter missing or not a date (the message names it), a tenant name or a customer id that breaks its rule (an empty one too), `end` not after `start`, or a request Jetty refuses as malformed. |
 | 404 | No tenant of that name, the customer not on record as known on `known-on` (`core/on-record?`), or an unknown path. |
 | 405 | A method other than GET. |
-| 500 | Anything thrown after start, such as the storage going away. The message says only that the service failed; the exception and its stack trace go to stderr. |
+| 414 | A URI longer than Jetty takes. |
+| 500 | Anything thrown after start, an `Error` too, such as the storage going away. The message says only that the service failed; the exception and its stack trace go to stderr. |
 
 The checks run in that order: parameters, the tenant name and the customer id
 (coercion), then the period, then whether the tenant exists, then the customer. A malformed request costs
 no storage call. Path parameters are percent-decoded before the name rule, so
-`%62irch` is `birch`. Jetty itself refuses an encoded slash, NUL, newline or dot
-segment with its own HTML 400 page before the route sees it; the handler refuses them
-too, for any other server.
+`%62irch` is `birch`. An empty tenant or customer id matches no route, so the
+not-found handler answers the route's own path with an empty segment as 400 with the
+rule's message, and any other path as 404.
+
+Jetty itself refuses some requests before the route sees them: an encoded slash, NUL
+or newline, an empty or encoded dot segment, a URI too long (414), a malformed header.
+Its error handler is replaced (`json-errors`, set through the adapter's
+`:configurator`), so these are answered in the same JSON shape, with a fixed message
+for the status: Jetty's own message is left out, since some quote bytes of the
+request. Over a socket, then, an empty id is Jetty's 400 with that fixed message, not
+the rule's; the handler gives the rule's message for any other server. A literal `..`
+segment is not refused by Jetty; it reaches the route as it is. Only a socket test
+(`what-jetty-refuses-itself-is-answered-in-the-same-json-shape`) covers what Jetty
+refuses.
 
 The adapter asks `core/on-record?` first and then `core/owed-as-known`, so a request
 reads the customer's knowledge twice. Reading once would mean `owed-as-known`
@@ -320,7 +333,9 @@ The configuration shape, the same in both files:
 
 - `:kura/tenants` is the shared name of whichever storage the file starts; its value is
   the tenants (`port/Tenants`). Local takes a new prefix on each start. Pro takes
-  `:host`, `:port`, `:password` and `:prefix`; `:prefix :fresh` makes a new one,
+  `:host`, `:port`, `:password` and `:prefix`; the password is read with
+  `#kura/secret "..."` (the dev one) or `#kura/secret-from-env "VARIABLE"`, readers that
+  `kura.system/config` passes to Integrant; `:prefix :fresh` makes a new one,
   `kura-<uuid>-`, whose databases are deleted when the system halts. Tests and the demo
   start only that key (`kura.system/tenants`), so they get a store with no tenant and no
   server.
@@ -376,10 +391,19 @@ The configuration shape, the same in both files:
 - A refused transaction throws an `ExceptionInfo` on Local but another exception type
   on Pro. Nothing catches Datomic's errors today; whatever does must handle both.
 - The Pro password in `config/pro.edn` and `docker/transactor.properties` is a
-  dev-only one, not a secret. Real storage needs its password from outside the
-  repository. The Pro tenants hold it to build each database's URI; no HTTP answer
-  carries it (a 500 says only that the service failed), but stderr can: a peer's
-  exception may name the URI, and Integrant's halt error prints the tenants record.
+  dev-only one, not a secret. A real deployment reads it from the environment:
+  `:password #kura/secret-from-env "KURA_DATOMIC_PASSWORD"`, which stops the start with
+  a plain line when the variable is not set. Either reader gives a char array, which
+  prints as an opaque object, so neither the tenants record nor an Integrant error that
+  holds it or the options shows the password. The Pro tenants turn it into a string
+  only to build a URI. An exception leaving the Pro adapter (`hiding-password`, around
+  every peer call) that names `password=` anywhere in its printed form is replaced by
+  one carrying its chain's messages with the password as `<hidden>`, and without the
+  original's data or causes; others pass as they are. Checked by
+  `the-password-is-never-printed`: a failed start, a refused transaction and a peer
+  error naming the URI. Not covered: Datomic's own logging, which prints nothing with
+  the password in the cases tried, and a password held in an exception's data without
+  `password=` before it.
 - Backup and restore are Datomic's, run in the container (`<db>` a database name):
   `docker exec kura-transactor bin/datomic backup-db "datomic:dev://localhost:4334/<db>?password=kura-dev" file:/backup/<db>`
   and `docker exec kura-transactor bin/datomic restore-db file:/backup/<db> "datomic:dev://localhost:4334/<new-db>?password=kura-dev"`.
@@ -405,18 +429,31 @@ The configuration shape, the same in both files:
 - Whether a tenant exists is asked of storage on every request: `ledger-of` lists
   every database (`tenant-names`), about 6 ms on Pro's dev storage, more than the
   question itself. Not cached, by decision; an issue candidate in PRODUCT.md.
-- Two callers creating the same tenant at once: `create!` holds a lock on the tenants,
-  so in one process the schema is recorded once, by the caller that made the
-  database, and the others wait and get the same ledger
-  (`a-tenant-created-at-once-by-several-callers-gets-the-schema-once`). Pro's
-  `create-database` answers false when the database exists, so a second process does
-  not record the schema again, but it may get the ledger before the schema is in.
-  Local's `create-database` answers true either way, which is why the lock is there;
-  Local in memory has one process. A schema is never recorded on a database that
-  already has data: only the caller that made the database records it.
-- A tenant's database is only listed once it is created, and the schema follows it
-  in a second transaction. A request in between finds the tenant with no schema.
-  Tenants are created at start today, before the server answers.
+- A tenant is listed only once its schema is in. On Pro, `create!` makes the database
+  under a name outside every prefix, `creating-<uuid>-<prefix><tenant>`, records the
+  schema there and renames it to `<prefix><tenant>` with `rename-database`. Datomic's
+  documentation says only "Renames the database specified by uri to new-name. Returns
+  true if rename succeeded" (https://docs.datomic.com/clojure/index.html); tried on dev
+  storage, a rename onto a name that exists fails with
+  `:db.error/rename-database-failed` and changes neither database, of eight renames onto
+  one name at once exactly one succeeded (five rounds), and a connection open before
+  the rename keeps working. A creator that loses the race, in this process or another,
+  deletes its own database and opens the winner's, so the schema is recorded once in
+  the tenant's database
+  (`creators-in-two-processes-racing-for-a-tenant-leave-one-database-with-the-schema-once`,
+  two records of one store standing for two processes). A creation that dies before
+  its rename leaves its `creating-` database, never listed: a `:fresh` store deletes it
+  at halt; on another store it is deleted by hand, because the next `create!` cannot
+  tell it from another process's creation in progress. A `:prefix` that is the start of
+  `creating-` (the empty one too), which would list such names, is refused at start. Within one process the lock on the tenants
+  spares the other callers wasted work
+  (`a-tenant-created-at-once-by-several-callers-gets-the-schema-once`).
+- On Local, in memory, every caller is in one process and the client API has no rename.
+  `create!` and `tenant-names` hold the same lock, so a request that asks for the
+  tenants while one is being created waits until its schema is in. Local's
+  `create-database` answers true whether or not the database existed, so the lock is
+  also what keeps a second creator from recording the schema again. Checked on both by
+  `a-tenant-is-never-listed-before-its-schema-is-in`.
 - A schema change must be applied to every tenant's database. The means (at start, on
   first use, or by a command) is not chosen; the schema has not changed since tenants
   were built.

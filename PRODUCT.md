@@ -1,7 +1,8 @@
 # Kura (working title)
 
-Status: stage 1 (the MVP) met its exit on 2026-12-05 and the ledger port is in place.
-Storage for stage 2 is chosen and runs the tests (issue 15, 2026-12-11).
+Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, one
+read-only HTTP route and tenants, a database each (issues 15 to 17, 2026-12-11 to 2026-12-12);
+authentication and writes remain.
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -362,7 +363,7 @@ its promise that no query carries a tenant condition.
 - What changes with the result: whatever the core had to gain is named here, and the
   boundary test keeps tenants out of the billing rules and the queries.
 
-Verdict (DRAFT, issue 17, 2026-12-12, for the author to read). Held for the
+Verdict (issue 17, read and accepted by the author on 2026-12-12). Held for the
 billing rules and the queries, not for `kura.core` as a whole. `kura.core.owed` and the
 `Ledger` protocol did not change, and no query mentions a tenant; a test keeps the word
 out of `kura.core.owed` and `kura.adapter.datomic`. Two dev tenants, each with a customer
@@ -375,6 +376,9 @@ changed outside the adapters, with why:
   of a database name, so the core checks it for every caller.
 - `kura.port` gained a second protocol, `Tenants` (`tenant-names`, `open`, `create!`),
   for the same reason: the core reaches storage only through the port.
+- The customer id rule added one definition to `kura.port` (`Customer`, part of every
+  fact shape with a `:customer`) and one name for it in `kura.core` (`Customer`), for
+  the HTTP adapter, which reaches only the core.
 - `kura.adapter.datomic` was split into what is common and a binding for each API, as
   put off in issue 15; it now holds every query and no Datomic require.
 - Tests and the demo get a store from `kura.system/tenants`; `kura.system/ledger` is
@@ -530,6 +534,11 @@ author's decision.
   under "Storage").
 - The tenant existence check stays uncached: a listing of databases per request
   (author, 2026-12-12). Tuning it is an issue candidate for later.
+- The party that is billed is called a customer, not an account (author, 2026-12-12,
+  after weighing both). "Account" would collide with an accounting account in a
+  ledger, a login account once authentication exists, and a tenant's own account.
+  Stripe and Chargebee say customer; Recurly and Zuora say account because they have
+  hierarchies of billing accounts, which Kura does not.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

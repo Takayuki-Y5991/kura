@@ -20,13 +20,16 @@
 
 (defrecord Tenants [client prefix]
   port/Tenants
-  (tenant-names [_]
-    (set (keep #(when (str/starts-with? % prefix) (subs % (count prefix))) (d/list-databases client {}))))
+  ;; under the lock, so a tenant is not listed while `create!` is still recording its schema
+  (tenant-names [this]
+    (locking this
+      (set (keep #(when (str/starts-with? % prefix) (subs % (count prefix))) (d/list-databases client {})))))
   (open [_ tenant] (datomic/->DatomicLedger (d/connect client {:db-name (str prefix tenant)})))
   (create! [this tenant]
     ;; one creator at a time: the client's create-database answers true whether or not the database
-    ;; existed, so two callers could both see it missing and both record the schema; in memory,
-    ;; every caller is in this JVM, so a lock is enough
+    ;; existed, so two callers could both see it missing and both record the schema; and no reader
+    ;; meanwhile, as `tenant-names` takes the same lock. In memory, every caller is in this JVM,
+    ;; so a lock is enough; the client API has no rename, which Pro uses instead
     (locking this
       (when-not ((port/tenant-names this) tenant)
         (d/create-database client {:db-name (str prefix tenant)})

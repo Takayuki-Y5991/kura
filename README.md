@@ -18,7 +18,7 @@ runs in-process, in memory.
 
 ```sh
 clojure -M:test    # all tests, about 17 seconds; it ends with:
-                   # Ran 83 tests containing 1542 assertions.
+                   # Ran 89 tests containing 1643 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -31,6 +31,10 @@ clojure -M:test:pro    # the same tests, each tenant in a new database, deleted 
 docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
 docker compose -f docker/compose.yaml stop
 ```
+
+`config/pro.edn` holds the dev-only password of the transactor. A real deployment reads
+it from the environment instead, `:password #kura/secret-from-env "KURA_DATOMIC_PASSWORD"`;
+the service then does not start without that variable. The password is never printed.
 
 The service answers the central question over HTTP for two dev tenants, each a database
 of its own with a customer and a story recorded at start (add `:pro` to run it on
