@@ -1,7 +1,8 @@
 # Issue 17: tenants, one database each
 
-Status: purpose and goals drafted on 2026-12-12, awaiting the author's agreement.
-Means not chosen; nothing is built. Issues 1 to 16 are done; their conclusions are in
+Status: purpose and goals agreed by the author on 2026-12-12, with the tenant named in
+the path and no registry beyond Datomic's own list of databases. A prototype is being
+built; nothing of it is committed. Issues 1 to 16 are done; their conclusions are in
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
