@@ -412,6 +412,11 @@ author's decision.
   S6 is closed without being built. A proposal that followed Stripe (late usage kept
   but not billed, lateness judged once at the write) was drawn and withdrawn; it is
   in the history of PLAN.md at commit 2134a93 if metering is ever wanted.
+- Tenants, decided by the author on 2026-12-12 after comparing the usual patterns
+  (shared tables with a tenant column, a schema per tenant, a database per tenant):
+  one Datomic database per tenant. A billing ledger must not show one company's
+  invoices to another, and with separate databases a missing query condition cannot
+  do that. Details and accepted costs in ARCHITECTURE.md.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

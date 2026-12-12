@@ -106,9 +106,13 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   development". PostgreSQL storage is the later production path, reached by backup
   and restore. Datomic does not support a single-host installation, for reliability;
   that is accepted while the only user is local.
-- Tenants: not decided here. Datomic's capacity guidance says many small databases on
-  one system is reasonable, so a database per tenant stays open on C. It needs
-  create-database, which B lacks.
+- Tenants: one database per tenant, decided by the author on 2026-12-12; not built
+  yet. A tenant's data is reached only through its own connection, so no query
+  carries a tenant condition and a forgotten condition cannot leak another tenant's
+  invoices. Datomic's capacity guidance says many small databases on one system is
+  reasonable. Accepted costs: the databases share the transactor's and the peer's
+  memory; a schema addition is transacted once per tenant; a question across all
+  tenants needs its own means. Revisit if tenants number in the thousands.
 - Data: there is no official tool to move Datomic Local data to Pro. Stage 1 data
   regenerates from its seeds, so none is moved.
 
