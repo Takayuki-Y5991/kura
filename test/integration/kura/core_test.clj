@@ -1,6 +1,6 @@
 (ns kura.core-test
   "The port refuses a wrong or stale write, with a message that says what was wrong and what
-  is allowed, and issues only what it computes itself."
+  is allowed, and issues only what it computes itself; it says whether a customer is on record."
   (:require [clojure.test :refer [deftest is testing]]
             [kura.system :as system]
             [kura.core :as core]
@@ -141,3 +141,11 @@
       (is (= 3410 (:total before)))
       (is (= {:total 6710 :action :charge} (select-keys (issue! ledger "2026-10-02" "c1") [:total :action])))
       (is (= [6710] (map :total (get-in (adjustment ledger "2026-10-02" "c1") [:because :issued])))))))
+
+(deftest a-customer-is-on-record-from-the-day-its-sign-up-is-recorded
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+    (is (false? (core/on-record? ledger "c1" (date "2026-09-30"))) "before its sign-up was recorded")
+    (is (true? (core/on-record? ledger "c1" (date "2026-10-01"))))
+    (is (false? (core/on-record? ledger "nobody" (date "2026-10-01"))))
+    (record! ledger "2026-10-05" {:fact :cancellation :customer "c1" :from (date "2026-10-05") :reason :customer-request})
+    (is (true? (core/on-record? ledger "c1" (date "2026-10-05"))) "a cancelled customer stays on record")))

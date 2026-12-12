@@ -320,6 +320,36 @@ What weakens it:
 - Pro ran on dev storage, one transactor and one peer on one machine. PostgreSQL storage
   and more than one peer are untried.
 
+The ninth one [hypothesis, agreed as the thing to check on 2026-12-12]: that the core's
+use cases are enough for an HTTP caller, that is, `kura.core`, `kura.core.owed` and
+`kura.port` do not change when a service is put in front of them. The port of issue 12
+was meant to be what an HTTP API is built on; if the HTTP layer has to reach past
+`kura.core`, the use cases are not the API they were meant to be.
+
+- How to check: answer the central question over one read-only route (issue 16), with
+  the HTTP layer as an adapter that may require `kura.core` only, and list whatever had
+  to change in the core, with the reason.
+- What changes with the result: whatever the HTTP caller needed is added to `kura.core`
+  as a use case, not reached through the port, and named here.
+
+Verdict (issue 16, read and accepted by the author on 2026-12-12). Did not fully hold. One
+question was missing: whether a customer is on record. `owed-as-known` answers a
+customer nobody recorded with an empty invoice, the same as a customer with nothing to
+bill in the period, so the route could not tell 404 from 200 without it.
+`kura.core/on-record?` was added (a customer is on record when it has a plan change
+known on the date, which a sign-up always gives). `kura.core.owed` and `kura.port` did
+not change, and `kura.core` changed only by that addition. The route returns `owed-as-known` unchanged, with the figures of
+the hand-computed test of `kura.slice-test`; the boundary test now keeps the HTTP
+adapter off `kura.port` and the Datomic adapters. What weakens it:
+
+- Only one read-only route was built. Writes (`record!`, `issue!`) are untested over
+  HTTP; they need a clock, a rule for who may backdate, and the core's refusals mapped
+  to statuses, and the refusals today are only messages.
+- A request reads the customer's knowledge twice, once per question; reading once would
+  change what `owed-as-known` returns.
+- The JSON form had to drop entity ids, so the ids that cross the port on purpose
+  (issue 12) stop at the HTTP adapter.
+
 ## Scenarios
 
 | Scenario | State |
@@ -344,10 +374,12 @@ Stage 1 (the MVP) met all seven exit conditions on 2026-12-05. Release is the
 author's decision.
 
 1. Stage 2: HTTP API, tenants and authentication.
-   First step done in issue 15 (2026-12-11): the storage is chosen, and
-   `test/integration` runs a second time against Datomic Pro in Docker
-   (`clojure -M:test:pro`). In-memory Datomic Local stays the default for a clean
-   clone and for CI (agreed 2026-12-05).
+   Done in issue 15 (2026-12-11): the storage is chosen, and `test/integration` runs a
+   second time against Datomic Pro in Docker (`clojure -M:test:pro`). In-memory
+   Datomic Local stays the default for a clean clone and for CI (agreed 2026-12-05).
+   Done in issue 16 (2026-12-12): one read-only route answers the central question as
+   JSON, with the server in the same Integrant system (`clojure -M:serve`). Remaining:
+   tenants as a database per tenant, authentication, and writes over HTTP.
 2. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 3. Stage 3: browser view in ClojureScript sharing code with the server.
 
@@ -417,6 +449,20 @@ author's decision.
   one Datomic database per tenant. A billing ledger must not show one company's
   invoices to another, and with separate databases a missing query condition cannot
   do that. Details and accepted costs in ARCHITECTURE.md.
+- HTTP libraries, decided by the author on 2026-12-12 (issue 16): Ring with its Jetty
+  adapter, and reitit's routing and Malli coercion modules. For JSON the assistant first
+  proposed `clojure.data.json`, for having no dependencies; the author chose Cheshire,
+  accepting the Jackson it brings.
+- A customer not on record as known on the as-known date is answered with 404, decided by
+  the author on 2026-12-12, rather than an invoice with no lines.
+- Entity ids are not exposed over HTTP: proposed by the assistant and accepted by the author
+  on 2026-12-12. They are opaque, no route takes one, and Datomic's can exceed what a
+  JavaScript number holds exactly.
+- Result values for refusals (railway-oriented programming, with the author's own
+  dependency-free library railway-clj) are considered when they are needed, not
+  before; decided by the author on 2026-12-12. The likely moment is writes over
+  HTTP, where each kind of refusal needs its own status. Until then `kura.core`
+  refuses by throwing `ex-info`.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

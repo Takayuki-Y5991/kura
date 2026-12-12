@@ -1,8 +1,9 @@
 # Kura (working title) architecture
 
 Structure reviewed by the author on 2026-12-03; ports and adapters built and agreed
-on 2026-12-05. Covers stage 1 (core ledger), the port in front of it, and the storage
-chosen for stage 2 in issue 15 (2026-12-11).
+on 2026-12-05. Covers stage 1 (core ledger), the port in front of it, the storage
+chosen for stage 2 in issue 15 (2026-12-11), and the one read-only HTTP route of
+issue 16 (2026-12-12).
 
 ## Purpose and users
 
@@ -12,7 +13,9 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 
 ```mermaid
 flowchart LR
-  C[tests, demo, later HTTP] -->|owed-as-known, record!, issue!| A[kura.core]
+  C[tests, demo] -->|owed-as-known, on-record?, record!, issue!| A[kura.core]
+  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire] -->|on-record?, owed-as-known| A
+  W[HTTP client] -->|GET /customers/:id/owed| H
   A -->|plain maps| O[kura.core.owed]
   A -->|knowledge, record!, record-issued!, issued-periods| P{{kura.port}}
   P -.implemented by.-> L[kura.adapter.datomic]
@@ -20,8 +23,9 @@ flowchart LR
   R[kura.adapter.datomic-pro] -.extends the Api of.-> L
   R -->|peer API| T[(Datomic Pro: transactor in Docker, dev storage)]
   O -->|invoice and adjustment, with :because| A
-  F[config/local.edn or config/pro.edn] -.Integrant starts one ledger.-> L
+  F[config/local.edn or config/pro.edn] -.Integrant starts the ledger as :kura/ledger.-> L
   F -.-> R
+  F -.with -M:serve, also the dev story and the server.-> H
 ```
 
 Both adapters are one record with one schema, one set of readers and one set of writes.
@@ -35,8 +39,9 @@ old value. No query mentions recorded time.
 
 ## Purpose of each component
 
-- `kura.core`: the use cases. Ask what is owed as known on a date, record facts,
-  issue an adjustment. The only namespace callers use.
+- `kura.core`: the use cases. Ask what is owed as known on a date, ask whether a
+  customer is on record as known on a date, record facts, issue an adjustment. The only
+  namespace callers use.
 - `kura.core.owed`: turn facts and rules into an invoice and an adjustment. Pure; no
   database and no clock.
 - `kura.port`: what the core needs from storage, in billing terms.
@@ -46,13 +51,18 @@ old value. No query mentions recorded time.
   protocol of four calls.
 - `kura.adapter.datomic-pro`: the four `Api` calls on Datomic Pro's peer API, and
   opening a ledger on the transactor. Loaded only when the configuration names it.
-- `config/local.edn`, `config/pro.edn`: which ledger to start, with its options. Each
-  has one key; Integrant reads it and starts that adapter (`ig/init-key` lives with
+- `kura.adapter.http`: the ledger's central question over HTTP, read-only, as JSON.
+  Reads the request, asks `kura.core` and writes the answer; it holds no billing rule.
+  Its Integrant key `:kura.adapter.http/server` starts Jetty on the ledger it is given.
+- `config/local.edn`, `config/pro.edn`: which ledger to start, with its options, and the
+  service around it. Integrant reads them and starts each key (`ig/init-key` lives with
   each adapter). The files sit at the repository root, outside the classpath: they
   describe this machine's two setups, not the library, and a deployment brings its own.
-- `kura.system` (in `demo/`): the one place tests and the demo get a ledger. It reads
-  `config/local.edn`, or the file the system property `kura.config` names (the `:pro`
-  alias sets it), and halts every system it started when the JVM exits.
+  The shape is under "HTTP" below.
+- `kura.system` (in `demo/`): the one place tests and the demo get a ledger, and the
+  entry point of `clojure -M:serve`. It reads `config/local.edn`, or the file the
+  system property `kura.config` names (the `:pro` alias sets it), and halts every
+  system it started when the JVM exits.
 - `docker/`: one Datomic Pro transactor on dev storage, built from the official zip,
   and `durability.sh`, the restart and backup/restore check.
 
@@ -68,9 +78,33 @@ used to each line and to the tax, under `:because`.
   the default classpath does without it. The transactor of the same version runs in
   Docker (`docker/compose.yaml`).
 - Integrant 1.0.1, for wiring only.
+- HTTP (issue 16), on the default classpath:
+  - Ring 1.15.6 with its Jetty adapter (`ring/ring-jetty-adapter`, Jetty 12.1.14).
+  - reitit 0.11.0, two modules only: `reitit-ring` (routing) and `reitit-malli`
+    (parameters read and checked with Malli, already a dependency). The umbrella
+    `metosin/reitit` brings thirteen modules (Swagger, OpenAPI, interceptors, front
+    end, its own JSON middleware), none of which is used, and Jackson 2.22.
+  - Cheshire 6.2.1 (latest release on Clojars, checked 2026-12-12) writes JSON. It
+    brings `jackson-core`, `jackson-dataformat-smile` and `-cbor` 2.21.8 and excludes
+    `jackson-databind`.
+  - `org.slf4j/slf4j-nop` 2.0.17, the same version as the `slf4j-api` Jetty uses. Jetty
+    logs through SLF4J, which prints three warning lines when no provider is found;
+    the no-op provider silences them and logs nothing. The peer library brings only
+    SLF4J bridges, not a provider, so there is one provider on both classpaths.
+  - Jackson, as resolved: Datomic Local's AWS SDK asks for `jackson-databind`
+    2.12.7.1, `jackson-annotations` 2.12.7, `jackson-core` 2.12.7 and `-cbor` 2.12.6;
+    Cheshire asks for `jackson-core` and `-cbor` 2.21.8, which win. So the classpath
+    mixes `jackson-core` 2.21.8 with `jackson-databind` 2.12.7.1, the same with and
+    without `:pro` (the peer library asks for no Jackson). Cheshire does not use
+    databind, and nothing on the paths we run uses the AWS SDK; both test runs and the
+    durability read pass. No version is pinned. If an AWS-backed storage is ever used,
+    pin `jackson-databind` to Cheshire's version so the family matches.
+  - `org.clojure/data.json` 2.4.0 stays on the classpath through Datomic Local; our
+    code does not require it (the boundary test checks).
 - Tests: clojure.test through cognitect test-runner. `test/unit` needs no database;
   `test/integration` uses Datomic in memory. `clojure -M:test` runs both;
-  `clojure -M:test -d test/unit` or `-d test/integration` runs one.
+  `clojure -M:test -d test/unit` or `-d test/integration` runs one. The HTTP route is
+  tested through its Ring handler, and once through a real socket.
   `clojure -M:test:pro` runs the same tests on the transactor, each ledger in a new
   database that is deleted when the run ends.
 - Seeded story generator with an answer key (`kura.stories`, test/unit):
@@ -159,7 +193,9 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   `kura.port` states what the core needs from storage in billing terms: a protocol of
   four operations and the shapes of the facts as closed maps. Callers use
   `kura.core` only. Only the two Datomic adapters and the Local adapter's own test
-  require Datomic; `kura.boundary-test` enforces it. What still crosses the port on purpose: opaque
+  require Datomic; `kura.boundary-test` enforces it. It also enforces, for the HTTP
+  adapter, that it may require `kura.core` but not `kura.port` or the Datomic
+  adapters, and that only it and its own test require Ring, reitit or Cheshire. What still crosses the port on purpose: opaque
   ids inside `:because` (how an issued amount points at its reasons; no caller
   supplies one) and the recorded date as an argument.
 - A correction is said in the fact's own terms. A fact has a natural key (plan
@@ -168,8 +204,8 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   whose key is on record corrects it. Moving a plan change to another day is its own
   fact. Accepted cost: a mistaken duplicate is taken as a correction.
 - Wiring: Integrant, introduced in issue 15 (2026-12-11) when the second adapter
-  appeared. It is used only to choose and start the storage from an edn file. The HTTP
-  server joins the same system in stage 2.
+  appeared. It chooses and starts the storage from an edn file, and since issue 16 the
+  HTTP server in the same system.
 - Strategies in code, chosen by data (settled by issue 6, 2026-12-05; verdict in
   PRODUCT.md). Rule parameters and the choice between named strategies (rounding
   mode, tax rounding level, tax treatment of a price) are data with effective dates.
@@ -178,9 +214,58 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   every new fact; a fact without it predates the attribute and keeps one fixed
   reading (a price without a tax treatment is exclusive).
 - No personal data or secrets in the repository; customers are synthetic.
-- No web interface, no multiple tenants, no payment processing and no network
-  service in stage 1.
+- No web interface, no multiple tenants and no payment processing. The one network
+  service is the read-only route of issue 16, for one local user: no authentication,
+  no TLS, no writes.
 - Not a tax-compliant billing system.
+
+## HTTP (issue 16, 2026-12-12)
+
+One read-only route, the ledger's central question:
+
+```
+GET /customers/{customer-id}/owed?start=YYYY-MM-DD&end=YYYY-MM-DD&known-on=YYYY-MM-DD
+```
+
+`end` is the first day after the period. The answer is what `core/owed-as-known`
+returns, as JSON. Errors are JSON too, `{"error": "<plain message>"}`:
+
+| Status | When |
+|---|---|
+| 200 | The customer is on record as known on `known-on`. |
+| 400 | A parameter missing or not a date (the message names it), or `end` not after `start`. |
+| 404 | The customer is not on record as known on `known-on` (`core/on-record?`), or the path is unknown. |
+| 405 | A method other than GET. |
+| 500 | Anything thrown after start, such as the storage going away. The message says only that the service failed; the exception and its stack trace go to stderr. |
+
+The adapter asks `core/on-record?` first and then `core/owed-as-known`, so a request
+reads the customer's knowledge twice. Reading once would mean `owed-as-known`
+returning the knowledge, or a nil for an unknown customer, which gives absence a
+meaning; two reads are cheaper to explain.
+
+The JSON form: dates as ISO strings, keywords as their names (`"pro"`, `"charge"`),
+`because` nested in full. Entity `:id` keys are dropped: they are opaque, no route
+takes one, and Datomic's can exceed what a JavaScript number holds exactly. A ratio
+reaching the writer fails the request with 500: money leaves the core in whole yen, and
+Cheshire would write a ratio as a decimal without a word.
+
+The configuration shape, the same in both files:
+
+```clojure
+{[:kura/ledger :kura.adapter.datomic/ledger] {}                     ; or the Pro ledger
+ :kura.demo/story {:ledger #ig/ref :kura/ledger}                    ; dev data
+ :kura.adapter.http/server {:ledger #ig/ref :kura.demo/story :port 8080}}
+```
+
+- `:kura/ledger` is the shared name of whichever ledger the file starts. Tests and the
+  demo start only that key (`kura.system/ledger`), so they get a new, empty ledger and
+  no server.
+- `clojure -M:serve` (or `-M:serve:pro`) starts every key: the ledger, the demo's story
+  recorded in it, and the server.
+- `:kura.demo/story` is dev data, so the service has answers to give. Its key returns
+  the ledger, and the server takes its ledger from the story, so the server starts only
+  once the story is on record. Referring to the story was chosen over folding the story
+  into the ledger's start, which would also put it in every test's ledger.
 
 ## Critical points
 
@@ -235,6 +320,14 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   recorded before it. Harmless while plan changes apply at once. `:sign-up` is its
   own fact at the port but is stored as a plan change; if scheduled plan changes are
   added, it must become its own stored fact.
+- The as-known date is a required parameter of the route, so the service has no
+  clock. A default of "today" comes with a real clock and a time-zone rule.
+- Entity ids are not exposed over HTTP. If a route ever takes one, a public
+  identifier is needed first, not Datomic's.
+- Not handled over HTTP yet: writes (`record!`, `issue!`), which need a clock and
+  refusals mapped to statuses; tenants (a database per tenant) and authentication;
+  TLS; an OpenAPI document; a request log. The order of credit entries under
+  `because` is the query's, which is not fixed, so it can differ between two runs.
 - Validation happens in `kura.core/record!` and `issue!`, before the transaction. A
   second writer could slip in between the check and the write; move the checks into
   the transaction when stage 2 has more than one writer. Within one list of facts,

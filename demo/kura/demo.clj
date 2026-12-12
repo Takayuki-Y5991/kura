@@ -3,6 +3,7 @@
   `story` records it in a fresh in-memory ledger and returns what the ledger answered at
   each step; `-main` prints that. Every figure printed is read from the ledger at run time."
   (:require [clojure.string :as str]
+            [integrant.core :as ig]
             [kura.system :as system]
             [kura.core :as core]
             [kura.port :as port])
@@ -43,9 +44,10 @@
    :policies (sort-by :plan (:policies known))})
 
 (defn story
-  "Records the story in a fresh ledger and returns what the ledger answered at each step."
-  []
-  (let [ledger (system/ledger)
+  "Records the story in a fresh ledger, or the one given, and returns what the ledger answered
+  at each step."
+  [& [ledger]]
+  (let [ledger (or ledger (system/ledger))
         jan (date "2026-01-01")
         _ (record! ledger "2026-06-15"
                    [{:fact :price :plan :basic :yen 3100 :from jan :tax-treatment :exclusive}
@@ -100,6 +102,10 @@
                          (reduce + (map :total (filter before? september)))))
      :credits (sort-by :recorded (:credits known))
      :plan-changes (sort-by :recorded (:changes known))}))
+
+;; for `clojure -M:serve`: the service starts with this story on record, so it has answers to
+;; give; returns the ledger, so a key that refers to the story starts after it is recorded
+(defmethod ig/init-key ::story [_ {:keys [ledger]}] (story ledger) ledger)
 
 ;; --- printing ---
 

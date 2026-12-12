@@ -2,7 +2,15 @@
  :deps {org.clojure/clojure {:mvn/version "1.12.8"}
         com.datomic/local {:mvn/version "1.0.301"}
         metosin/malli {:mvn/version "0.20.4"}
-        integrant/integrant {:mvn/version "1.0.1"}}
+        integrant/integrant {:mvn/version "1.0.1"}
+        ;; HTTP (kura.adapter.http): two of reitit's modules, not its umbrella, which brings
+        ;; thirteen (Swagger, OpenAPI, interceptors, front end, its own JSON middleware)
+        ring/ring-jetty-adapter {:mvn/version "1.15.6"}
+        metosin/reitit-ring {:mvn/version "0.11.0"}
+        metosin/reitit-malli {:mvn/version "0.11.0"}
+        cheshire/cheshire {:mvn/version "6.2.1"}
+        ;; Jetty logs through SLF4J; without a provider SLF4J prints three warning lines at start
+        org.slf4j/slf4j-nop {:mvn/version "2.0.17"}}
  :aliases
  {;; REPL (Calva jack-in): test paths without :main-opts, which would run the tests instead
   :dev {:extra-paths ["test/unit" "test/integration" "demo"]}
@@ -16,4 +24,7 @@
   :pro {:extra-deps {com.datomic/peer {:mvn/version "1.0.7745"}}
         :jvm-opts ["-Dkura.config=pro"]}
   :demo {:extra-paths ["demo"]
-         :main-opts ["-m" "kura.demo"]}}}
+         :main-opts ["-m" "kura.demo"]}
+  ;; the service on the configured storage, with the demo's story on record: clojure -M:serve[:pro]
+  :serve {:extra-paths ["demo"]
+          :main-opts ["-m" "kura.system"]}}}

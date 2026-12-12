@@ -1,5 +1,6 @@
 (ns kura.core
-  "The use cases: ask what is owed as known on a date, record facts, issue an adjustment.
+  "The use cases: ask what is owed as known on a date and whether a customer is on record,
+  record facts, issue an adjustment.
   Storage is reached only through `kura.port`."
   (:require [clojure.walk :as walk]
             [kura.core.owed :as owed]
@@ -14,6 +15,14 @@
   [ledger customer-id {:keys [start end]} known-on]
   (let [known (port/knowledge ledger customer-id start known-on)]
     (owed/adjustment (assoc known :start start :invoice (owed/invoice (assoc known :start start :end end))))))
+
+(defn on-record?
+  "Whether the customer is on record as known on the date. Every customer comes on record
+  with a sign-up, which is a plan change, so this asks whether it has one. `owed-as-known`
+  alone cannot tell such a customer from one with nothing to bill in the period."
+  [ledger customer-id known-on]
+  ;; the port asks for a period's start; plan changes do not depend on it
+  (boolean (seq (:changes (port/knowledge ledger customer-id known-on known-on)))))
 
 (def ^:private fact-schema (m/schema port/Fact))
 (def ^:private kinds (into {} (map (fn [[kind _ schema]] [kind (mapv first (m/children schema))]))

@@ -1,2 +1,8 @@
 ;; Datomic Local in memory: a new, empty database for each system. Default for tests and the demo.
-{:kura.adapter.datomic/ledger {}}
+;; Tests and the demo start only :kura/ledger (kura.system/ledger); `clojure -M:serve` starts every key.
+{[:kura/ledger :kura.adapter.datomic/ledger] {}
+ ;; dev data: the demo's story, recorded at start so the service has answers to give. The story's
+ ;; key returns its ledger, and the server takes the ledger from it, so it answers only once
+ ;; the story is on record.
+ :kura.demo/story {:ledger #ig/ref :kura/ledger}
+ :kura.adapter.http/server {:ledger #ig/ref :kura.demo/story :port 8080}}

@@ -6,9 +6,10 @@ Nothing is deleted: a correction adds a new value, and the old one stays readabl
 can ask what a customer should have been charged for any period, as the ledger knew it
 on any date, and get the reasons with the answer.
 
-It is a pure core (`kura.core.owed`, `kura.core`), a port (`kura.port`) and a Datomic
-adapter (`kura.adapter.datomic`), their tests and a demo, built to show what Clojure and
-Datomic do well. It is not for real billing.
+It is a pure core (`kura.core.owed`, `kura.core`), a port (`kura.port`), a Datomic
+adapter (`kura.adapter.datomic`), one read-only HTTP route (`kura.adapter.http`), their
+tests and a demo, built to show what Clojure and Datomic do well. It is not for real
+billing.
 
 ## Run it
 
@@ -17,7 +18,7 @@ runs in-process, in memory.
 
 ```sh
 clojure -M:test    # all tests, about 17 seconds; it ends with:
-                   # Ran 67 tests containing 1431 assertions.
+                   # Ran 75 tests containing 1464 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -30,6 +31,18 @@ clojure -M:test:pro    # the same tests, each ledger in a new database, deleted 
 docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
 docker compose -f docker/compose.yaml stop
 ```
+
+The service answers the central question over HTTP, on the demo's story, recorded at start
+(add `:pro` to run it on the transactor):
+
+```sh
+clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop
+curl 'http://localhost:8080/customers/c1/owed?start=2026-07-01&end=2026-08-01&known-on=2026-07-20'
+# {"subtotal":2100,"tax":210,"total":2310,"action":"charge",...,"due":2310,"because":{...}}
+```
+
+July as known on 20 July: the 5,720 of the excerpt below, less the 3,410 already issued.
+The route, its JSON form and its error answers are in `ARCHITECTURE.md` under "HTTP".
 
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To
@@ -221,7 +234,8 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   decision: a rate that takes effect mid-period applies from the next period
   (`a-mid-period-rate-applies-from-the-next-period` in
   `test/integration/kura/tax_change_test.clj`).
-- Synthetic data, in memory only. No HTTP API, tenants, authentication or payments.
+- Synthetic data, in memory by default. Over HTTP, one read-only route; no writes, tenants,
+  authentication, TLS or payments.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a cancellation that would empty a period already
@@ -233,7 +247,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 ## Where to read next
 
 `PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/core/owed.clj`, `src/kura/core.clj`,
-`src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`
-and `demo/kura/demo.clj`.
+`src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`,
+`demo/kura/demo.clj` and `src/kura/adapter/http.clj`.
 
 "Kura" is a working title.
