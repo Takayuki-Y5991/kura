@@ -101,8 +101,9 @@
 (defmethod ig/init-key ::tenants [_ {:keys [host port password prefix]}]
   (when-not (instance? char/1 password)
     (throw (ex-info ":password should be read with #kura/secret or #kura/secret-from-env" {})))
-  (when (and (string? prefix) (str/starts-with? "creating-" prefix))
-    (throw (ex-info ":prefix should not be the start of \"creating-\", which begins a tenant's database name until its schema is in" {})))
+  ;; either way round, a database still being created could be listed as a tenant
+  (when (and (string? prefix) (or (str/starts-with? "creating-" prefix) (str/starts-with? prefix "creating-")))
+    (throw (ex-info ":prefix should neither start nor be the start of \"creating-\", which begins a tenant's database name until its schema is in" {})))
   (check-reachable host port)
   (let [fresh? (= :fresh prefix)]
     (cond-> (->Tenants host port password (if fresh? (str "kura-" (random-uuid) "-") prefix))
