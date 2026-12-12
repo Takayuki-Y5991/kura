@@ -6,4 +6,27 @@
  ;; at start so the service has answers to give. The key returns the tenants, and the server takes
  ;; them from it, so it answers only once both stories are on record.
  :kura.demo/tenants {:tenants #ig/ref :kura/tenants}
- :kura.adapter.http/server {:tenants #ig/ref :kura.demo/tenants :port 8080}}
+ ;; the claim that names the tenant, as the issuer writes it: in dev "tenant"; a real issuer often
+ ;; requires a namespaced name such as "https://kura.example/tenant". The dev Hydra must also
+ ;; list it in OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS (docker/hydra.yaml).
+ :kura.adapter.jwt/tenant-claim {:name "tenant"}
+ ;; what the server trusts: a Bearer JWT access token from this issuer, signed with a key it
+ ;; publishes at :jwks, for the audience "kura", whose tenant claim names the one tenant it
+ ;; opens. The issuer is the dev Ory Hydra of docker/hydra.yaml; a real deployment names its own
+ ;; authorization server here. :jwks-timeout-ms, optional (default 2000), bounds connecting to
+ ;; and reading the key set; the dev Hydra's first answer after a start took up to 730 ms.
+ :kura.adapter.jwt/verifier {:issuer "http://localhost:4444/"
+                             :audience "kura"
+                             :jwks "http://localhost:4444/.well-known/jwks.json"
+                             :tenant-claim #ig/ref :kura.adapter.jwt/tenant-claim
+                             :jwks-timeout-ms 2000}
+ ;; dev tooling: the dev Hydra's token hook, which writes the tenant claim from the client's
+ ;; metadata (kura.token-hook, in demo/). Its shared key comes from the environment variable
+ ;; KURA_HOOK_KEY, which docker/hydra.yaml gives Hydra too.
+ :kura.token-hook/server {:port 4446
+                          :admin "http://127.0.0.1:4445"
+                          :claim #ig/ref :kura.adapter.jwt/tenant-claim
+                          :key-env "KURA_HOOK_KEY"}
+ :kura.adapter.http/server {:tenants #ig/ref :kura.demo/tenants
+                            :tenant-of #ig/ref :kura.adapter.jwt/verifier
+                            :port 8080}}

@@ -10,7 +10,9 @@
         metosin/reitit-malli {:mvn/version "0.11.0"}
         cheshire/cheshire {:mvn/version "6.2.1"}
         ;; Jetty logs through SLF4J; without a provider SLF4J prints three warning lines at start
-        org.slf4j/slf4j-nop {:mvn/version "2.0.17"}}
+        org.slf4j/slf4j-nop {:mvn/version "2.0.17"}
+        ;; Bearer JWT verification (kura.adapter.jwt): signature against the issuer's JWKS, claims
+        com.nimbusds/nimbus-jose-jwt {:mvn/version "10.3"}}
  :aliases
  {;; REPL (Calva jack-in): test paths without :main-opts, which would run the tests instead
   :dev {:extra-paths ["test/unit" "test/integration" "demo"]}

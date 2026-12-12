@@ -1,6 +1,7 @@
 (ns kura.core
   "The use cases: ask what is owed as known on a date and whether a customer is on record,
-  record facts, issue an adjustment; create a tenant and find its ledger.
+  record facts, issue an adjustment; create a tenant and find its ledger; say whether a caller
+  may read a tenant.
   Storage is reached only through `kura.port`."
   (:require [clojure.walk :as walk]
             [kura.core.owed :as owed]
@@ -144,6 +145,12 @@
     (refuse (str "Refused tenant " (pr-str tenant) ": a tenant's name "
                  (-> Tenant second :error/message))
             {:tenant tenant})))
+
+(defn may-read?
+  "Whether a caller whose checked credential names the tenant `caller` may read the ledger of
+  `tenant`: its own and no other. One credential, one tenant, read only; roles come with writes."
+  [caller tenant]
+  (= caller tenant))
 
 (defn ledger-of
   "The tenant's ledger, or nil when no tenant of that name exists; asking creates nothing.

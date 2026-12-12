@@ -7,18 +7,19 @@ can ask what a customer should have been charged for any period, as the ledger k
 on any date, and get the reasons with the answer.
 
 It is a pure core (`kura.core.owed`, `kura.core`), a port (`kura.port`), a Datomic
-adapter (`kura.adapter.datomic`), one read-only HTTP route (`kura.adapter.http`), their
-tests and a demo, built to show what Clojure and Datomic do well. It is not for real
-billing.
+adapter (`kura.adapter.datomic`), one read-only HTTP route (`kura.adapter.http`) behind an
+access-token check (`kura.adapter.jwt`), their tests and a demo, built to show what
+Clojure and Datomic do well. It is not for real billing.
 
 ## Run it
 
 Requires a JDK and the Clojure CLI; developed with JDK 21 and CLI 1.12. Datomic Local
-runs in-process, in memory.
+runs in-process, in memory. Trying the service with a token, below, also needs Docker,
+curl and jq.
 
 ```sh
-clojure -M:test    # all tests, about 17 seconds; it ends with:
-                   # Ran 89 tests containing 1643 assertions.
+clojure -M:test    # all tests, about 19 seconds; it ends with:
+                   # Ran 104 tests containing 1782 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -38,25 +39,81 @@ the service then does not start without that variable. The password is never pri
 
 The service answers the central question over HTTP for two dev tenants, each a database
 of its own with a customer and a story recorded at start (add `:pro` to run it on
-the transactor). `acme` has the demo's story; `birch` has a shorter one:
+the transactor). `acme` has the demo's story; `birch` has a shorter one. A request must
+carry an OAuth 2.0 access token, a JWT whose `tenant` claim names one tenant; Kura checks
+it and answers for that tenant only. In development the tokens come from Ory Hydra in
+Docker, which keeps everything in memory, so its clients are gone when it restarts.
+Hydra writes the claim through a token hook that `clojure -M:serve` starts beside the
+service (`demo/kura/token_hook.clj`, dev tooling): it reads the tenant from the client's
+metadata, which only Hydra's admin sets. Hydra calls the hook with a shared key that you
+draw for the session; it is never written down. Tried on Linux; on Docker Desktop it
+should work the same, but that is untested.
 
 ```sh
-clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop
-curl 'http://localhost:8080/tenants/acme/customers/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y/owed?start=2026-07-01&end=2026-08-01&known-on=2026-07-20'
+export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)   # the hook's key, for both below
+docker compose -f docker/hydra.yaml up -d   # the dev token issuer, on localhost:4444
+clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
+
+# the admin registers acme's backend, its tenant in the metadata; Hydra draws its secret
+secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
+  --id acme-backend --grant-type client_credentials --audience kura \
+  --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
+# what acme's backend does: trade the client's id and secret for an access token
+token=$(curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
+  http://localhost:4444/oauth2/token | jq -r .access_token)
+claims='split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson'   # a JWT's payload
+echo "$token" | jq -cR "$claims | {tenant, aud, iss}"
+# {"tenant":"acme","aud":["kura"],"iss":"http://localhost:4444/"}
+owed='customers/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y/owed?start=2026-07-01&end=2026-08-01&known-on=2026-07-20'
+
+curl -H "Authorization: Bearer $token" "http://localhost:8080/tenants/acme/$owed"
 # {"subtotal":2100,"tax":210,"total":2310,"action":"charge",...,"due":2310,"because":{...}}
-curl 'http://localhost:8080/tenants/birch/customers/cus_01JF3QA5K9D7G2H4B6C8E0S1TZ/owed?start=2026-10-01&end=2026-11-01&known-on=2026-11-10'
-# {"subtotal":4800,"tax":480,"total":5280,"action":"charge",...,"due":5280,"because":{...}}
+curl -i "http://localhost:8080/tenants/acme/$owed"
+# HTTP/1.1 401 Unauthorized, WWW-Authenticate: Bearer
+# {"error":"a Bearer access token is required"}
+curl -i -H "Authorization: Bearer $token" "http://localhost:8080/tenants/birch/$owed"
+# HTTP/1.1 403 Forbidden
+# {"error":"the access token does not open this tenant's ledger"}
+
+# acme's client cannot get a token for birch, however it asks
+curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
+  -d tenant=birch http://localhost:4444/oauth2/token | jq -r .access_token | jq -cR "$claims | {tenant}"
+# {"tenant":"acme"}
+curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
+  -d scope=tenant:birch http://localhost:4444/oauth2/token | jq -r .error
+# invalid_scope
+
+# the hook answers only Hydra, which sends the key
+docker exec kura-hydra wget -q -O- --post-data '{}' http://host.docker.internal:4446/token-hook
+# wget: server returned error: HTTP/1.1 401 Unauthorized
 ```
 
 acme's July as known on 20 July: the 5,720 of the excerpt below, less the 3,410 already
-issued. birch's customer is in another database: Basic for 14 days and Pro for 17 in
-October; asked of acme, its id is 404. An unknown tenant is 404; a name that is not 2 to
-32 lowercase letters, digits or hyphens is 400, and so is a customer id that is not 1 to
-64 ASCII letters, digits, `-`, `_` or `.` starting with a letter or digit. The route, its JSON form and its error answers are in
-`ARCHITECTURE.md` under "HTTP".
+issued. The token opens acme only: birch is 403, and so is a tenant that does not exist,
+with the same answer, so a caller cannot find out which tenants there are. A token that
+is malformed, expired, signed by another key, from another issuer or for another
+audience is 401, and so is one without a `tenant` claim that is one non-empty string. A
+client whose metadata names no tenant gets no token from Hydra (`access_denied`), and
+neither does any client while the hook is not running or Hydra and the hook have
+different keys. To read birch, create a client with the metadata `{"tenant":"birch"}`
+the same way; its customer is `cus_01JF3QA5K9D7G2H4B6C8E0S1TZ`, with Basic for 14 days
+and Pro for 17 in October (`start=2026-10-01&end=2026-11-01&known-on=2026-11-10`,
+5,280). A token whose tenant does not exist gets 404 for that tenant's path; a name that
+is not 2 to 32 lowercase letters, digits or hyphens is 400, and so is a customer id that
+is not 1 to 64 ASCII letters, digits, `-`, `_` or `.` starting with a letter or digit.
+The route, its JSON form and its error answers are in `ARCHITECTURE.md` under "HTTP";
+the choice of means, the options not taken and what a real deployment must supply,
+under "Authentication".
 
-There is no authentication yet: anyone who can reach the service can name any tenant
-and read its ledger. Run it only where you alone can reach it.
+What the service trusts, the issuer, its key set URL and the audience `kura`, is in
+`config/local.edn` and `config/pro.edn` under `:kura.adapter.jwt/verifier`, and the
+claim's name `tenant` under `:kura.adapter.jwt/tenant-claim`; the dev Hydra names the
+claim once more in `docker/hydra.yaml`. No secret is in the repository: Hydra draws its
+own system secret on each start and each client's secret when the client is created, and
+the hook's key is the one you drew. Hydra has a compose file of its own, so the
+transactor's commands above need no key. The hook listens on the address Hydra's
+container reaches the host by: on Linux the `docker0` bridge (172.17.0.1 here), not the
+local network or loopback. Stop Hydra with `docker compose -f docker/hydra.yaml stop`.
 
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To
@@ -251,8 +308,9 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   (`a-mid-period-rate-applies-from-the-next-period` in
   `test/integration/kura/tax_change_test.clj`).
 - Synthetic data, in memory by default. Over HTTP, one read-only route, a database per
-  tenant; no writes, authentication, TLS or payments, and no way to create a tenant over
-  HTTP.
+  tenant, opened by an access token that names the tenant; no roles inside a tenant, no
+  writes, TLS or payments, and no way to create a tenant over HTTP. Kura only checks
+  tokens; running the identity provider and registering callers is the provider's work.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a cancellation that would empty a period already
@@ -266,6 +324,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 `PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/core/owed.clj`, `src/kura/core.clj`,
 `src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`,
 `demo/kura/demo.clj` and `src/kura/adapter/http.clj`; for tenants,
-`src/kura/adapter/datomic_local.clj` and `datomic_pro.clj`.
+`src/kura/adapter/datomic_local.clj` and `datomic_pro.clj`; for access tokens,
+`src/kura/adapter/jwt.clj`.
 
 "Kura" is a working title.

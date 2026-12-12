@@ -1,0 +1,38 @@
+# Ory Hydra, the dev token issuer for `clojure -M:serve` (issue 18). Local development only:
+# in memory, plain HTTP (--dev), so every client and key is lost on restart. A file of its own,
+# apart from compose.yaml: it needs KURA_HOOK_KEY, and the transactor's commands should not.
+#   export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)   # the same shell as -M:serve
+#   docker compose -f docker/hydra.yaml up -d
+# No secret is written here: the system secret is drawn at random on each start (Hydra will not
+# start its token endpoint without one), Hydra draws each client's secret when it is created,
+# and the hook's key comes from the environment.
+name: kura-hydra
+services:
+  hydra:
+    image: oryd/hydra:v26.2.0
+    container_name: kura-hydra
+    entrypoint: ["sh", "-c", "SECRETS_SYSTEM=$$(head -c 32 /dev/urandom | base64) exec hydra serve all --dev"]
+    ports:
+      - "127.0.0.1:4444:4444"   # public: token and JWKS
+      - "127.0.0.1:4445:4445"   # admin: creating clients
+    # the token hook runs on the host, under `clojure -M:serve`; on Linux host-gateway is the
+    # docker0 bridge, where the hook listens; Docker Desktop provides the name itself
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DSN: memory
+      # no usage reports to Ory from a dev instance
+      SQA_OPT_OUT: "true"
+      URLS_SELF_ISSUER: http://localhost:4444/
+      # Kura verifies the token itself with the JWKS, so the access token is a signed JWT
+      STRATEGIES_ACCESS_TOKEN: jwt
+      # kura.token-hook (demo/) adds the tenant claim from the client's metadata; while it is
+      # not running, refuses the key, or finds no tenant, Hydra issues no token
+      OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:4446/token-hook
+      OAUTH2_TOKEN_HOOK_AUTH_TYPE: api_key
+      OAUTH2_TOKEN_HOOK_AUTH_CONFIG_IN: header
+      OAUTH2_TOKEN_HOOK_AUTH_CONFIG_NAME: X-Hook-Key
+      OAUTH2_TOKEN_HOOK_AUTH_CONFIG_VALUE: ${KURA_HOOK_KEY:?set KURA_HOOK_KEY first, in the shell that runs clojure -M:serve too (README)}
+      # the hook's claim at the top level of the token, not only under `ext`; the same name as
+      # :kura.adapter.jwt/tenant-claim in config/local.edn and config/pro.edn
+      OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: tenant

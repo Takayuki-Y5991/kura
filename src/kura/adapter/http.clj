@@ -1,6 +1,7 @@
 (ns kura.adapter.http
   "The ledger's central question over HTTP: what a tenant's customer owes for a period, as known
-  on a date, and why. Read-only; one route, answered as JSON from `kura.core` alone."
+  on a date, and why. Read-only; one route, answered as JSON from `kura.core` alone, to a caller
+  whose Bearer token names that tenant."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -67,10 +68,27 @@
     (refuse 400 (described (select-keys empty-refused empty-ones)))
     (refuse 404 "no such path")))
 
-(defn- owed [tenants {{{:keys [tenant customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
-  ;; the period first, so a malformed request costs no storage call
-  (if-not (.isAfter ^LocalDate end start)
-    (refuse 400 (str "end " end " should be after start " start))
+(defn- authenticated
+  "Middleware: a request whose Bearer token names a tenant (`tenant-of`, a function from the token
+  to the tenant or nil) goes on with that tenant as ::caller; any other is 401, before parameters
+  are read and before storage. The token is neither logged nor echoed."
+  [tenant-of]
+  (fn [handler]
+    (fn [request]
+      (let [token (some->> (get-in request [:headers "authorization"]) (re-matches #"(?i)Bearer +(\S+)") second)]
+        (if-let [caller (some-> token tenant-of)]
+          (handler (assoc request ::caller caller))
+          (assoc-in (refuse 401 (if token "the access token is not valid" "a Bearer access token is required"))
+                    [:headers "WWW-Authenticate"] "Bearer"))))))
+
+(defn- owed [tenants {caller ::caller
+                      {{:keys [tenant customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
+  (cond
+    ;; before the tenant is looked up, with one answer, so whether that tenant exists stays unknown
+    (not (core/may-read? caller tenant)) (refuse 403 "the access token does not open this tenant's ledger")
+    ;; the period next, so a malformed request costs no storage call
+    (not (.isAfter ^LocalDate end start)) (refuse 400 (str "end " end " should be after start " start))
+    :else
     (if-let [ledger (core/ledger-of tenants tenant)]
       ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
       (if (core/on-record? ledger customer-id known-on)
@@ -79,24 +97,29 @@
       (refuse 404 (str "no tenant " (pr-str tenant))))))
 
 (defn- errors
-  "A parameter the coercion refused, as 400 with each parameter named; anything else thrown, as
-  500 with a plain message, and its stack trace on stderr."
+  "A parameter the coercion refused, as 400 with each parameter named; a service this one depends
+  on being unavailable (an ex-info of :type :kura/unavailable, such as the token issuer's key set
+  not fetched), as 503; anything else thrown, as 500. The last two with a plain message, and the
+  stack trace on stderr."
   [handler]
   (fn [request]
     (try (handler request)
          ;; Throwable, so that not even an Error reaches the servlet container, whose page is HTML
          (catch Throwable e
-           (if (= :reitit.coercion/request-coercion (:type (ex-data e)))
-             (refuse 400 (described (me/humanize (ex-data e))))
+           (case (:type (ex-data e))
+             :reitit.coercion/request-coercion (refuse 400 (described (me/humanize (ex-data e))))
              (do (.printStackTrace e (PrintWriter. ^java.io.Writer *err* true))
-                 (refuse 500 "the service failed to answer; the cause is in its error output")))))))
+                 (if (= :kura/unavailable (:type (ex-data e)))
+                   (refuse 503 "a service this one depends on is unavailable; try again later")
+                   (refuse 500 "the service failed to answer; the cause is in its error output"))))))))
 
 (defn handler
   "The Ring handler answering from the tenants' ledgers, each request from the ledger of the
-  tenant its path names. A name that is not a `core/Tenant`, or an id that is not a `core/Customer`,
-  is refused with 400 before it reaches storage, as a malformed date is: it names no tenant or
-  customer, whichever exist."
-  [tenants]
+  tenant its path names, if its Bearer token names that tenant: `tenant-of` takes the token and
+  gives the tenant, or nil for a token that is not good (`kura.adapter.jwt/verifier`). A name
+  that is not a `core/Tenant`, or an id that is not a `core/Customer`, is refused with 400 before
+  it reaches storage, as a malformed date is: it names no tenant or customer, whichever exist."
+  [tenants tenant-of]
   (ring/ring-handler
    (ring/router
     ["/tenants/:tenant/customers/:customer-id/owed"
@@ -104,7 +127,7 @@
                          :query [:map [:start date] [:end date] [:known-on date]]}
             :handler #(owed tenants %)}}]
     {:data {:coercion malli/coercion
-            :middleware [errors wrap-params coercion/coerce-request-middleware]}})
+            :middleware [errors (authenticated tenant-of) wrap-params coercion/coerce-request-middleware]}})
    (ring/create-default-handler
     {:not-found not-found
      :method-not-allowed (constantly (refuse 405 "only GET is answered"))})))
@@ -133,9 +156,10 @@
         (body status)))))
 
 (defmethod ig/init-key ::server
-  ;; :port 0 takes a free port; the one bound is read back as ::port, for tests
-  [_ {:keys [tenants port]}]
-  (let [^Server server (jetty/run-jetty (handler tenants) {:port port :join? false
+  ;; :port 0 takes a free port; the one bound is read back as ::port, for tests; :tenant-of is the
+  ;; token verifier, `:kura.adapter.jwt/verifier` in the configuration
+  [_ {:keys [tenants tenant-of port]}]
+  (let [^Server server (jetty/run-jetty (handler tenants tenant-of) {:port port :join? false
                                                            :configurator #(.setErrorHandler ^Server % (json-errors))})]
     {::server server ::port (.getLocalPort ^ServerConnector (first (.getConnectors server)))}))
 

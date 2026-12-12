@@ -1,7 +1,8 @@
 (ns kura.boundary-test
   "Only the Datomic adapters, and the client adapter's own test, may require Datomic; only the
-  HTTP adapter, and its own test, may require the HTTP libraries; the HTTP adapter reaches the
-  ledger through `kura.core` alone; no billing rule and no query mentions a tenant."
+  HTTP adapter, and its own test, may require the HTTP libraries (the dev token hook, Cheshire too); the HTTP adapter reaches the
+  ledger through `kura.core` alone; only the token adapter, and its own test, may use the JWT
+  library; no billing rule and no query mentions a tenant."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
@@ -11,15 +12,15 @@
     (binding [*read-eval* false] (read r))))
 
 (defn requiring
-  "The namespaces under src, demo and test whose ns form requires one of the libraries, given
-  as namespace prefixes such as \"datomic\", or a namespace under one."
+  "The namespaces under src, demo and test whose ns form requires or imports one of the
+  libraries, given as namespace or package prefixes such as \"datomic\", or one under them."
   [libs]
   ;; shortcut: reads only the ns form, not a later (require ...) call; scan whole files if one appears
   (for [dir ["src" "demo" "test"]
         file (file-seq (io/file dir))
         :when (str/ends-with? (.getName file) ".clj")
         :let [[_ ns-name & clauses] (ns-form file)]
-        :when (some #(and (seq? %) (= :require (first %))
+        :when (some #(and (seq? %) (#{:require :import} (first %))
                           (some (fn [spec] (let [lib (name (if (coll? spec) (first spec) spec))]
                                              (some (fn [prefix] (or (= prefix lib) (str/starts-with? lib (str prefix "."))))
                                                    libs)))
@@ -35,13 +36,24 @@
   (only '#{kura.adapter.datomic-local kura.adapter.datomic-pro kura.adapter.datomic-test} ["datomic"]))
 
 (deftest only-the-http-adapter-requires-the-http-libraries
-  (only '#{kura.adapter.http kura.adapter.http-test} ["ring" "reitit" "cheshire"])
+  (only '#{kura.adapter.http kura.adapter.http-test} ["ring" "reitit"])
+  ;; and the dev token hook, which reads and writes Hydra's JSON (demo/, not src/)
+  (only '#{kura.adapter.http kura.adapter.http-test kura.token-hook} ["cheshire"])
   ;; data.json stays on the classpath through Datomic Local; the JSON library is Cheshire
   (is (empty? (requiring ["clojure.data.json"]))))
 
 (deftest the-http-adapter-uses-kura-core-only
   (is (some #{'kura.adapter.http} (requiring ["kura.core"])) "the scan finds it requiring the core")
   (is (not-any? #{'kura.adapter.http} (requiring ["kura.port" "kura.adapter.datomic" "kura.adapter.datomic-local" "kura.adapter.datomic-pro"]))))
+
+(deftest only-the-token-adapter-uses-the-jwt-library
+  (only '#{kura.adapter.jwt kura.adapter.jwt-test} ["com.nimbusds"])
+  (testing "the HTTP adapter takes the verifier as a function, from the configuration"
+    (is (not-any? #{'kura.adapter.http} (requiring ["kura.adapter.jwt"])))))
+
+(deftest src-knows-nothing-of-the-dev-issuer
+  (doseq [file (file-seq (io/file "src")) :when (.isFile file)]
+    (is (not (re-find #"(?i)hydra|token.hook" (slurp file))) (str file))))
 
 (deftest no-billing-rule-and-no-query-mentions-a-tenant
   ;; the tenant is resolved at the edge into a ledger, so none can be forgotten in a query

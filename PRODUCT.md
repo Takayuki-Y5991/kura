@@ -1,8 +1,9 @@
 # Kura (working title)
 
 Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, one
-read-only HTTP route and tenants, a database each (issues 15 to 17, 2026-12-11 to 2026-12-12);
-authentication and writes remain.
+read-only HTTP route, tenants, a database each, and authentication by an OAuth 2.0 access
+token that names one tenant (issues 15 to 18, 2026-12-11 to 2026-12-12; issue 18 built,
+its structure agreed, the result awaiting the author's acceptance); writes remain.
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -395,6 +396,47 @@ What weakens it:
 - The cost of a schema change per tenant was not exercised, because the schema did not
   change. How a change reaches every tenant's database is not chosen.
 
+The eleventh one [hypothesis, agreed as the thing to check on 2026-12-12]: that
+authentication costs the core nothing, that is, `kura.core` changes at most by a function
+that says whether a caller may read a tenant. If checking who calls had to reach the
+billing rules, the port or the tenants, the edge would not be where the core's rules end.
+
+- How to check: let a request prove who sent it with a credential that names one tenant
+  (issue 18), answer another tenant's path with 403 before the tenant is looked up, and
+  list whatever had to change outside the adapters, with the reason.
+- What changes with the result: whatever the core had to gain is named here, and the
+  boundary test keeps the token library at the edge.
+
+Verdict (issue 18, awaiting the author's reading). Held. `kura.core` gained one function,
+`may-read?`: a caller whose credential names a tenant may read that tenant's ledger and no
+other. It is a plain equality today; it is in the core because who may read which ledger
+is a rule of the service, the place roles will go when writes come, and the HTTP adapter
+asks it before `ledger-of`. `kura.core.owed`, `kura.port` (the `Ledger` and `Tenants`
+protocols) and the Datomic adapters did not change, and every test of issue 17 passes
+with only a token added to its requests. What changed outside the core, with why:
+
+- `kura.adapter.jwt` is new: checking a token needs a library (Nimbus JOSE+JWT) and an
+  outside issuer's keys, both edge concerns. It gives a tenant or nil and names no
+  issuer; the boundary test keeps Nimbus in it alone.
+- `kura.adapter.http` takes the verifier as a function and answers 401, 403 and 503; it
+  requires neither Nimbus nor the token adapter, so it can be tested with tokens signed
+  in the test.
+- The configuration gained the verifier (issuer, audience, key set URL, timeout) and
+  the tenant claim's name, held once in a key of its own; that key is a map only because
+  `kura.system/start` merges overrides into every key.
+- Dev tooling outside the service: Ory Hydra in its own compose file and a token hook in
+  `demo/`, because Hydra writes no claim from a client's metadata without one.
+- The boundary test now reads `:import` as well as `:require`, since Nimbus is Java.
+
+What weakens it:
+
+- Read only, one credential for one tenant. Writes will need roles and operation
+  scopes (who may record, who may backdate), which may ask more of the core than an
+  equality.
+- One issuer tried, Hydra, in dev, over plain HTTP, with RS256 and the token type
+  `JWT`; a real identity provider writing the claim was not tried.
+- A token cannot be revoked before it expires (an hour in the dev Hydra).
+
 ## Scenarios
 
 | Scenario | State |
@@ -425,12 +467,15 @@ author's decision.
    Done in issue 16 (2026-12-12): one read-only route answers the central question as
    JSON, with the server in the same Integrant system (`clojure -M:serve`).
    Done in issue 17 (2026-12-12): a database per tenant, the tenant named in the path,
-   two dev tenants. Remaining: authentication, and writes over HTTP. With writes, the
+   two dev tenants. Done in issue 18 (2026-12-12; built, structure agreed, result
+   awaiting the author's acceptance): authentication by an OAuth 2.0 access token whose
+   tenant claim names one tenant, another tenant's path 403. Remaining: writes over
+   HTTP, with roles and operation scopes within a tenant. With writes, the
    server issues customer ids as `cus_` + ULID at sign-up and the customer id rule is
    narrowed to that form.
 2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
-   keep the names for a short time or ask for one database. After authentication and
-   writes, unless measurement says otherwise.
+   keep the names for a short time or ask for one database. After writes, unless
+   measurement says otherwise.
 3. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 4. Stage 3: browser view in ClojureScript sharing code with the server.
 
@@ -516,8 +561,23 @@ author's decision.
   refuses by throwing `ex-info`.
 - Authentication comes after tenants (author, 2026-12-12). The author favours OIDC;
   the method is chosen when that issue starts.
-- The tenant is named in the path, `/tenants/{tenant}/...`, until authentication exists
-  (author, 2026-12-12). Then the token must match the path.
+- Authentication, decided by the author on 2026-12-12 (issue 18): the callers are
+  machines, so Kura checks a credential on each request and keeps no session. OAuth 2.0
+  client credentials; Kura is a resource server that checks a JWT access token against
+  the issuer's published keys, with Nimbus JOSE+JWT. Ory Hydra in Docker is the dev
+  issuer; Keycloak was not taken. Options and reasons in ARCHITECTURE.md under
+  "Authentication".
+- The tenant rides in one dedicated claim of the token, its name in the configuration
+  (author, 2026-12-12, after a prototype that used the scope). A scope says what may be
+  done, and Kura's contract must not bend to what the dev issuer emits without a hook.
+  The dev Hydra writes the claim through a token hook in `demo/` and has its own compose
+  file.
+- After the prototype (author, 2026-12-12): a token naming no tenant or two is 401; RS256
+  is fixed until an issuer needs another; an unknown path is 404 without a token; a key
+  set that cannot be fetched is 503, and it is not fetched at start.
+- The tenant is named in the path, `/tenants/{tenant}/...` (author, 2026-12-12), and
+  since issue 18 the token's tenant must match it. Another tenant's path is 403, not
+  404, with the same answer whether that tenant exists or not.
 - No registry of tenants beyond Datomic's own list of databases (author, 2026-12-12). A
   catalogue database comes only when a tenant has settings.
 - The tenant name rule, 2 to 32 lowercase letters, digits and hyphens, starting with a
@@ -536,7 +596,8 @@ author's decision.
   (author, 2026-12-12). Tuning it is an issue candidate for later.
 - The party that is billed is called a customer, not an account (author, 2026-12-12,
   after weighing both). "Account" would collide with an accounting account in a
-  ledger, a login account once authentication exists, and a tenant's own account.
+  ledger, a person's login account if people ever sign in (issue 18 authenticates
+  machine callers only), and a tenant's own account.
   Stripe and Chargebee say customer; Recurly and Zuora say account because they have
   hierarchies of billing accounts, which Kura does not.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
