@@ -2,8 +2,8 @@
 
 Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, one
 read-only HTTP route, tenants, a database each, and authentication by an OAuth 2.0 access
-token that names one tenant (issues 15 to 18, 2026-12-11 to 2026-12-12; issue 18 built,
-its structure agreed, the result awaiting the author's acceptance); writes remain.
+token that names one tenant (issues 15 to 18, 2026-12-11 to 2026-12-12; issue 18 accepted
+by the author on 2026-12-12); writes remain.
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -407,7 +407,7 @@ billing rules, the port or the tenants, the edge would not be where the core's r
 - What changes with the result: whatever the core had to gain is named here, and the
   boundary test keeps the token library at the edge.
 
-Verdict (issue 18, awaiting the author's reading). Held. `kura.core` gained one function,
+Verdict (issue 18, accepted by the author on 2026-12-12). Held. `kura.core` gained one function,
 `may-read?`: a caller whose credential names a tenant may read that tenant's ledger and no
 other. It is a plain equality today; it is in the core because who may read which ledger
 is a rule of the service, the place roles will go when writes come, and the HTTP adapter
@@ -467,8 +467,7 @@ author's decision.
    Done in issue 16 (2026-12-12): one read-only route answers the central question as
    JSON, with the server in the same Integrant system (`clojure -M:serve`).
    Done in issue 17 (2026-12-12): a database per tenant, the tenant named in the path,
-   two dev tenants. Done in issue 18 (2026-12-12; built, structure agreed, result
-   awaiting the author's acceptance): authentication by an OAuth 2.0 access token whose
+   two dev tenants. Done in issue 18 (2026-12-12; accepted by the author): authentication by an OAuth 2.0 access token whose
    tenant claim names one tenant, another tenant's path 403. Remaining: writes over
    HTTP, with roles and operation scopes within a tenant. With writes, the
    server issues customer ids as `cus_` + ULID at sign-up and the customer id rule is

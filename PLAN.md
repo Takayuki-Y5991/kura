@@ -1,12 +1,11 @@
 # Issue 18: authentication
 
-Status: built; structure agreed and the result accepted by the author on 2026-12-12;
-the eleventh hypothesis's verdict still awaits the author's reading (goal 8), so not done. Purpose and goals agreed on 2026-12-12. After the
+Status: done; accepted by the author on 2026-12-12. Purpose and goals agreed on 2026-12-12. After the
 structure review the tenant moved from a scope to a dedicated claim, and the five rough
 points the author named were fixed. `clojure -M:test` passes 104 tests (1782
 assertions), `clojure -M:test:pro` the same 104 (1786). ARCHITECTURE.md records the means
-(goal 7); PRODUCT.md holds the eleventh hypothesis and its verdict, awaiting the author's
-reading (goal 8). Issues 1 to 17 are done; their conclusions are in ARCHITECTURE.md and
+(goal 7); PRODUCT.md holds the eleventh hypothesis and its verdict, accepted by the
+author on 2026-12-12 (goal 8). Issues 1 to 17 are done; their conclusions are in ARCHITECTURE.md and
 PRODUCT.md.
 
 Agreed with the goals (author, 2026-12-12): the callers are machines, a tenant's own
@@ -258,7 +257,7 @@ How each goal is met:
    deployment must supply, when to revisit), and the HTTP section, components, tools,
    boundary rules and critical points.
 8. PRODUCT.md: the eleventh hypothesis and its verdict (held: `kura.core` gained
-   `may-read?` and nothing else), awaiting the author's reading.
+   `may-read?` and nothing else), accepted by the author on 2026-12-12.
 
 Rough edges left on purpose:
 
