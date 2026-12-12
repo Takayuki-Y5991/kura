@@ -1,92 +1,65 @@
-# Issue 16: one question answered over HTTP
+# Issue 17: tenants, one database each
 
-Status: done; result and the verdict on the ninth hypothesis accepted by the author on
-2026-12-12. Next issue not chosen. Purpose and goals agreed by the
-author on 2026-12-12, with the libraries (Ring with Jetty, reitit, Cheshire) and 404 for
-a customer not on record. The design is in ARCHITECTURE.md
-under "HTTP"; the ninth hypothesis and its verdict are in PRODUCT.md. Left for the next issue: fix
-the order of the credit entries under `because`, which varies between runs.
+Status: purpose and goals drafted on 2026-12-12, awaiting the author's agreement.
+Means not chosen; nothing is built. Issues 1 to 16 are done; their conclusions are in
+ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
 
-A reader can start the service and ask it, over HTTP, the ledger's central question:
-what does this customer owe for this period, as known on this date, and why. It is
-the thinnest path from a socket to the core, so that the HTTP library, the JSON form
-of an answer and the place of the server in the Integrant system are settled before
-tenants and authentication are built on them.
+A reader can see two companies use the same running service and never meet: each
+tenant has its own Datomic database, a request names its tenant, and the question
+"what does this customer owe" is answered from that tenant's ledger alone. The
+decision of 2026-12-12 (a database per tenant) is built and its claim is tested:
+no query carries a tenant condition, so none can be forgotten.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`, and by `-M:test:pro`)
 
-1. `GET` on one route, with the customer, the period's start and end and the
-   as-known date, returns as JSON what `core/owed-as-known` returns: the amounts,
-   the action, the invoice lines and the reasons under `because`. The figures equal
-   those of an existing hand-computed test.
-2. The same question with an earlier as-known date returns the earlier answer.
-3. A request the service cannot read is answered with status 400 and a plain
-   message naming the parameter: a missing parameter, a date that is not a date, an
-   end not after the start. A customer not on record gets a defined answer, chosen
-   in the review (404, or an invoice with no lines).
-4. The server is a key in the same Integrant configuration and takes the ledger
-   from it. One command starts the service on the configured storage; halting the
-   system stops the server and frees the port.
-5. The HTTP layer is an adapter: only it requires the HTTP libraries, enforced by
-   the boundary test. The route is tested without a socket, and once through a real
-   socket.
-6. Ninth hypothesis, written in PRODUCT.md and read by the author: the core's use
-   cases are enough for an HTTP caller, that is, `kura.core`, `kura.core.owed` and
-   `kura.port` do not change. Whatever had to change is listed with the reason.
+1. A tenant is created by one call, which makes its database with the schema. Asked
+   again for the same tenant, it opens the same database and loses nothing.
+2. The route of issue 16 names a tenant. Two tenants each have a customer `c1` with
+   a different story; each request gets its own tenant's figures, on Datomic Local
+   and on Datomic Pro.
+3. A tenant that does not exist is answered with 404 and a plain message, and no
+   database is created by asking. A tenant name that is not a short lowercase name
+   (letters, digits, hyphens) is refused before it reaches storage, because the
+   name becomes part of a database name.
+4. The service started with `clojure -M:serve` has two dev tenants with different
+   stories, so a reader can see the separation with two curl commands.
+5. No query and no function of `kura.core.owed` mentions a tenant, and the `Ledger`
+   protocol does not change: the tenant is resolved once, at the edge, into a
+   ledger. Enforced where cheap (a test that the word does not appear there).
+6. `kura.adapter.datomic` is split into what is common to Datomic, the Datomic Local
+   binding and the Datomic Pro binding, as put off in issues 15 and 16.
+7. The order of the credit entries under `because` is fixed (left from issue 16).
+8. Tenth hypothesis, written in PRODUCT.md and read by the author: a database per
+   tenant costs the core nothing, that is, `kura.core.owed` and the `Ledger`
+   protocol do not change and `kura.core` changes at most by taking the ledger it
+   is given. What had to change is listed with the reason.
 
 ## Not in this issue
 
-- Writing over HTTP (`record!`, `issue!`). They need a real clock and a rule for who
-  may backdate, which come with authentication.
-- Tenants and authentication; the decided database per tenant is not built here.
-- A default for the as-known date (it is required, so the service needs no clock),
-  time zones, TLS, an OpenAPI document, deployment.
-- Splitting `kura.adapter.datomic`; it waits for the tenant wiring.
+- Authentication (the author favours OIDC; chosen later). Until then anyone who can
+  reach the service can name any tenant; the README says so.
+- Creating or deleting a tenant over HTTP, tenant settings, billing the tenants
+  themselves, a question across all tenants.
+- Bringing an existing tenant's database up to a newer schema. The schema does not
+  change in this issue; the means is chosen in the first issue that changes it.
+- Writes over HTTP, a real clock, time zones.
 
 ## Means
 
-```mermaid
-flowchart LR
-  W[HTTP client] -->|GET /customers/:customer-id/owed| H[kura.adapter.http]
-  H -->|on-record?, then owed-as-known| A[kura.core]
-  A --> P{{kura.port}} -.-> L[Datomic Local or Pro adapter]
-  F[config/*.edn] -.:kura/ledger.-> L
-  F -.:kura.demo/story, after the ledger.-> S[demo story]
-  F -.:kura.adapter.http/server, after the story.-> H
-```
+To be written after the two points below are decided and a throwaway prototype runs.
 
-`kura.adapter.http` is Ring on Jetty with reitit's routing and Malli coercion, and
-Cheshire for JSON. It reads the three dates with Malli, asks `core/on-record?` and then
-`core/owed-as-known`, and writes the answer as JSON: dates as ISO strings, keywords as
-names, `because` in full, entity ids dropped, a ratio refused. Anything thrown after
-start is answered 500 with a plain message, the stack trace on stderr. `kura.core` gained
-`on-record?`; `kura.core.owed` and `kura.port` did not change. Both config files name the
-ledger `:kura/ledger`; tests start only that key, `clojure -M:serve` starts all three.
-`slf4j-nop` silences SLF4J's warnings at start.
+Points to decide before the prototype:
 
-How each goal is met (`clojure -M:test` and `clojure -M:test:pro`: 75 tests, 1464
-assertions, on 2026-12-12):
-
-1. `the-route-answers-with-the-hand-computed-figures` (`kura.adapter.http-test`): as
-   known on 10 November, the figures of `issued-10-nov` in `kura.slice-test` (total 5280),
-   with the reasons under `because`. Live: `clojure -M:serve`, then the curl in the README
-   answers 200 with total 2310.
-2. The same test: as known on 31 October, the earlier answer, `issued-31-oct` (3410).
-3. `a-request-it-cannot-read-is-refused-with-the-parameter-named`: 400 for a missing
-   parameter, a date that is not a date and an end not after the start, each named; 404
-   for a customer not on record, or not yet on record on the as-known date; 404 for an
-   unknown path; 405 for a write. `a-failure-after-start-is-answered-500-without-its-cause`
-   and `a-ratio-is-never-written-as-a-decimal` cover the 500.
-4. `:kura.adapter.http/server` in `config/local.edn` and `config/pro.edn` takes its ledger
-   from the dev story, which takes it from `:kura/ledger`. `clojure -M:serve[:pro]` starts
-   the service. `the-server-answers-on-a-socket-and-frees-it-when-halted`: halting the
-   system stops the server and the port refuses connections.
-5. `kura.boundary-test`: `only-the-http-adapter-requires-the-http-libraries` (Ring,
-   reitit, Cheshire; nothing requires data.json) and `the-http-adapter-uses-kura-core-only`
-   (not `kura.port`, not the Datomic adapters). The route is tested through its Ring
-   handler, and once through a real socket (goal 4's test).
-6. PRODUCT.md, the ninth hypothesis, verdict accepted: did not fully hold; one use
-   case, `core/on-record?`, was added, tested by
-   `a-customer-is-on-record-from-the-day-its-sign-up-is-recorded` (`kura.core-test`).
+1. How a request names its tenant until authentication exists.
+   Recommended: in the path, `/tenants/:tenant/customers/:id/owed`. It is visible in
+   every log line and curl command, and needs no header convention. When
+   authentication comes, the token must match the path. Alternative: a header
+   (`X-Tenant`), closer to how a token will carry it, but invisible in a URL.
+2. Where the list of tenants lives.
+   Recommended: nowhere of its own. A tenant exists when its database exists, under
+   a fixed prefix; Datomic's own list of databases is the registry. No second store
+   to keep in step. Alternative: a catalogue database with one entity per tenant,
+   needed only once a tenant has settings (a display name, a status, an OIDC issuer),
+   which is likely when authentication is built.

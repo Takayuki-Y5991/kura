@@ -463,6 +463,8 @@ author's decision.
   before; decided by the author on 2026-12-12. The likely moment is writes over
   HTTP, where each kind of refusal needs its own status. Until then `kura.core`
   refuses by throwing `ex-info`.
+- Authentication comes after tenants (author, 2026-12-12). The author favours OIDC;
+  the method is chosen when that issue starts.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or
