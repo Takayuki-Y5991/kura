@@ -174,7 +174,8 @@ flowchart LR
   only the store). It listens where Hydra's container finds the host as
   `host.docker.internal`: on Linux the `docker0` bridge's address (172.17.0.1 here,
   Docker's `host-gateway`), looked up at start; where there is no `docker0`, such as
-  Docker Desktop, 127.0.0.1, which Desktop forwards that name to (untested). Checked here:
+  Docker Desktop, 127.0.0.1, which Desktop forwards that name to; `KURA_HOOK_HOST`
+  overrides the guess (needed on a Linux host with both). Checked here:
   reachable from Hydra's container, refused on the LAN address and on loopback. Every
   request must carry `X-Hook-Key`, compared in constant time
   (`MessageDigest/isEqual`); without it, 401, and the admin API is not asked. The key
@@ -270,8 +271,10 @@ Rough edges left on purpose:
 - The claim's name is written twice: `:kura.adapter.jwt/tenant-claim` in Kura's
   configuration and Hydra's `OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS`, each with a comment
   naming the other. Hydra also mirrors the claim under `ext`, which Kura does not read.
-- Docker Desktop is untested: the setup should work there (the `docker0` lookup falls
-  back to loopback), but only Linux was run.
+- Docker Desktop for Linux was run on 2026-12-12 (200, 401, 403) with
+  `KURA_HOOK_HOST=127.0.0.1`: on a host that also has `docker0` the hook's guess is the
+  bridge, which Desktop's containers do not reach. macOS and Windows are untested.
+  `clojure -M:serve:pro` with Hydra was run the same day on the engine.
 - On Linux the hook listens on the `docker0` address. The kernel accepts packets for
   any of its addresses on any interface, so a machine on the LAN that routes
   172.17.0.1 through this host could reach it; the key still refuses it.

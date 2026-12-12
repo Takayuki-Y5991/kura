@@ -46,8 +46,9 @@ Docker, which keeps everything in memory, so its clients are gone when it restar
 Hydra writes the claim through a token hook that `clojure -M:serve` starts beside the
 service (`demo/kura/token_hook.clj`, dev tooling): it reads the tenant from the client's
 metadata, which only Hydra's admin sets. Hydra calls the hook with a shared key that you
-draw for the session; it is never written down. Tried on Linux; on Docker Desktop it
-should work the same, but that is untested.
+draw for the session; it is never written down. Tried on Linux with Docker Engine
+and with Docker Desktop for Linux (2026-12-12; `clojure -M:serve:pro` too, on the engine);
+macOS and Windows are untested.
 
 ```sh
 export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)   # the hook's key, for both below
@@ -113,7 +114,9 @@ own system secret on each start and each client's secret when the client is crea
 the hook's key is the one you drew. Hydra has a compose file of its own, so the
 transactor's commands above need no key. The hook listens on the address Hydra's
 container reaches the host by: on Linux the `docker0` bridge (172.17.0.1 here), not the
-local network or loopback. Stop Hydra with `docker compose -f docker/hydra.yaml stop`.
+local network or loopback; where there is no `docker0`, loopback. Docker Desktop forwards
+`host.docker.internal` to the host's loopback, so on a Linux host that has both, run
+`clojure -M:serve` with `KURA_HOOK_HOST=127.0.0.1`. Stop Hydra with `docker compose -f docker/hydra.yaml stop`.
 
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To

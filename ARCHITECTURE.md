@@ -501,8 +501,10 @@ missing or wrong key, the admin API down or the hook not running, and Hydra issu
 token (`access_denied` for the hook's 403, `server_error` otherwise). The hook runs under
 `clojure -M:serve` on the host; Hydra reaches it as `host.docker.internal`
 (`extra_hosts: host-gateway`), and it listens on that address only: on Linux the
-`docker0` bridge, looked up at start; where there is none, such as Docker Desktop
-(untested), 127.0.0.1, where Desktop forwards that name. Hydra authenticates itself to
+`docker0` bridge, looked up at start; where there is none, such as Docker Desktop,
+127.0.0.1, where Desktop forwards that name. `KURA_HOOK_HOST` overrides the guess, which
+a Linux host with both Docker Engine and Docker Desktop needs (tried 2026-12-12; macOS and
+Windows untested). Hydra authenticates itself to
 the hook with a header, `X-Hook-Key` (`oauth2.token_hook.auth`, type `api_key`), whose
 value the reader draws per session into `KURA_HOOK_KEY`; compose stops without it, and
 the hook compares it in constant time. Hydra has its own compose file because compose

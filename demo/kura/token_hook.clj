@@ -68,6 +68,9 @@
                 (throw (ex-info (str "The environment variable " key-env " is not set; the dev token hook reads"
                                      " its shared key from it, as Hydra does (README, \"Run it\")")
                                 {})))]
-    (start (assoc opts :host (docker-host-address) :key (.toCharArray ^String key)))))
+    ;; KURA_HOOK_HOST overrides the guess: Docker Desktop on a Linux host that also has docker0
+    ;; forwards host.docker.internal to the host's loopback, not to the bridge
+    (start (assoc opts :host (or (System/getenv "KURA_HOOK_HOST") (docker-host-address))
+                  :key (.toCharArray ^String key)))))
 
 (defmethod ig/halt-key! ::server [_ ^HttpServer server] (.stop server 0))
