@@ -1,6 +1,7 @@
 ;; Restart and backup/restore check for the Datomic Pro ledger; run by docker/durability.sh.
-;;   record NAME FILE   records the demo's story in database NAME and writes its answers to FILE
-;;   check NAME FILE    asks the same questions of database NAME and compares with FILE
+;;   record PREFIX FILE   records the demo's story in the tenant "default" of the databases named
+;;                        PREFIX<tenant>, that is in database PREFIXdefault, and writes its answers to FILE
+;;   check PREFIX FILE    asks the same questions of the tenant "default" there and compares with FILE
 (require '[clojure.edn :as edn]
          '[clojure.walk :as walk]
          '[kura.core :as core]
@@ -24,15 +25,15 @@
            (core/owed-as-known ledger "c1" {:start (date start) :end (.plusMonths (date start) 1)} (date known-on))
            (port/knowledge ledger "c1" (date start) (date known-on))]))))
 
-(let [[phase db-name file] *command-line-args*]
+(let [[phase prefix file] *command-line-args*]
   (case phase
-    "record" (let [ledger (system/ledger {:db-name db-name})]
+    "record" (let [ledger (system/ledger {:prefix prefix})]
                (with-redefs [system/ledger (constantly ledger)] (demo/story))
                (spit file (pr-str (answers ledger)))
-               (println "recorded" db-name))
+               (println "recorded" (str prefix "default")))
     "check" (let [expected (walk/postwalk #(if (seq? %) (set %) %) (edn/read-string (slurp file)))
-                  actual (answers (system/ledger {:db-name db-name}))]
-              (println db-name (if (= expected actual) "SAME answers" "DIFFERENT answers")
+                  actual (answers (system/ledger {:prefix prefix}))]
+              (println (str prefix "default") (if (= expected actual) "SAME answers" "DIFFERENT answers")
                        (count actual) "questions")
               (shutdown-agents)
               (System/exit (if (= expected actual) 0 1))))

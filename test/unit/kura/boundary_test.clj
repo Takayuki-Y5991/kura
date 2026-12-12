@@ -1,10 +1,10 @@
 (ns kura.boundary-test
   "Only the Datomic adapters, and the client adapter's own test, may require Datomic; only the
   HTTP adapter, and its own test, may require the HTTP libraries; the HTTP adapter reaches the
-  ledger through `kura.core` alone."
+  ledger through `kura.core` alone; no billing rule and no query mentions a tenant."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]))
+            [clojure.test :refer [deftest is testing]]))
 
 (defn- ns-form [file]
   (with-open [r (java.io.PushbackReader. (io/reader file))]
@@ -32,7 +32,7 @@
   (is (empty? (remove allowed (requiring libs)))))
 
 (deftest only-the-adapter-requires-datomic
-  (only '#{kura.adapter.datomic kura.adapter.datomic-pro kura.adapter.datomic-test} ["datomic"]))
+  (only '#{kura.adapter.datomic-local kura.adapter.datomic-pro kura.adapter.datomic-test} ["datomic"]))
 
 (deftest only-the-http-adapter-requires-the-http-libraries
   (only '#{kura.adapter.http kura.adapter.http-test} ["ring" "reitit" "cheshire"])
@@ -41,4 +41,13 @@
 
 (deftest the-http-adapter-uses-kura-core-only
   (is (some #{'kura.adapter.http} (requiring ["kura.core"])) "the scan finds it requiring the core")
-  (is (not-any? #{'kura.adapter.http} (requiring ["kura.port" "kura.adapter.datomic" "kura.adapter.datomic-pro"]))))
+  (is (not-any? #{'kura.adapter.http} (requiring ["kura.port" "kura.adapter.datomic" "kura.adapter.datomic-local" "kura.adapter.datomic-pro"]))))
+
+(deftest no-billing-rule-and-no-query-mentions-a-tenant
+  ;; the tenant is resolved at the edge into a ledger, so none can be forgotten in a query
+  (doseq [file ["src/kura/core/owed.clj" "src/kura/adapter/datomic.clj"]]
+    (is (not (re-find #"(?i)tenant" (slurp file))) file))
+  (testing "every query is in the common namespace: the two bindings hold none"
+    (is (str/includes? (slurp "src/kura/adapter/datomic.clj") ":find"))
+    (doseq [file ["src/kura/adapter/datomic_local.clj" "src/kura/adapter/datomic_pro.clj"]]
+      (is (not (str/includes? (slurp file) ":find")) file))))

@@ -10,7 +10,9 @@
   (:import (java.time LocalDate)
            (java.util Locale)))
 
-(def customer "c1")
+(def ^:dynamic customer
+  "The customer of both stories; the dev tenants bind it to an id of the planned form."
+  "c1")
 
 (defn- date [s] (LocalDate/parse s))
 (defn- month [start] {:start (date start) :end (.plusMonths (date start) 1)})
@@ -103,9 +105,26 @@
      :credits (sort-by :recorded (:credits known))
      :plan-changes (sort-by :recorded (:changes known))}))
 
-;; for `clojure -M:serve`: the service starts with this story on record, so it has answers to
-;; give; returns the ledger, so a key that refers to the story starts after it is recorded
-(defmethod ig/init-key ::story [_ {:keys [ledger]}] (story ledger) ledger)
+(defn short-story
+  "S1 of `kura.slice-test`, recorded in the ledger given, which it returns: c1 on Basic from
+  1 October, moved to Pro from 15 October on 10 November."
+  [ledger]
+  (let [jan (date "2026-01-01")]
+    (doto ledger
+      (core/record! (date "2026-09-01")
+                    [{:fact :price :plan :basic :yen 3100 :from jan :tax-treatment :exclusive}
+                     {:fact :price :plan :pro :yen 6200 :from jan :tax-treatment :exclusive}
+                     {:fact :tax-rate :percent 10 :from jan}])
+      (core/record! (date "2026-10-01") [{:fact :sign-up :customer customer :plan :basic :from (date "2026-10-01")}])
+      (core/record! (date "2026-11-10") [{:fact :plan-change :customer customer :plan :pro :from (date "2026-10-15")}]))))
+
+;; for `clojure -M:serve`: the service starts with two tenants, each with a customer and its own
+;; story, so it has answers to give; returns the tenants, so a key that refers to this one starts
+;; after both stories are recorded. The ids are fixed ULIDs in the form the server will issue.
+(defmethod ig/init-key ::tenants [_ {:keys [tenants]}]
+  (binding [customer "cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y"] (story (core/create-tenant! tenants "acme")))
+  (binding [customer "cus_01JF3QA5K9D7G2H4B6C8E0S1TZ"] (short-story (core/create-tenant! tenants "birch")))
+  tenants)
 
 ;; --- printing ---
 

@@ -1,9 +1,11 @@
 (ns kura.adapter.datomic-test
   "Shapes written before an attribute existed still read back: written here by hand, through
-  the connection, because the port only takes today's shapes."
+  the connection, because the port only takes today's shapes. A tenant created by several callers
+  at once gets the schema once."
   (:require [clojure.test :refer [deftest is testing]]
             [kura.adapter.datomic :as datomic]
             [kura.core :as core]
+            [kura.port :as port]
             [kura.issued-test :refer [adjustment change-plan! figures issue! issued ledger-with-rules october
                                       sign-up!]]
             [kura.slice-test :refer [date]]
@@ -46,3 +48,17 @@
         (is (= {:plan :basic :yen 3100 :from (date "2026-01-01") :recorded (date "2026-09-01")}
                (dissoc (get-in inv [:lines 0 :because :price]) :id)))
         (is (= [3100 310 3410] ((juxt :subtotal :tax :total) inv)))))))
+
+(deftest a-tenant-created-at-once-by-several-callers-gets-the-schema-once
+  (let [tenants (system/tenants)
+        start (java.util.concurrent.CountDownLatch. 1)
+        callers (doall (repeatedly 8 #(future (.await start) (core/create-tenant! tenants "acme"))))
+        _ (.countDown start)
+        ledgers (mapv deref callers)
+        db (datomic/db-of (:conn (first ledgers)))]
+    (is (= #{"acme"} (port/tenant-names tenants)))
+    (testing "one transaction holds the schema: the only one stamped 1 January 2026"
+      (is (= [[1]] (datomic/q* db '[:find (count ?t) :in $ ?i :where [?t :db/txInstant ?i]]
+                               [(inst "2026-01-01")]))))
+    (testing "every caller gets a ledger it can ask"
+      (is (every? #(false? (core/on-record? % "c1" (date "2026-11-10"))) ledgers)))))

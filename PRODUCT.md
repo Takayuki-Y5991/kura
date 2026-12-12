@@ -350,6 +350,47 @@ adapter off `kura.port` and the Datomic adapters. What weakens it:
 - The JSON form had to drop entity ids, so the ids that cross the port on purpose
   (issue 12) stop at the HTTP adapter.
 
+The tenth one [hypothesis, agreed as the thing to check on 2026-12-12]: that a database
+per tenant costs the core nothing, that is, `kura.core.owed` and the `Ledger` protocol do
+not change, and `kura.core` changes at most by taking the ledger it is given. If tenants
+had to reach the billing rules or the queries, the decision of 2026-12-12 would not keep
+its promise that no query carries a tenant condition.
+
+- How to check: give each tenant a database of its own (issue 17), name the tenant in
+  the route, answer two tenants with a customer `c1` each from their own ledger, and
+  list whatever had to change outside the adapters, with the reason.
+- What changes with the result: whatever the core had to gain is named here, and the
+  boundary test keeps tenants out of the billing rules and the queries.
+
+Verdict (DRAFT, issue 17, 2026-12-12, for the author to read). Held for the
+billing rules and the queries, not for `kura.core` as a whole. `kura.core.owed` and the
+`Ledger` protocol did not change, and no query mentions a tenant; a test keeps the word
+out of `kura.core.owed` and `kura.adapter.datomic`. Two dev tenants, each with a customer
+`c1`, answer 0 and 5,280 for the same question, on Datomic Local and on Pro. What
+changed outside the adapters, with why:
+
+- `kura.core` gained two tenant use cases, `create-tenant!` and `ledger-of`, and the
+  tenant name rule (`Tenant`). The HTTP adapter may reach storage only through the
+  core, so turning a name into a ledger had to be a use case; and the name becomes part
+  of a database name, so the core checks it for every caller.
+- `kura.port` gained a second protocol, `Tenants` (`tenant-names`, `open`, `create!`),
+  for the same reason: the core reaches storage only through the port.
+- `kura.adapter.datomic` was split into what is common and a binding for each API, as
+  put off in issue 15; it now holds every query and no Datomic require.
+- Tests and the demo get a store from `kura.system/tenants`; `kura.system/ledger` is
+  the tenant "default" in a new store, so the older tests did not change.
+
+What weakens it:
+
+- No authentication, so the separation rests on the path alone: anyone who can reach
+  the service can name any tenant. Separate databases stop a forgotten query
+  condition, not a caller asking for the wrong tenant.
+- Two dev tenants on one transactor say nothing about hundreds: memory shared by every
+  database, the cost of listing databases on each request, and the transactor's limits
+  were not measured.
+- The cost of a schema change per tenant was not exercised, because the schema did not
+  change. How a change reaches every tenant's database is not chosen.
+
 ## Scenarios
 
 | Scenario | State |
@@ -378,10 +419,16 @@ author's decision.
    second time against Datomic Pro in Docker (`clojure -M:test:pro`). In-memory
    Datomic Local stays the default for a clean clone and for CI (agreed 2026-12-05).
    Done in issue 16 (2026-12-12): one read-only route answers the central question as
-   JSON, with the server in the same Integrant system (`clojure -M:serve`). Remaining:
-   tenants as a database per tenant, authentication, and writes over HTTP.
-2. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-3. Stage 3: browser view in ClojureScript sharing code with the server.
+   JSON, with the server in the same Integrant system (`clojure -M:serve`).
+   Done in issue 17 (2026-12-12): a database per tenant, the tenant named in the path,
+   two dev tenants. Remaining: authentication, and writes over HTTP. With writes, the
+   server issues customer ids as `cus_` + ULID at sign-up and the customer id rule is
+   narrowed to that form.
+2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+   keep the names for a short time or ask for one database. After authentication and
+   writes, unless measurement says otherwise.
+3. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+4. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -465,6 +512,24 @@ author's decision.
   refuses by throwing `ex-info`.
 - Authentication comes after tenants (author, 2026-12-12). The author favours OIDC;
   the method is chosen when that issue starts.
+- The tenant is named in the path, `/tenants/{tenant}/...`, until authentication exists
+  (author, 2026-12-12). Then the token must match the path.
+- No registry of tenants beyond Datomic's own list of databases (author, 2026-12-12). A
+  catalogue database comes only when a tenant has settings.
+- The tenant name rule, 2 to 32 lowercase letters, digits and hyphens, starting with a
+  letter and not ending with a hyphen, with 400 for a name that breaks it: proposed by
+  the assistant and accepted by the author on 2026-12-12, with a request to mind
+  injection (audit in ARCHITECTURE.md under "Storage").
+- Customer ids, decided by the author on 2026-12-12: a customer id is `cus_` followed by
+  a ULID (26 characters, Crockford base32, uppercase), such as
+  `cus_01ARZ3NDEKTSV4RRFFQ69G5FAV`, issued by the server, not chosen by the caller. The id
+  is stored as it is, and time-ordered ids suit Datomic's sorted indexes, the same
+  reasoning as Datomic's own squuid. Known property: a ULID reveals when it was made.
+  Until writes over HTTP exist, the looser rule is enforced: 1 to 64 ASCII letters,
+  digits, hyphens, underscores and dots, starting with a letter or digit (ARCHITECTURE.md
+  under "Storage").
+- The tenant existence check stays uncached: a listing of databases per request
+  (author, 2026-12-12). Tuning it is an issue candidate for later.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

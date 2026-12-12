@@ -1,6 +1,6 @@
 (ns kura.port
-  "What the core needs from storage, in billing terms: the Ledger protocol and the shapes
-  of the facts it records."
+  "What the core needs from storage, in billing terms: the Ledger protocol, the shapes of the
+  facts it records, and the Tenants protocol, which gives each tenant its ledger."
   (:import (java.time LocalDate)))
 
 (defprotocol Ledger
@@ -19,7 +19,24 @@
   (issued-periods [ledger customer-id known-on]
     "The first day of every period issued to the customer, as known on the date, as a set."))
 
+(defprotocol Tenants
+  "The tenants of one service, each with a ledger of its own that no other tenant's question
+  reaches. A tenant is named by a string `kura.core` has checked against `kura.core/Tenant`."
+  (tenant-names [tenants] "The name of every tenant, as a set.")
+  (open [tenants tenant] "The ledger of a tenant that exists. Creates nothing.")
+  (create! [tenants tenant]
+    "Creates the tenant with an empty ledger and returns the ledger. For a tenant that exists,
+    returns its ledger as it stands."))
+
 (def ^:private date [:fn {:error/message "should be a java.time.LocalDate"} #(instance? LocalDate %)])
+
+(def Customer
+  "A customer id: 1 to 64 ASCII letters, digits, hyphens, underscores and dots, starting with a
+  letter or digit; case-sensitive. These are the URL's unreserved characters without ~, so an id
+  sits in a path as it is, and the first character keeps . and .. out."
+  ;; \z, not $: $ also matches before a final newline
+  [:re {:error/message "should be 1 to 64 ASCII letters, digits, hyphens, underscores or dots, starting with a letter or digit"}
+   #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z"])
 
 (defn- fact [kind & entries] [kind (into [:map {:closed true} [:fact [:= kind]]] entries)])
 
@@ -30,13 +47,13 @@
   :plan-change-moved changes the date of the customer's plan change from :from to :to.
   A discount takes :percent off every period whose first day is in [:from :until)."
   [:multi {:dispatch :fact}
-   (fact :sign-up [:customer :string] [:plan :keyword] [:from date])
-   (fact :plan-change [:customer :string] [:plan :keyword] [:from date])
-   (fact :plan-change-moved [:customer :string] [:from date] [:to date])
+   (fact :sign-up [:customer Customer] [:plan :keyword] [:from date])
+   (fact :plan-change [:customer Customer] [:plan :keyword] [:from date])
+   (fact :plan-change-moved [:customer Customer] [:from date] [:to date])
    (fact :price [:plan :keyword] [:yen :int] [:from date] [:tax-treatment [:enum :exclusive :inclusive]])
    (fact :tax-rate [:percent :int] [:from date])
    (fact :policy [:plan :keyword] [:on-overpayment [:enum :refund :carry-credit]] [:from date])
    (fact :rounding [:mode [:enum :half-up :half-even :down :up]] [:tax-level [:enum :per-line :per-invoice]]
          [:from date])
-   (fact :cancellation [:customer :string] [:from date] [:reason [:enum :customer-request :policy-violation]])
-   (fact :discount [:customer :string] [:percent [:int {:min 1 :max 100 :error/message "should be a whole percent from 1 to 100"}]] [:from date] [:until date])])
+   (fact :cancellation [:customer Customer] [:from date] [:reason [:enum :customer-request :policy-violation]])
+   (fact :discount [:customer Customer] [:percent [:int {:min 1 :max 100 :error/message "should be a whole percent from 1 to 100"}]] [:from date] [:until date])])

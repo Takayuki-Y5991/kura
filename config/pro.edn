@@ -1,11 +1,13 @@
 ;; Datomic Pro on the dev transactor of docker/compose.yaml, for `clojure -M:test:pro`.
 ;; The password is the dev-only one in docker/transactor.properties, not a secret.
-;; Tests start only :kura/ledger (kura.system/ledger); `clojure -M:serve:pro` starts every key.
-{[:kura/ledger :kura.adapter.datomic-pro/ledger] {:host "localhost" :port 4334 :password "kura-dev"
-                                                  ;; a new database per system, deleted when it halts
-                                                  :db-name :fresh}
- ;; dev data: the demo's story, recorded at start so the service has answers to give. The story's
- ;; key returns its ledger, and the server takes the ledger from it, so it answers only once
- ;; the story is on record.
- :kura.demo/story {:ledger #ig/ref :kura/ledger}
- :kura.adapter.http/server {:ledger #ig/ref :kura.demo/story :port 8080}}
+;; Tests start only :kura/tenants (kura.system/tenants and kura.system/ledger);
+;; `clojure -M:serve:pro` starts every key.
+{[:kura/tenants :kura.adapter.datomic-pro/tenants] {:host "localhost" :port 4334 :password "kura-dev"
+                                                    ;; a new prefix per system, its databases
+                                                    ;; deleted when it halts
+                                                    :prefix :fresh}
+ ;; dev data: two tenants, acme and birch, each with a customer and a story of its own, recorded
+ ;; at start so the service has answers to give. The key returns the tenants, and the server takes
+ ;; them from it, so it answers only once both stories are on record.
+ :kura.demo/tenants {:tenants #ig/ref :kura/tenants}
+ :kura.adapter.http/server {:tenants #ig/ref :kura.demo/tenants :port 8080}}

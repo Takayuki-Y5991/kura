@@ -144,3 +144,16 @@
       (is (= {:credit-balance 0 :credit-applied 0 :due 2200} (credit (adjustment ledger "2026-09-05" "c" :jul))))
       (is (= #{{:period-start (date "2026-07-01") :kind :made :amount 5720 :recorded (date "2026-07-11")}}
              (without-ids (credits ledger "2026-07-31" "c")))))))
+
+(deftest credit-entries-recorded-on-one-day-come-in-the-order-recorded
+  (let [ledger (doto (ledger-with-rules) (downgrade-in-july! "d" :max 9300))]
+    (issue! ledger "2026-07-11" "d" :jul {:subtotal -5200 :tax -520 :total -5720
+                                        :settled-as :carry-credit :credit-applied 0})
+    ;; on the same day, September before August, so the order recorded is not the periods' order
+    (issue! ledger "2026-07-11" "d" :sep {:subtotal 3100 :tax 310 :total 3410
+                                        :settled-as :charge :credit-applied 3410})
+    (issue! ledger "2026-07-11" "d" :aug {:subtotal 3100 :tax 310 :total 3410
+                                        :settled-as :charge :credit-applied 2310})
+    (testing "5720 made for July, 3410 used by September, then the 2310 left used by August, all on 11 July"
+      (is (= [[:made 5720 (date "2026-07-01")] [:used 3410 (date "2026-09-01")] [:used 2310 (date "2026-08-01")]]
+             (map (juxt :kind :amount :period-start) (credits ledger "2026-07-11" "d")))))))

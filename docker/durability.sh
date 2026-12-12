@@ -9,6 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 compose=(docker compose -f docker/compose.yaml)
+# a tenant's database is its store's prefix and its name; the scripts use the tenant "default"
 name="kura-durability-$(date +%s)"
 restored="$name-restored"
 uri() { echo "datomic:dev://localhost:4334/$1?password=kura-dev"; }
@@ -22,18 +23,18 @@ wait_started() { # the transactor logs "System started" once it takes connection
 
 "${compose[@]}" up -d --build
 wait_started
-run record "$name" "$out/answers.edn"
+run record "$name-" "$out/answers.edn"
 
 echo "== restart"
 "${compose[@]}" restart
 wait_started
-run check "$name" "$out/answers.edn"
+run check "$name-" "$out/answers.edn"
 
 echo "== backup, empty the storage, restore"
-docker exec kura-transactor bin/datomic backup-db "$(uri "$name")" "file:/backup/$name"
+docker exec kura-transactor bin/datomic backup-db "$(uri "$name-default")" "file:/backup/$name"
 "${compose[@]}" down
 docker volume rm kura_kura-datomic-data
 "${compose[@]}" up -d
 wait_started
-docker exec kura-transactor bin/datomic restore-db "file:/backup/$name" "$(uri "$restored")"
-run check "$restored" "$out/answers.edn"
+docker exec kura-transactor bin/datomic restore-db "file:/backup/$name" "$(uri "$restored-default")"
+run check "$restored-" "$out/answers.edn"

@@ -1,6 +1,6 @@
 (ns kura.adapter.http
-  "The ledger's central question over HTTP: what a customer owes for a period, as known on a
-  date, and why. Read-only; one route, answered as JSON from `kura.core` alone."
+  "The ledger's central question over HTTP: what a tenant's customer owes for a period, as known
+  on a date, and why. Read-only; one route, answered as JSON from `kura.core` alone."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -40,15 +40,16 @@
 
 (defn- refuse [status message] (respond status {:error message}))
 
-(defn- owed [ledger {{:keys [customer-id]} :path-params {{:keys [start end known-on]} :query} :parameters}]
-  (cond
-    (not (.isAfter ^LocalDate end start))
+(defn- owed [tenants {{{:keys [tenant customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
+  ;; the period first, so a malformed request costs no storage call
+  (if-not (.isAfter ^LocalDate end start)
     (refuse 400 (str "end " end " should be after start " start))
-    ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
-    (not (core/on-record? ledger customer-id known-on))
-    (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on))
-    :else
-    (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))))
+    (if-let [ledger (core/ledger-of tenants tenant)]
+      ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
+      (if (core/on-record? ledger customer-id known-on)
+        (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))
+        (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on)))
+      (refuse 404 (str "no tenant " (pr-str tenant))))))
 
 (defn- errors
   "A parameter the coercion refused, as 400 with each parameter named; anything else thrown, as
@@ -64,13 +65,17 @@
                  (refuse 500 "the service failed to answer; the cause is in its error output")))))))
 
 (defn handler
-  "The Ring handler answering from the ledger."
-  [ledger]
+  "The Ring handler answering from the tenants' ledgers, each request from the ledger of the
+  tenant its path names. A name that is not a `core/Tenant`, or an id that is not a `core/Customer`,
+  is refused with 400 before it reaches storage, as a malformed date is: it names no tenant or
+  customer, whichever exist."
+  [tenants]
   (ring/ring-handler
    (ring/router
-    ["/customers/:customer-id/owed"
-     {:get {:parameters {:query [:map [:start date] [:end date] [:known-on date]]}
-            :handler #(owed ledger %)}}]
+    ["/tenants/:tenant/customers/:customer-id/owed"
+     {:get {:parameters {:path [:map [:tenant core/Tenant] [:customer-id core/Customer]]
+                         :query [:map [:start date] [:end date] [:known-on date]]}
+            :handler #(owed tenants %)}}]
     {:data {:coercion malli/coercion
             :middleware [errors wrap-params coercion/coerce-request-middleware]}})
    (ring/create-default-handler
@@ -79,8 +84,8 @@
 
 (defmethod ig/init-key ::server
   ;; :port 0 takes a free port; the one bound is read back as ::port, for tests
-  [_ {:keys [ledger port]}]
-  (let [^Server server (jetty/run-jetty (handler ledger) {:port port :join? false})]
+  [_ {:keys [tenants port]}]
+  (let [^Server server (jetty/run-jetty (handler tenants) {:port port :join? false})]
     {::server server ::port (.getLocalPort ^ServerConnector (first (.getConnectors server)))}))
 
 (defmethod ig/halt-key! ::server [_ {::keys [^Server server]}] (.stop server))

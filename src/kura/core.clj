@@ -1,6 +1,6 @@
 (ns kura.core
   "The use cases: ask what is owed as known on a date and whether a customer is on record,
-  record facts, issue an adjustment.
+  record facts, issue an adjustment; create a tenant and find its ledger.
   Storage is reached only through `kura.port`."
   (:require [clojure.walk :as walk]
             [kura.core.owed :as owed]
@@ -124,3 +124,37 @@
     ;; shortcut: as in record!, a second writer between asking and storing goes unseen
     (port/record-issued! ledger recorded-on customer-id start adjustment)
     adjustment))
+
+(def Tenant
+  "A tenant's name: 2 to 32 lowercase letters, digits and hyphens, starting with a letter and not
+  ending with a hyphen. It becomes part of a database name, so nothing else reaches storage."
+  ;; \z, not $: $ also matches before a final newline
+  [:re {:error/message "should be 2 to 32 lowercase letters, digits or hyphens, starting with a letter and not ending with a hyphen"}
+   #"^[a-z][a-z0-9-]{0,30}[a-z0-9]\z"])
+
+(def Customer
+  "The customer id rule, `port/Customer`, which every fact's :customer follows; here for callers
+  that reach only the core, such as the HTTP adapter."
+  port/Customer)
+
+(def ^:private tenant? (m/validator Tenant))
+
+(defn- check-tenant [tenant]
+  (when-not (tenant? tenant)
+    (refuse (str "Refused tenant " (pr-str tenant) ": a tenant's name "
+                 (-> Tenant second :error/message))
+            {:tenant tenant})))
+
+(defn ledger-of
+  "The tenant's ledger, or nil when no tenant of that name exists; asking creates nothing.
+  Refuses a name that is not a `Tenant` before it reaches storage."
+  [tenants tenant]
+  (check-tenant tenant)
+  (when (contains? (port/tenant-names tenants) tenant) (port/open tenants tenant)))
+
+(defn create-tenant!
+  "Creates the tenant with an empty ledger and returns the ledger; for a tenant that exists,
+  returns its ledger, losing nothing. Refuses a name that is not a `Tenant`."
+  [tenants tenant]
+  (check-tenant tenant)
+  (port/create! tenants tenant))

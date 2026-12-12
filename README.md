@@ -18,7 +18,7 @@ runs in-process, in memory.
 
 ```sh
 clojure -M:test    # all tests, about 17 seconds; it ends with:
-                   # Ran 75 tests containing 1464 assertions.
+                   # Ran 83 tests containing 1542 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -27,22 +27,32 @@ The same tests on Datomic Pro, the storage chosen for stage 2, need Docker:
 
 ```sh
 docker compose -f docker/compose.yaml up -d --build   # the transactor; the first build downloads Datomic
-clojure -M:test:pro    # the same tests, each ledger in a new database, deleted at the end
+clojure -M:test:pro    # the same tests, each tenant in a new database, deleted at the end
 docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
 docker compose -f docker/compose.yaml stop
 ```
 
-The service answers the central question over HTTP, on the demo's story, recorded at start
-(add `:pro` to run it on the transactor):
+The service answers the central question over HTTP for two dev tenants, each a database
+of its own with a customer and a story recorded at start (add `:pro` to run it on
+the transactor). `acme` has the demo's story; `birch` has a shorter one:
 
 ```sh
 clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop
-curl 'http://localhost:8080/customers/c1/owed?start=2026-07-01&end=2026-08-01&known-on=2026-07-20'
+curl 'http://localhost:8080/tenants/acme/customers/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y/owed?start=2026-07-01&end=2026-08-01&known-on=2026-07-20'
 # {"subtotal":2100,"tax":210,"total":2310,"action":"charge",...,"due":2310,"because":{...}}
+curl 'http://localhost:8080/tenants/birch/customers/cus_01JF3QA5K9D7G2H4B6C8E0S1TZ/owed?start=2026-10-01&end=2026-11-01&known-on=2026-11-10'
+# {"subtotal":4800,"tax":480,"total":5280,"action":"charge",...,"due":5280,"because":{...}}
 ```
 
-July as known on 20 July: the 5,720 of the excerpt below, less the 3,410 already issued.
-The route, its JSON form and its error answers are in `ARCHITECTURE.md` under "HTTP".
+acme's July as known on 20 July: the 5,720 of the excerpt below, less the 3,410 already
+issued. birch's customer is in another database: Basic for 14 days and Pro for 17 in
+October; asked of acme, its id is 404. An unknown tenant is 404; a name that is not 2 to
+32 lowercase letters, digits or hyphens is 400, and so is a customer id that is not 1 to
+64 ASCII letters, digits, `-`, `_` or `.` starting with a letter or digit. The route, its JSON form and its error answers are in
+`ARCHITECTURE.md` under "HTTP".
+
+There is no authentication yet: anyone who can reach the service can name any tenant
+and read its ledger. Run it only where you alone can reach it.
 
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To
@@ -105,7 +115,8 @@ with the invoice as known then under `[:because :invoice]`. `start` and `known-o
 (core/owed-as-known ledger "c1" {:start start :end (.plusMonths start 1)} known-on)
 ```
 
-`ledger` is `(kura.adapter.datomic/fresh-ledger)`, an empty in-memory ledger. Facts are
+`ledger` is a tenant's ledger, `(core/create-tenant! tenants "acme")`, or a new, empty one
+from `(kura.system/ledger)`. Facts are
 recorded as maps in billing terms, as in
 `(core/record! ledger recorded-on [{:fact :plan-change :customer "c1" :plan :pro :from date}])`,
 and `(core/issue! ledger recorded-on "c1" period)` computes and records in one step.
@@ -163,13 +174,14 @@ suits this because "as known on date Y" is one `as-of` call. The costs:
   recordings on the same date are accepted. So stories must be dated in the past, in
   increasing order. The demo and tests carry fixed 2026 dates, so they need a machine
   clock later than those.
-- `fresh-ledger` installs the schema with an early date. A plain transaction would
+- Creating a tenant installs the schema with an early date. A plain transaction would
   stamp it with today, and every earlier recording would be refused.
 - Dates are UTC midnight. Time zones are not handled.
 
 **2. A pure core and one storage namespace.** `kura.core.owed` turns plain maps into an
-invoice or an adjustment, with no database and no clock. `kura.adapter.datomic` is the
-only namespace that touches Datomic (a test enforces it). `kura.core` reaches it through
+invoice or an adjustment, with no database and no clock. `kura.adapter.datomic` holds
+every query and write, and its two bindings (`datomic-local`, `datomic-pro`) are the
+only namespaces that require Datomic (a test enforces it). `kura.core` reaches it through
 the `Ledger` protocol in `kura.port`: reads return plain maps, writes take facts as maps
 in billing terms, and a correction is the same fact recorded again with the same key. So
 the core is tested without a database, as in `credit-is-applied-after-tax-up-to-the-charge`
@@ -234,8 +246,9 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   decision: a rate that takes effect mid-period applies from the next period
   (`a-mid-period-rate-applies-from-the-next-period` in
   `test/integration/kura/tax_change_test.clj`).
-- Synthetic data, in memory by default. Over HTTP, one read-only route; no writes, tenants,
-  authentication, TLS or payments.
+- Synthetic data, in memory by default. Over HTTP, one read-only route, a database per
+  tenant; no writes, authentication, TLS or payments, and no way to create a tenant over
+  HTTP.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a cancellation that would empty a period already
@@ -248,6 +261,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 
 `PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/core/owed.clj`, `src/kura/core.clj`,
 `src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`,
-`demo/kura/demo.clj` and `src/kura/adapter/http.clj`.
+`demo/kura/demo.clj` and `src/kura/adapter/http.clj`; for tenants,
+`src/kura/adapter/datomic_local.clj` and `datomic_pro.clj`.
 
 "Kura" is a working title.

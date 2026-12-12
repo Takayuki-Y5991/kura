@@ -1,31 +1,21 @@
 (ns kura.adapter.datomic
-  "The Ledger port on Datomic: reads and writes billing facts. Binds it to Datomic Local through
-  the client API, and holds what `kura.adapter.datomic-pro` reuses for the peer API."
-  ;; Both what is common to Datomic and the Datomic Local binding; split in three (common, local,
-  ;; pro) when stage 2 wires the service.
+  "The Ledger port on Datomic, common to both bindings: the schema, the readers, the writes and
+  the ledger record. Reaches Datomic only through the `Api` protocol, which
+  `kura.adapter.datomic-local` and `kura.adapter.datomic-pro` extend. A ledger is one connection
+  to one database; which database is the bindings' business, never a query's."
   (:require [clojure.set :as set]
-            [datomic.client.api :as d]
-            [integrant.core :as ig]
             [kura.port :as port])
   (:import (java.time LocalDate ZoneOffset)
            (java.util Date)))
 
 (defprotocol Api
-  "The calls where Datomic's client API, used here on Datomic Local, and the peer API differ,
-  dispatched on the connection or database value. Everything else in this namespace is shared:
-  `kura.adapter.datomic-pro` extends this to the peer's types and reuses the rest."
+  "The calls where Datomic's client API, used on Datomic Local, and the peer API differ,
+  dispatched on the connection or database value. Everything else in this namespace is shared."
   (db-of [conn] "The current database value.")
   (transact-data [conn tx-data] "Transacts tx-data, waiting for the result.")
   (q* [db query args] "Runs the query with db as its first input.")
-  (as-of [db t] "The database as of t: a transaction or an instant."))
-
-;; the client API is the default: its connection and database types are internal to Datomic Local
-(extend-protocol Api
-  Object
-  (db-of [conn] (d/db conn))
-  (transact-data [conn tx-data] (d/transact conn {:tx-data tx-data}))
-  (q* [db query args] (apply d/q query db args))
-  (as-of [db t] (d/as-of db t)))
+  (as-of [db t] "The database as of t: a transaction or an instant.")
+  (t-of [conn tx] "The t of the transaction tx."))
 
 (defn- q [query db & args] (q* db query args))
 
@@ -372,7 +362,7 @@
           db customer-id (->inst period-start))
        ;; ?e is read through the pull: Datomic Local fails a :find naming ?e both bare and in a pull
        (map (fn [[fact subtotal tax total at tx]]
-              (cond-> (merge {:subtotal subtotal :tax tax :total total :recorded (->date at)}
+              (cond-> (merge {:subtotal subtotal :tax tax :total total :recorded (->date at) :tx tx}
                              (set/rename-keys (select-keys fact [:db/id :issued/settled-as :issued/credit-applied])
                                               {:db/id :id :issued/settled-as :settled-as
                                                :issued/credit-applied :credit-applied}))
@@ -382,7 +372,7 @@
   "A customer's credit entries from every period: :made by an issued fact settled as
   :carry-credit (its total, negated), :used by an issued fact's credit applied."
   [db customer-id]
-  (->> (q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied]) ?start ?total ?when
+  (->> (q '[:find (pull ?e [:db/id :issued/settled-as :issued/credit-applied]) ?start ?total ?when ?t
             :in $ ?cid
             :where
             [?c :customer/id ?cid]
@@ -391,11 +381,19 @@
             [?e :issued/total ?total ?t]
             [?t :db/txInstant ?when]]
           db customer-id)
-       (mapcat (fn [[{:keys [db/id issued/settled-as issued/credit-applied]} start total at]]
-                 (let [entry {:id id :period-start (->date start) :recorded (->date at)}]
+       (mapcat (fn [[{:keys [db/id issued/settled-as issued/credit-applied]} start total at tx]]
+                 (let [entry {:id id :period-start (->date start) :recorded (->date at) :tx tx}]
                    (cond-> []
                      (= :carry-credit settled-as) (conj (assoc entry :kind :made :amount (- total)))
                      (pos? (or credit-applied 0)) (conj (assoc entry :kind :used :amount credit-applied))))))))
+
+(defn- in-recording-order
+  "Entries read with the :tx that recorded them, in recording order and the same day's in
+  transaction order, without :tx. A query's order is not fixed. Datomic promises that each
+  transaction's t is greater than any before it; entity ids, the transaction's included, are
+  opaque (https://docs.datomic.com/glossary.html#t)."
+  [conn entries]
+  (map #(dissoc % :tx) (sort-by (juxt :recorded #(t-of conn (:tx %))) entries)))
 
 (defn- entity
   "m as the entity on record that matches the where clauses on ?e, or else as a new one named
@@ -449,7 +447,8 @@
       {:changes (plan-changes db customer-id) :prices (prices db) :tax-rates (tax-rates db)
        :roundings (roundings db) :cancellations (cancellations db customer-id) :policies (policies db)
        :discounts (discounts db customer-id)
-       :issued (issued db customer-id period-start) :credits (credits db customer-id)}))
+       :issued (in-recording-order conn (issued db customer-id period-start))
+       :credits (in-recording-order conn (credits db customer-id))}))
   (record! [_ recorded-on facts]
     (let [db (db-of conn)]
       (transact! conn recorded-on (mapcat #(tx-data db %) facts))
@@ -462,17 +461,3 @@
               (q '[:find ?start :in $ ?cid
                    :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
                  (as-known conn known-on) customer-id)))))
-
-(defn fresh-ledger
-  "A new, empty in-memory ledger. The schema is recorded on 1 January 2026, so that any later
-  date can be recorded: a plain transaction would stamp it with today."
-  []
-  (let [client (d/client {:server-type :datomic-local :system "kura" :storage-dir :mem})
-        db-name (str (random-uuid))]
-    (d/create-database client {:db-name db-name})
-    (let [conn (d/connect client {:db-name db-name})]
-      (transact! conn (LocalDate/of 2026 1 1) schema)
-      (->DatomicLedger conn))))
-
-;; no halt-key!: an in-memory database ends with the JVM
-(defmethod ig/init-key ::ledger [_ _] (fresh-ledger))

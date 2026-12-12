@@ -58,6 +58,27 @@
                         {:fact :plan-change :customer "nobody" :plan :pro :from (date on)}))
       (is (= [10] (map :percent (:tax-rates (port/knowledge ledger "c1" (:start october) (date on)))))))))
 
+(def good-ids ["c1" "0f8fad5b-d4cb-4cfa-a5b1-0e4a1c2d3e4f" "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+               "cus_01ARZ3NDEKTSV4RRFFQ69G5FAV" (apply str (repeat 64 "a"))])
+(def bad-ids ["" (apply str (repeat 65 "a")) ".c1" ".." "c 1" "c/1" "c\"1" "cé1" "аcme" "c1\n"])
+
+(deftest a-customer-id-follows-the-rule-in-every-fact
+  (let [ledger (ledger-with-rules)
+        on "2026-10-01"]
+    (testing "a good id is taken"
+      (doseq [id good-ids]
+        (record! ledger on {:fact :sign-up :customer id :plan :basic :from (date on)})
+        (is (core/on-record? ledger id (date on)) id)))
+    (testing "a bad id is refused in every fact that names a customer, before storage"
+      (doseq [id bad-ids
+              fact [{:fact :sign-up :customer id :plan :basic :from (date on)}
+                    {:fact :plan-change :customer id :plan :pro :from (date on)}
+                    {:fact :plan-change-moved :customer id :from (date on) :to (date "2026-10-02")}
+                    {:fact :cancellation :customer id :from (date on) :reason :customer-request}
+                    {:fact :discount :customer id :percent 10 :from (date on) :until (date "2026-11-01")}]]
+        (refused #"Refused .*:customer \[\"should be 1 to 64 ASCII letters, digits, hyphens, underscores or dots, starting with a letter or digit\"\]"
+                 (record! ledger on fact))))))
+
 (deftest a-cancellation-that-would-empty-an-issued-period-is-refused
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
     (issue! ledger "2026-10-02" "c1")
