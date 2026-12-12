@@ -1,7 +1,8 @@
 # Issue 16: one question answered over HTTP
 
-Status: purpose and goals drafted on 2026-12-12, awaiting the author's agreement.
-Means not chosen; nothing is built. Issues 1 to 15 are done; their conclusions are in
+Status: purpose and goals agreed by the author on 2026-12-12, with the libraries (Ring
+with Jetty, reitit, clojure.data.json) and 404 for a customer not on record. A prototype
+is being built; nothing is committed of it.
 ARCHITECTURE.md and PRODUCT.md.
 
 ## Purpose
