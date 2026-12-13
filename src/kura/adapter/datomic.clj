@@ -436,7 +436,8 @@
 
 (defn- tx-data
   "One fact of the shape `port/Fact` as transaction data. A fact whose natural key is on
-  record updates that entity: Datomic keeps the old values, so a correction adds history."
+  record updates that entity: Datomic keeps the old values, so a correction adds history. A
+  withdrawal retracts the cancellation's datoms, which history keeps too."
   [db {:keys [fact customer plan from] :as f}]
   (let [from (some-> from ->inst)
         c (str "customer " customer)
@@ -454,6 +455,14 @@
       [{:db/id c :customer/id customer}
        (entity db [:cancellation customer from] (of-customer "cancellation")
                {:cancellation/customer c :cancellation/reason (:reason f) :cancellation/effective-from from})]
+      ;; its own datoms, the reason as it stands now: as of a day before, the cancellation is still
+      ;; there. Not :db/retractEntity, which would also retract the :issued/cancellation naming it
+      :cancellation-withdrawn
+      (let [[e cid reason] (first (q {:find '[?e ?c ?reason]
+                                      :where (conj (of-customer "cancellation") '[?e :cancellation/reason ?reason])} db))]
+        [[:db/retract e :cancellation/customer cid]
+         [:db/retract e :cancellation/effective-from from]
+         [:db/retract e :cancellation/reason reason]])
       :discount
       [{:db/id c :customer/id customer}
        (entity db [:discount customer from] (of-customer "discount")

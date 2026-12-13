@@ -32,6 +32,7 @@
     (:sign-up :plan-change) (update state :changes conj {:plan plan :from from})
     :plan-change-moved (update state :changes (partial mapv #(if (= from (:from %)) (assoc % :from to) %)))
     :cancellation (update state :cancellations conj {:reason (:reason f) :from from})
+    :cancellation-withdrawn (update state :cancellations (partial filterv #(not= from (:from %))))
     ;; a discount on record with the same first day is corrected
     :discount (update state :discounts #(conj (vec (remove (fn [d] (= from (:from d))) %))
                                               {:percent (:percent f) :from from :until (:until f)}))
@@ -276,7 +277,15 @@
       :steps [["2026-05-02" [{:fact :discount :customer customer :percent 100 :from (day "2026-05-01")
                               :until (day "2026-06-01")}]]
               ["2026-05-03" {:issue "2026-05-01"}]
-              ["2026-06-01" {:issue "2026-06-01"}]]}}))
+              ["2026-06-01" {:issue "2026-06-01"}]]}
+     ;; a cancellation withdrawn: the next month, emptied by it, is billed again
+     :withdrawn-cancellation
+     {:signup (day "2026-07-01")
+      :opening [(rules 3100 6200) (sign-up :basic "2026-07-01")]
+      :steps [["2026-07-02" {:issue "2026-07-01"}]
+              ["2026-07-20" [{:fact :cancellation :customer customer :from (day "2026-07-20") :reason :customer-request}]]
+              ["2026-07-25" [{:fact :cancellation-withdrawn :customer customer :from (day "2026-07-20")}]]
+              ["2026-08-01" {:issue "2026-08-01"}]]}}))
 
 (defn- scripted-story [seed {:keys [signup opening steps]}]
   (let [periods (periods-from signup)]
@@ -297,7 +306,8 @@
   An issue settles the adjustment as its action (:charge :refund :carry-credit, or :none for
   a record of zero); a charge applies the credit balance up to its total. Its lines are those
   of the invoice it was measured from. An issue is always recorded alone. A cancellation is dated the day it is
-  recorded, and no plan change is dated on or after it: the ledger refuses one."
+  recorded, and no plan change is dated on or after it: the ledger refuses one. A withdrawal, in
+  a scripted story only, names a cancellation on record."
   [seed]
   (if (keyword? seed)
     (scripted-story seed (scripted seed))

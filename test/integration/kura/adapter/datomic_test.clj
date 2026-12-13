@@ -4,6 +4,7 @@
   at once gets the schema once, and is never listed before it. The Pro password is never printed."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [datomic.client.api :as d]
             [integrant.core :as ig]
             [kura.adapter.datomic :as datomic]
             [kura.core :as core]
@@ -428,3 +429,40 @@
       (testing "and a write after it is signed"
         (core/record! (core/acting-as ledger "after") today [{:fact :plan-change :customer "c1" :plan :basic :from today}])
         (is (= #{[(date "2026-10-01") nil] [today "after"]} (:changes (by-of ledger (str today)))))))))
+
+(deftest a-withdrawal-is-signed-by-its-maker-in-the-stores-history
+  ;; the service reads no withdrawal back: who made it, and its recorded date, are on the
+  ;; retracting transaction, found only through the store's history
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+        history (if pro? (requiring-resolve 'datomic.api/history) d/history)]
+    (core/record! (core/acting-as ledger "desk-a") (date "2026-10-02")
+                  [{:fact :cancellation :customer "c1" :from (date "2026-10-20") :reason :customer-request}])
+    (core/record! (core/acting-as ledger "desk-b") (date "2026-10-03")
+                  [{:fact :cancellation-withdrawn :customer "c1" :from (date "2026-10-20")}])
+    (is (= #{["desk-a" (inst "2026-10-02") true] ["desk-b" (inst "2026-10-03") false]}
+           (set (datomic/q* (history (datomic/db-of (:conn ledger)))
+                            '[:find ?by ?at ?added
+                              :where [?e :cancellation/effective-from _ ?tx ?added] [?tx :tx/by ?by] [?tx :db/txInstant ?at]]
+                            []))))))
+
+(deftest a-withdrawal-retracts-its-own-cancellation-and-nothing-else
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (sign-up! "c2" :basic))
+        cancel (fn [customer from reason] {:fact :cancellation :customer customer :from (date from) :reason reason})
+        cancellations (fn [customer on] (map #(dissoc % :id) (:cancellations (port/knowledge ledger customer (date "2026-10-01") (date on)))))]
+    (core/record! ledger (date "2026-10-02") [(cancel "c1" "2026-10-20" :customer-request)])
+    (core/record! ledger (date "2026-10-03") [(cancel "c1" "2026-10-20" :policy-violation) ; its reason corrected
+                                              (cancel "c1" "2026-11-15" :customer-request)
+                                              (cancel "c2" "2026-10-20" :customer-request)])
+    (core/record! ledger (date "2026-10-04") [{:fact :cancellation-withdrawn :customer "c1" :from (date "2026-10-20")}])
+    (is (= [{:from (date "2026-11-15") :reason :customer-request :recorded (date "2026-10-03")}] (cancellations "c1" "2026-10-04"))
+        "c1's other cancellation stays")
+    (is (= [{:from (date "2026-10-20") :reason :customer-request :recorded (date "2026-10-03")}] (cancellations "c2" "2026-10-04"))
+        "so does another customer's on the same day")
+    (is (= #{(date "2026-10-20") (date "2026-11-15")} (set (map :from (cancellations "c1" "2026-10-03")))))
+    (is (= :policy-violation (:reason (first (filter #(= (date "2026-10-20") (:from %)) (cancellations "c1" "2026-10-03")))))
+        "as known before, the withdrawn one with its corrected reason")
+    (testing "no entity keeps part of a cancellation: each attribute is held by the two that stay"
+      (let [holding #(set (map first (datomic/q* (datomic/db-of (:conn ledger)) '[:find ?e :in $ ?a :where [?e ?a]] [%])))
+            held (map holding [:cancellation/customer :cancellation/effective-from :cancellation/reason])]
+        (is (apply = held))
+        (is (= 2 (count (first held))))))))

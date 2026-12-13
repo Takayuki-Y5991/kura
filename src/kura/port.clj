@@ -77,6 +77,8 @@
   with the same key corrects: a sign-up or plan change (customer, from); a price or policy
   (plan, from); a tax rate or rounding rule (from); a cancellation or discount (customer, from).
   :plan-change-moved changes the date of the customer's plan change from :from to :to.
+  :cancellation-withdrawn takes the customer's cancellation from :from off the record from then on;
+  as known before, it stands.
   A discount takes :percent off every period whose first day is in [:from :until)."
   [:multi {:dispatch :fact}
    (fact :sign-up [:customer Customer] [:plan Plan] [:from date])
@@ -88,4 +90,5 @@
    (fact :rounding [:mode [:enum :half-up :half-even :down :up]] [:tax-level [:enum :per-line :per-invoice]]
          [:from date])
    (fact :cancellation [:customer Customer] [:from date] [:reason [:enum :customer-request :policy-violation]])
+   (fact :cancellation-withdrawn [:customer Customer] [:from date])
    (fact :discount [:customer Customer] [:percent [:int {:min 1 :max 100 :error/message "should be a whole percent from 1 to 100"}]] [:from date] [:until date])])

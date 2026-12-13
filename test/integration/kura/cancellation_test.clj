@@ -1,6 +1,7 @@
 (ns kura.cancellation-test
   "A customer who cancels keeps the paid period, owes nothing after it, and may sign up
-  again under a new id. A termination for a policy violation bills the same way."
+  again under a new id. A termination for a policy violation bills the same way. A cancellation
+  withdrawn counts for nothing from the withdrawal on."
   (:require [clojure.test :refer [deftest is testing]]
             [kura.system :as system]
             [kura.core :as core]
@@ -143,3 +144,40 @@
     (testing "no credit arises"
       (is (empty? (credits later "c1")))
       (is (empty? (credits soon "c1"))))))
+
+(def ^:private withdrawal {:fact :cancellation-withdrawn :customer "c1" :from (date "2026-08-20")})
+
+(deftest a-withdrawn-cancellation-counts-for-nothing-from-the-withdrawal-on
+  (let [ledger (doto (cancelled-on-20-august :customer-request)
+                 (core/record! (date "2026-08-25") [withdrawal]))]
+    (testing "1: as known on 25 August, September is Basic 30 days again, 3100 + 310 = 3410 due, and names no cancellation"
+      (let [sep (adjustment ledger "2026-08-25" "c1" :sep)]
+        (is (= {:lines [{:plan :basic :days 30 :amount 3100}] :subtotal 3100 :tax 310 :total 3410} (invoiced sep)))
+        (is (= {:subtotal 3100 :tax 310 :total 3410 :action :charge :credit-applied 0 :due 3410} (settled sep)))
+        (is (nil? (named sep)))
+        (is (empty? (:cancellations (port/knowledge ledger "c1" (date "2026-09-01") (date "2026-08-25")))))))
+    (testing "2: as known on 24 August, before the withdrawal, the cancellation stands and is named"
+      (let [sep (adjustment ledger "2026-08-24" "c1" :sep)]
+        (is (= nothing (settled sep)))
+        (is (= {:from (date "2026-08-20") :reason :customer-request :recorded (date "2026-08-20")} (named sep)))))
+    (testing "September is issued in full"
+      (is (= 3410 (:total (issue! ledger "2026-08-26" "c1" :sep)))))))
+
+(deftest a-withdrawal-is-settled-by-an-adjustment-and-an-issue-keeps-the-cancellation-it-names
+  ;; under the rules now no period after a cancellation can be issued, so an issued record names
+  ;; one only in a return stored before a cancellation was final: here a plan change past the core
+  (let [ledger (cancelled-on-20-august :customer-request)]
+    (port/record! ledger (date "2026-08-21") [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-09-10")}])
+    (testing "September issued with no plan until Pro from 10 September: Pro 21 days, 4340 + 434 = 4774"
+      (is (= {:total 4774 :action :charge} (select-keys (issue! ledger "2026-08-22" "c1" :sep) [:total :action]))))
+    (core/record! ledger (date "2026-08-23") [withdrawal])
+    (testing "after the withdrawal: Basic 9 days (930) + Pro 21 days (4340) = 5270 + 527 = 5797, less 4774: 1023"
+      (is (= {:subtotal 930 :tax 93 :total 1023 :action :charge :credit-applied 0 :due 1023}
+             (settled (adjustment ledger "2026-08-23" "c1" :sep))))
+      (is (= 1023 (:total (issue! ledger "2026-08-24" "c1" :sep)))))
+    (testing "the first issue still reads back with its cancellation, the second with none"
+      (let [[first-issue second-issue] (get-in (adjustment ledger "2026-08-24" "c1" :sep) [:because :issued])]
+        (is (= [4774 1023] (map :total [first-issue second-issue])))
+        (is (= {:from (date "2026-08-20") :reason :customer-request :recorded (date "2026-08-20")}
+               (dissoc (get-in first-issue [:because :cancellation]) :id)))
+        (is (nil? (get-in second-issue [:because :cancellation])))))))

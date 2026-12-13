@@ -61,9 +61,10 @@
   "Refuses a fact that contradicts what is on record: a sign-up or plan change to a plan with
   no price in force on its first day, a move of a plan change to a day on which its plan has
   none (prices in the same list count, `listed-prices`), a sign-up for a customer already on
-  record, a plan change or cancellation for a customer not on record, a move of a
-  plan change that is not on record or onto a day already taken, a plan change or a move with
-  either day on or after a cancellation of the customer (a cancellation is final for its id), a
+  record, a plan change, cancellation or withdrawal for a customer not on record, a move of a
+  plan change that is not on record or onto a day already taken, a withdrawal of a cancellation
+  that is not on record, a plan change or a move with either day on or after a cancellation of
+  the customer (a cancellation is final for its id unless withdrawn), a
   cancellation dated on or before a plan change of the customer, a cancellation dated on
   or before the first day of a period already issued, which would empty that period, and a
   discount that ends on or before its first day or would change the discount of an issued period."
@@ -86,7 +87,7 @@
                    (refuse (str "Refused " (show f) ": " customer " is already on record, from " (first (sort starts))
                                 "; a sign-up makes a new customer, under a new id")
                            {:kura/refusal :conflict :fact f}))
-        (:plan-change :plan-change-moved :cancellation :discount)
+        (:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount)
         (when (empty? starts)
           (refuse (str "Refused " (show f) ": no customer " (pr-str customer) " is on record; record a :sign-up first")
                   {:kura/refusal :not-found :fact f}))
@@ -123,6 +124,11 @@
                        ", and a cancellation dated on or before a plan change would leave it in force;"
                        " a cancellation is dated after the customer's last plan change")
                   {:kura/refusal :conflict :fact f :changes later})))
+      ;; a withdrawal names a cancellation on record by its natural key, as a move names a plan change
+      (when (and (= :cancellation-withdrawn fact) (not-any? #(= from (:from %)) (:cancellations known)))
+        (refuse (str "Refused " (show f) ": " customer " has no cancellation from " from " to withdraw"
+                     (when-let [on (seq (sort (map :from (:cancellations known))))] (str "; its cancellations are from " (show on))))
+                {:kura/refusal :conflict :fact f}))
       (when (= :discount fact)
         (when-not (.isAfter ^LocalDate (:until f) from)
           (refuse (str "Refused " (show f) ": :until " (:until f) " is not after :from " from
@@ -141,9 +147,16 @@
 
 (defn record!
   "Validates facts and stores them as recorded on the date, all or nothing. A fact whose
-  natural key is on record corrects it (see `port/Fact`)."
+  natural key is on record corrects it (see `port/Fact`). Refuses (:conflict) a withdrawal
+  listed with a cancellation of the same customer and :from: they are two writes."
   [ledger recorded-on facts]
   (run! check-shape facts)
+  ;; the list is one transaction, in which Datomic refuses a datom both retracted and asserted
+  (let [cancelled (set (map (juxt :customer :from) (filter #(= :cancellation (:fact %)) facts)))]
+    (when-let [f (first (filter #(and (= :cancellation-withdrawn (:fact %)) (cancelled ((juxt :customer :from) %))) facts))]
+      (refuse (str "Refused " (show f) ": a cancellation of " (:customer f) " from " (:from f)
+                   " is in the same list; send the withdrawal and the cancellation as two writes")
+              {:kura/refusal :conflict :fact f})))
   ;; the check and the write as one step: no other writer of the ledger between them (`port/alone`)
   (port/alone
    ledger
@@ -207,7 +220,7 @@
        (port/record-issued! ledger recorded-on customer-id start adjustment)
        adjustment))))
 
-(def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :discount])
+(def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount])
 (def ^:private rule-kinds
   "The tenant-wide rules: no customer, they bind every customer of the tenant."
   [:price :tax-rate :policy :rounding])
@@ -285,7 +298,8 @@
 
 (defn check-later!
   "Refuses (:invalid) anything but a later fact about a customer: a plan change, a move of one,
-  a cancellation or a discount, a map without :customer, which is given apart. Pure."
+  a cancellation, a withdrawal of one or a discount, a map without :customer, which is given
+  apart. Pure."
   [fact]
   (when-not (and (map? fact) (some #{(:fact fact)} later-kinds) (not (contains? fact :customer)))
     (refuse (str "Refused " (show fact) ": a later fact is a map whose :fact is one of " (pr-str later-kinds)

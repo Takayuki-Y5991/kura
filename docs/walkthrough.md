@@ -17,7 +17,7 @@ The service keeps the ledger over HTTP for two dev tenants, each a database of i
 with a customer and a story recorded at start (add `:pro` to run it on the transactor).
 `acme` has the demo's story; `birch` has a shorter one. A tenant's backend reads what a
 customer owes, signs a customer up, records later facts (a plan change, a moved plan
-change, a cancellation or a discount), records the tenant's terms (its rules, such as
+change, a cancellation, a withdrawn cancellation or a discount), records the tenant's terms (its rules, such as
 prices and tax rates) and issues a billing cycle. A request must carry an OAuth 2.0
 access token, a JWT whose `tenant` claim names one tenant and whose `scope` claim says
 what it may do; Kura checks it and answers for that tenant only. No path names a tenant.
@@ -182,7 +182,12 @@ curl -i -H "Authorization: Bearer $backdater" \
 # {"error":"Refused {:fact :cancellation, ...}: periods from (2026-07-01 2026-08-01 ...) are already issued to ..."}
 # a cancellation is final for its id: a plan change, or either day of a move, on or after it
 # is 409, and so is a cancellation on or before a plan change; a customer who returns is
-# signed up again with POST /customers, under a new id
+# signed up again with POST /customers, under a new id. One recorded by mistake is withdrawn
+# by naming its day; a day with none is 409
+curl -i -H "Authorization: Bearer $writer" -d "{\"fact\":\"cancellation-withdrawn\",\"from\":\"$today\"}" \
+  "http://localhost:8080/customers/$id/facts"
+# HTTP/1.1 409 Conflict
+# {"error":"Refused {:fact :cancellation-withdrawn, ...}: ... has no cancellation from 2026-12-13 to withdraw"}
 curl -i "http://localhost:8080/$owed"
 # HTTP/1.1 401 Unauthorized, WWW-Authenticate: Bearer
 # {"error":"a Bearer access token is required"}

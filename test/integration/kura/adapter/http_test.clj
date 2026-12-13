@@ -457,6 +457,21 @@
         (is (= [] (owed-lines handler c1 today "2026-12-20")))
         (is (= [] (owed-lines handler c1 "2026-12-20" "2027-01-20")))))))
 
+(deftest a-withdrawn-cancellation-lets-the-same-id-go-on
+  (let [handler (handler-of (story))]
+    (is (= 200 (:status (post handler writer (facts-of c1) {:fact "cancellation" :from today :reason "customer-request"}))))
+    (is (= [] (owed-lines handler c1 today "2026-12-20")))
+    (is (= {:recorded-on today :fact {:fact "cancellation-withdrawn" :from today :customer c1}}
+           (:body (post handler writer (facts-of c1) {:fact "cancellation-withdrawn" :from today}))))
+    (testing "sent again: 409, no cancellation is on its day any more"
+      (is (= [409 (str "Refused {:fact :cancellation-withdrawn, :from " today ", :customer \"" c1 "\"}: " c1
+                       " has no cancellation from " today " to withdraw")]
+             (status+error (post handler writer (facts-of c1) {:fact "cancellation-withdrawn" :from today})))))
+    (testing "a plan change for the id is taken, and owed reflects it: Pro in full, 6200 + 620"
+      (is (= 200 (:status (post handler writer (facts-of c1) {:fact "plan-change" :plan "pro" :from today}))))
+      (is (= [["pro" 30]] (owed-lines handler c1 today "2026-12-20")))
+      (is (= 6820 (:total (:body (ask handler c1 (str "start=" today "&end=2026-12-20&known-on=" today)))))))))
+
 (deftest the-recorded-date-is-today-in-utc
   ;; 23:30 UTC on the 19th is 08:30 on the 20th in Tokyo: the service's today is still the 19th
   (let [handler (handler-of (story) {:clock (clock-at "2026-11-19T23:30:00Z")})]
@@ -479,7 +494,9 @@
              (refused writer "/customers" {:plan "basic" :from "2026-11-19"})))
       (is (= [403 (str "the caller lacks the scope ledger:backdate and ledger:write to record this fact on " today)]
              (refused "" (facts-of c1) {:fact "discount" :percent 10 :from "2026-11-01" :until "2026-12-01"})))
-      (is (= 403 (first (refused writer (facts-of c1) {:fact "plan-change-moved" :from "2026-12-01" :to "2026-11-01"})))))
+      (is (= 403 (first (refused writer (facts-of c1) {:fact "plan-change-moved" :from "2026-12-01" :to "2026-11-01"}))))
+      (is (= 403 (first (refused writer (facts-of c1) {:fact "cancellation-withdrawn" :from "2026-11-19"})))
+          "a withdrawal of a cancellation already in effect"))
     (is (zero? @asked))))
 
 (deftest a-body-that-is-not-a-fact-of-the-allowed-kinds-is-400
@@ -504,7 +521,7 @@
                     {:fact "sign-up" :plan "basic" :from today}
                     {:fact "plan-change" :plan "basic" :from today :customer c1}
                     {:plan "basic" :from today}]]
-        (is (re-find #"a later fact is a map whose :fact is one of \[:plan-change :plan-change-moved :cancellation :discount\]"
+        (is (re-find #"a later fact is a map whose :fact is one of \[:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount\]"
                      (second (refused (facts-of c1) fact)))
             (pr-str fact)))
       (is (re-find #":reason \[\"should be either :customer-request or :policy-violation\"\]"
@@ -518,6 +535,7 @@
     (doseq [fact [{:fact "plan-change" :plan "pro" :from today}
                   {:fact "plan-change-moved" :from today :to "2026-12-01"}
                   {:fact "cancellation" :from today :reason "customer-request"}
+                  {:fact "cancellation-withdrawn" :from today}
                   {:fact "discount" :percent 10 :from today :until "2027-01-01"}]]
       (is (= [404 (str "no customer \"" nobody "\" is on record; record a :sign-up first")]
              (update (status+error (post handler writer (facts-of nobody) fact)) 1 #(second (re-find #": (no customer .*)$" %))))

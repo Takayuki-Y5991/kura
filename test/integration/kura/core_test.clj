@@ -207,6 +207,9 @@
     (testing "a move reaches its :to as well as its :from"
       (is (= #{"ledger:backdate"} (missing #{"ledger:write"} {:fact :plan-change-moved :customer "c1"
                                                               :from (date "2026-12-01") :to (date "2026-11-01")}))))
+    (testing "a withdrawal of a cancellation already in effect reaches back"
+      (is (= #{"ledger:backdate"} (missing #{"ledger:write"} {:fact :cancellation-withdrawn :customer "c1" :from (date "2026-11-19")})))
+      (is (= #{} (missing #{"ledger:write"} {:fact :cancellation-withdrawn :customer "c1" :from today}))))
     (testing "a date that is not one is left to the shape check, which refuses the fact"
       (is (= #{} (missing #{"ledger:write"} {:fact :sign-up :plan :basic :from "yesterday"}))))))
 
@@ -468,3 +471,66 @@
       (record! ledger "2026-10-03" cancelled-on-20-october)
       (is (= :conflict (first (refusal ledger "2026-10-03" [sign-up])))))
     (is (= [(date "2026-10-01")] (map :from (customer-facts ledger "c1"))))))
+
+(def ^:private december {:start (date "2026-12-01") :end (date "2027-01-01")})
+(defn- withdrawal [from] {:fact :cancellation-withdrawn :customer "c1" :from (date from)})
+(defn- cancellations [ledger on] (map #(dissoc % :id) (:cancellations (port/knowledge ledger "c1" (:start november) (date on)))))
+
+(deftest a-withdrawal-names-a-cancellation-on-record
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+    (is (= [:conflict "Refused {:fact :cancellation-withdrawn, :customer \"c1\", :from 2026-10-20}: c1 has no cancellation from 2026-10-20 to withdraw"]
+           (refusal ledger "2026-10-02" [(withdrawal "2026-10-20")])))
+    (is (= [:not-found "Refused {:fact :cancellation-withdrawn, :customer \"c9\", :from 2026-10-20}: no customer \"c9\" is on record; record a :sign-up first"]
+           (refusal ledger "2026-10-02" [(assoc (withdrawal "2026-10-20") :customer "c9")])))
+    (record! ledger "2026-10-03" cancelled-on-20-october)
+    (is (= [:conflict "Refused {:fact :cancellation-withdrawn, :customer \"c1\", :from 2026-10-21}: c1 has no cancellation from 2026-10-21 to withdraw; its cancellations are from (2026-10-20)"]
+           (refusal ledger "2026-10-04" [(withdrawal "2026-10-21")]))
+        "another day: the message names the days on record")
+    (is (= :recorded (refusal ledger "2026-10-04" [(withdrawal "2026-10-20")])))
+    (testing "sent again: no cancellation is on its day any more, so nothing is withdrawn"
+      (is (= :conflict (first (refusal ledger "2026-10-04" [(withdrawal "2026-10-20")])))))
+    (testing "sent again after a cancellation is recorded on that day again: it is withdrawn again"
+      (record! ledger "2026-10-05" cancelled-on-20-october)
+      (is (= [[] 0 :none] (owed ledger "2026-10-05" november)))
+      (is (= :recorded (refusal ledger "2026-10-06" [(withdrawal "2026-10-20")])))
+      (is (= [[[:basic 30]] 3410 :charge] (owed ledger "2026-10-06" november))))))
+
+(deftest a-withdrawal-listed-with-a-cancellation-of-its-day-is-refused
+  ;; one list is one write: the cancellation's datoms would be retracted and asserted at once
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+        corrected (assoc cancelled-on-20-october :reason :policy-violation)]
+    (record! ledger "2026-10-03" cancelled-on-20-october)
+    (is (= [:conflict "Refused {:fact :cancellation-withdrawn, :customer \"c1\", :from 2026-10-20}: a cancellation of c1 from 2026-10-20 is in the same list; send the withdrawal and the cancellation as two writes"]
+           (refusal ledger "2026-10-04" [(withdrawal "2026-10-20") corrected])))
+    (is (= :conflict (first (refusal ledger "2026-10-04" [corrected (withdrawal "2026-10-20")]))) "in either order")
+    (is (= [{:from (date "2026-10-20") :reason :customer-request :recorded (date "2026-10-03")}] (cancellations ledger "2026-10-04"))
+        "nothing recorded")
+    (testing "as two writes, on one day: withdrawn, then cancelled again"
+      (is (= :recorded (refusal ledger "2026-10-04" [(withdrawal "2026-10-20")])))
+      (is (= :recorded (refusal ledger "2026-10-04" [corrected])))
+      (is (= [{:from (date "2026-10-20") :reason :policy-violation :recorded (date "2026-10-04")}] (cancellations ledger "2026-10-04"))))
+    (testing "with a cancellation of another day, one list is taken"
+      (is (= :recorded (refusal ledger "2026-10-05" [(withdrawal "2026-10-20") (assoc cancelled-on-20-october :from (date "2026-10-31"))])))
+      (is (= [(date "2026-10-31")] (map :from (cancellations ledger "2026-10-05")))))))
+
+(deftest after-a-withdrawal-the-id-goes-on
+  (testing "plan changes and moves on or after the withdrawn cancellation's day, then a new cancellation"
+    (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+      (record! ledger "2026-10-03" cancelled-on-20-october)
+      (record! ledger "2026-10-04" (withdrawal "2026-10-20"))
+      (is (= :recorded (refusal ledger "2026-10-05" [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-25")}])))
+      (is (= :recorded (refusal ledger "2026-10-05" [{:fact :plan-change-moved :customer "c1" :from (date "2026-10-25") :to (date "2026-10-20")}])))
+      (is (= [[[:basic 19] [:pro 12]] 4730 :charge] (owed ledger "2026-10-05" october)) "October: 1900 + 2400 + 430")
+      (is (= [[[:pro 30]] 6820 :charge] (owed ledger "2026-10-05" november)))
+      (is (= :recorded (refusal ledger "2026-10-06" [(assoc cancelled-on-20-october :from (date "2026-11-15"))])))
+      (is (= [[[:pro 30]] 6820 :charge] (owed ledger "2026-10-06" november)) "kept whole: the cancellation is inside it")
+      (is (= [[] 0 :none] (owed ledger "2026-10-06" december)))))
+  (testing "a cancellation on the wrong day is put right by withdrawing it, then cancelling on the right day"
+    (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+      (record! ledger "2026-10-03" cancelled-on-20-october)
+      (is (= [[] 0 :none] (owed ledger "2026-10-03" november)))
+      (record! ledger "2026-10-04" (withdrawal "2026-10-20"))
+      (record! ledger "2026-10-04" (assoc cancelled-on-20-october :from (date "2026-11-15")))
+      (is (= [[[:basic 30]] 3410 :charge] (owed ledger "2026-10-04" november)))
+      (is (= [[] 0 :none] (owed ledger "2026-10-04" december)))
+      (is (= [[] 0 :none] (owed ledger "2026-10-03" november)) "as known before, the wrong day stands"))))

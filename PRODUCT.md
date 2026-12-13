@@ -733,8 +733,10 @@ author's decision.
 4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-5. Undo a mistaken cancellation: today a cancellation is final for its id, and the
-   customer can only sign up again under a new one.
+5. An audit read: who withdrew a cancellation and when, and who corrected any fact and
+   when, read from the store's history without changing the stored shape. Today the
+   service reads back who recorded each fact as it stands, not the corrections and
+   withdrawals before it.
 6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 7. Stage 3: browser view in ClojureScript sharing code with the server.
 
@@ -771,6 +773,9 @@ author's decision.
   existing `:refund` policy choice stays as built and is not extended.
 - Export and re-import dropped by the author on 2026-12-05: the ledger has no
   reversing or destructive operation, so there is nothing an import must undo.
+  Note (2026-12-13): withdrawing a cancellation, below, is a reversing operation. It
+  retracts datoms and Datomic keeps them in history, so nothing is destroyed; an export,
+  were it taken up again, would have to carry withdrawals. The decision is not reopened.
   Assistant's note: immutability does not cover losing the storage itself; stage 1
   accepts that because every story regenerates from its seed, and stage 2 must name
   the storage-level backup when production storage is chosen.
@@ -778,7 +783,8 @@ author's decision.
   keeps the service to the end of the paid period. The period is charged in full:
   no refund and no credit arise from a cancellation. A cancellation cannot be
   reversed (the product flow prevents cancelling by mistake); a customer who wants
-  back signs up again.
+  back signs up again. Since 2026-12-13 an operator's mistaken cancellation is withdrawn
+  (below); a customer who wants back still signs up again.
 - A cancellation is final for its customer id, decided by the author on 2026-12-13. A
   customer who returns signs up again and gets a new id, as with Stripe subscriptions; a
   plan change, or either day of a move, on or after a cancellation is refused (409), and
@@ -789,7 +795,21 @@ author's decision.
   stored with a plan change after a cancellation still read as a return; the invoice is
   unchanged. Rejected: a stored re-sign-up fact on the same id, which changes the stored
   shape. Known costs: a returning customer's history is split across two ids, and a
-  mistaken cancellation cannot be undone (a candidate below).
+  mistaken cancellation could not be undone, until its withdrawal (below).
+- A mistaken cancellation is withdrawn, decided by the author on 2026-12-13. The later
+  fact `:cancellation-withdrawn {:customer :from}` names the cancellation by its natural
+  key; the adapter retracts the cancellation's own datoms, so from then on it counts for
+  nothing, the ledger as known before still has it, and an issued record keeps the
+  cancellation it names. It needs `ledger:write`, and `ledger:backdate` when its day is
+  before today; sent again it is 409, as a move sent again is. A wrong day is put right
+  by withdrawing, then cancelling on the right day, as two writes; the two in one list
+  are refused (409). No schema change, no new port operation. Rejected: a withdrawn mark
+  on the cancellation, since every cancellation read needs an exclusion clause on an
+  attribute older databases lack, and a cancellation recorded again on its day finds the
+  marked one by its key; a withdrawal entity referring to the cancellation, the same
+  exclusion on every read and two cancellations with one key once one is recorded again.
+  Who withdrew it, and when, is stored on the retracting transaction but not readable
+  through the service, by decision; an audit read is a candidate above.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a
