@@ -256,6 +256,12 @@
       (refuse (str "no customer " (pr-str customer-id) " is on record")
               {:kura/refusal :not-found :customer-id customer-id})))
 
+(defn rule-history
+  "Every write of a tenant-wide rule, in the order recorded (`port/rule-history`); empty for a
+  ledger with none, which is a state, not a missing thing."
+  [ledger]
+  (vec (port/rule-history ledger)))
+
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount])
 (def ^:private rule-kinds
   "The tenant-wide rules: no customer, they bind every customer of the tenant."
@@ -263,9 +269,9 @@
 
 (defn missing-scopes
   "The scopes a caller holding `scopes` (strings) lacks for the request on today, as a sorted set,
-  empty when it may. The request is a fact to record, :issue for issuing, or :audit for reading a
-  customer's history, which needs \"ledger:audit\" and only it (it shows other callers' names and
-  values as they stood before a correction); today does not matter to it. Issuing needs
+  empty when it may. The request is a fact to record, :issue for issuing, or :audit or :audit-rules
+  for reading a customer's history or the rules', which need \"ledger:audit\" and only it (they show
+  other callers' names and values as they stood before a correction); today does not matter to them. Issuing needs
   \"ledger:issue\" and only it (it fixes an amount for good). A tenant-wide rule
   needs \"ledger:rules\" (it changes what every customer owes), a customer's fact
   \"ledger:write\"; either needs \"ledger:backdate\" too for one reaching a day before today, its :from
@@ -280,7 +286,7 @@
                         (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to]))
          needs (case write
                  :issue ["ledger:issue"]
-                 :audit ["ledger:audit"]
+                 (:audit :audit-rules) ["ledger:audit"]
                  (cond-> [(if (some #{(:fact fact)} rule-kinds) "ledger:rules" "ledger:write")]
                    backdated (conj "ledger:backdate")))]
      (into (sorted-set) (remove (set scopes)) needs))))
@@ -293,10 +299,11 @@
    (when-let [missing (seq (missing-scopes scopes write today key))]
      (refuse (str "the caller lacks the scope " (str/join " and " missing)
                   (cond (= :audit write) " to read a customer's history"
+                        (= :audit-rules write) " to read the rules' history"
                         (= :issue write) " to issue on "
                         (some #{(:fact write)} rule-kinds) " to record this rule on "
                         :else " to record this fact on ")
-                  (when-not (= :audit write) today))
+                  (when-not (#{:audit :audit-rules} write) today))
              {:kura/refusal :forbidden :missing (set missing)}))))
 
 (defn sign-up!

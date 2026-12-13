@@ -1175,6 +1175,43 @@
     (is (zero? @asked))
     (is (= 200 (:status (answer handler (as "reader" auditor (history-of c1) "")))))))
 
+(deftest the-rules-history-tells-every-write-of-a-rule-in-the-tenant
+  (let [tenants (doto (empty-store) (core/create-tenant! "oak"))
+        send (fn [day who body]
+               (let [r (answer (on-day tenants day) (as who back-ruler "/rules" body))]
+                 (is (< (:status r) 300) (pr-str r))))
+        read-rules #(answer (on-day tenants "2026-11-02") (as "auditor" auditor "/rules/history" ""))]
+    (is (= {:status 200 :body {:history []}} (select-keys (read-rules) [:status :body])) "none on an empty ledger")
+    (core/record! (core/ledger-of tenants "oak") (date "2026-09-01") [{:fact :tax-rate :percent 5 :from (date "2026-01-01")}])
+    (send "2026-10-01" "desk-a" {:fact "price" :plan "basic" :yen 3100 :from "2026-01-01" :tax-treatment "exclusive"})
+    (send "2026-10-01" "desk-a" {:fact "tax-rate" :percent 10 :from "2026-01-01"})
+    (send "2026-10-02" "desk-b" {:fact "price" :plan "basic" :yen 3300 :from "2026-01-01" :tax-treatment "inclusive"})
+    (send "2026-10-03" "desk-b" {:fact "policy" :plan "basic" :on-overpayment "carry-credit" :from "2026-01-01"})
+    (send "2026-10-04" "desk-a" {:fact "rounding" :mode "half-even" :tax-level "per-line" :from "2026-01-01"})
+    (is (= {:status 200
+            :body {:history [{:fact "price" :plan "basic" :yen 3100 :tax-treatment "exclusive" :from "2026-01-01"
+                              :recorded "2026-10-01" :recorded-by "desk-a"}
+                             {:fact "tax-rate" :percent 10 :from "2026-01-01" :recorded "2026-10-01" :recorded-by "desk-a"}
+                             {:fact "price" :plan "basic" :yen 3300 :tax-treatment "inclusive" :from "2026-01-01"
+                              :before {:plan "basic" :yen 3100 :tax-treatment "exclusive" :from "2026-01-01"}
+                              :recorded "2026-10-02" :recorded-by "desk-b"}
+                             {:fact "policy" :plan "basic" :on-overpayment "carry-credit" :from "2026-01-01"
+                              :recorded "2026-10-03" :recorded-by "desk-b"}
+                             {:fact "rounding" :mode "half-even" :tax-level "per-line" :from "2026-01-01"
+                              :recorded "2026-10-04" :recorded-by "desk-a"}]}}
+           (select-keys (read-rules) [:status :body]))
+        "and none of another tenant's")))
+
+(deftest reading-the-rules-history-needs-ledger-audit-before-any-storage-call
+  (let [asked (atom 0)
+        handler (handler-of (counting (story) asked))]
+    (doseq [scope ["" "ledger:write ledger:backdate ledger:issue ledger:rules" "ledger:auditor"]]
+      (is (= [403 "the caller lacks the scope ledger:audit to read the rules' history"]
+             (status+error (answer handler (as "reader" scope "/rules/history" ""))))
+          scope))
+    (is (zero? @asked))
+    (is (= 200 (:status (answer handler (as "reader" auditor "/rules/history" "")))))))
+
 (deftest every-request-leaves-one-line-with-no-token-and-no-body
   (let [tenants (story)
         token (jwt-test/signed (assoc (jwt-test/claims "birch") "scope" writer))

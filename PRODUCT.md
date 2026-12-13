@@ -725,19 +725,16 @@ author's decision.
    PostgreSQL storage in Docker (`docker/sql.yaml`, PostgreSQL 18.7, the JDBC driver
    42.7.11 under `:pro`): the suite, a kept store across restarts, backup and restore;
    the password rule on PostgreSQL (percent-encode once; a raw `#` refused at start).
-2. Stage 2 exit 4: the whole cycle walked once on `-M:serve:pro` with the dev Hydra.
+   Stage 2 exit 4 was walked on 2026-12-13 (accepted by the author); the stage is met.
    The candidates below are not in stage 2 (see "Stage 2 exit").
-3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
+2. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
    28th. Needs the ledger to remember the day.
-4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+3. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-5. The history of tenant-wide rules: who recorded or corrected a price, tax rate, policy
-   or rounding rule, and when, read as a customer's history is. A customer's history
-   leaves the rules out; `owed` shows only the rules as they stand.
-6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-7. Stage 3: browser view in ClojureScript sharing code with the server.
+4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+5. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -833,8 +830,13 @@ author's decision.
   no write scope: the history shows other callers' ids and the values a correction
   replaced, so it is narrow first and can be widened later, not the other way. Entries
   of one list are not marked; a correction that changes nothing has no entry; facts of
-  one list come by kind, then by day. Not done: the history of tenant-wide rules (a
-  candidate above), paging.
+  one list come by kind, then by day. Not done: paging.
+- The rules' history, agreed by the author on 2026-12-14: `GET /rules/history` answers
+  every write of a tenant-wide rule, one entry per rule in the words of `POST /rules`,
+  `before` on a correction, `recorded` and `recorded-by`, under `ledger:audit` as a
+  customer's history. A tenant with no rule answers an empty list, not 404. The customer
+  history's fold is shared; one new port operation; no schema change. Not done: filters,
+  paging, the default rounding (not a write), a history of the tenant itself.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

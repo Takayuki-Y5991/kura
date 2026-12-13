@@ -226,6 +226,8 @@
     (testing "reading a customer's history needs ledger:audit and only it, on no day"
       (is (= #{"ledger:audit"} (core/missing-scopes #{"ledger:write" "ledger:backdate" "ledger:issue" "ledger:rules"} :audit nil)))
       (is (= #{} (core/missing-scopes #{"ledger:audit"} :audit nil)))
+      (is (= [#{"ledger:audit"} #{}] (map #(core/missing-scopes % :audit-rules nil) [#{"ledger:rules"} #{"ledger:audit"}]))
+          "and so does reading the rules'")
       (is (= #{"ledger:write"} (missing #{"ledger:audit"} (on "2026-11-20"))) "and it records nothing"))))
 
 (deftest a-new-customer-id-is-cus-and-a-ulid

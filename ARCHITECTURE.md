@@ -95,7 +95,8 @@ old value. No query mentions recorded time.
   writes are on record as made by a caller. `history` (2026-12-13) gives every write made
   about a customer, corrections and withdrawals included, which `knowledge` cannot: it
   reads one date's values as they stand, so two writes of one date are one value to it,
-  and a withdrawn cancellation is absent: nine operations in all.
+  and a withdrawn cancellation is absent. `rule-history` (2026-12-14) gives every write of
+  a tenant-wide rule, read the same way: ten operations in all.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
   on a date, common to both bindings: the ledger record, the schema, the readers, the
   writes and the `Api` protocol of six calls, `history` the sixth (2026-12-13), so the
@@ -380,7 +381,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: the `Ledger`
-  protocol of nine operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13), the shapes of the facts as closed maps, and since
+  protocol of ten operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13, `rule-history` since 2026-12-14), the shapes of the facts as closed maps, and since
   issue 17 the `Tenants` protocol of three. Callers use `kura.core` only. Only the two
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
@@ -427,7 +428,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 
 ## HTTP (issues 16 to 22)
 
-Six routes, each answered from the ledger of the one tenant the caller's access token
+Seven routes, each answered from the ledger of the one tenant the caller's access token
 names; no path names a tenant (issue 19, under "Authentication" below):
 
 ```
@@ -437,6 +438,7 @@ POST /customers/{customer-id}/facts    {"fact": "plan-change", "plan": "pro", "f
 POST /customers/{customer-id}/issued   {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}
 POST /rules                            {"fact": "price", "plan": "basic", "yen": 3100, "from": "YYYY-MM-DD", "tax-treatment": "exclusive"}
 GET  /customers/{customer-id}/history
+GET  /rules/history
 ```
 
 Every request carries `Authorization: Bearer <access token>`. Answers and errors are
@@ -1074,8 +1076,35 @@ What the history cannot tell:
 Cost: four queries (two on the history database, two for the stamps) and one t per
 distinct transaction, then one pass. 402 entries (400 corrections of one discount) took
 13 ms on Local in memory in the prototype. Query results are a vector on Local and a set
-on Pro; nothing depends on their order. No paging, and the history of tenant-wide rules
-is not read (candidates in PRODUCT.md).
+on Pro; nothing depends on their order. No paging. The rules are read apart, below.
+
+## The rules' history (2026-12-14)
+
+`GET /rules/history` answers who recorded or corrected each tenant-wide rule (a price,
+tax rate, policy or rounding rule), and when, with the rule as it stood before a
+correction. Same scope as a customer's history, `ledger:audit` and only it, refused
+before any storage call with its own message ("to read the rules' history"). One entry
+per rule, in the words of `POST /rules` (`price` with `plan`, `yen`, `tax-treatment`;
+`tax-rate` with `percent`; `policy` with `plan`, `on-overpayment`; `rounding` with
+`mode`, `tax-level`; each with `from`), plus `recorded`, `recorded-by` when made by a
+caller, and `before` on a correction. A tenant with no rule on record answers 200 and an
+empty list, not 404: the tenant is the token's, and an empty rule book is a state.
+
+A rule is never moved or withdrawn, only recorded and corrected by its natural key, so an
+entry is either new or a correction; a rule with another `from` is a new entity, not a
+correction. Datomic keeps the value a correction replaced, which is what `before` reads.
+
+How it is read: `rule-history` in `kura.adapter.datomic` takes the datoms of every entity
+that ever held `:price/effective-from`, `:tax/effective-from`, `:policy/effective-from`
+or `:rounding/effective-from` from the history database, and hands them to
+`told-history`, the fold `customer-history` uses too (pulled out of it; only the query
+differs). The told attributes gained the rules' (a reference never is told, so no
+customer fact comes in), `:tax` entities are told as `tax-rate`, and one list comes by
+kind (price, tax rate, policy, rounding), then by `from`, then by plan. The default
+rounding, in force while no rounding rule is on record, is not a write and has no entry.
+One new port operation, `rule-history`; no new `Api` call, no schema change.
+
+Not done: filters and paging (a tenant's rules are few), a history of the tenant itself.
 
 ## How a schema change reaches every tenant (issue 20)
 

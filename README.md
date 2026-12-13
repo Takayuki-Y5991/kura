@@ -12,12 +12,13 @@ tests and a demo, built to show what Clojure and Datomic do well. It is not for 
 billing.
 
 Each tenant has a ledger of its own, a database. The service (`kura.adapter.http`) has
-six routes: a tenant's backend signs a customer up (`POST /customers`), records later
+seven routes: a tenant's backend signs a customer up (`POST /customers`), records later
 facts about a customer (`POST /customers/:customer-id/facts`), records the tenant's
 terms (`POST /rules`), reads what a customer owes for a month
 (`GET /customers/:customer-id/owed`) and issues it
 (`POST /customers/:customer-id/issued`); an auditor reads every write made about a
-customer (`GET /customers/:customer-id/history`). Each request carries an OAuth 2.0 access token
+customer (`GET /customers/:customer-id/history`) and every write of the terms
+(`GET /rules/history`). Each request carries an OAuth 2.0 access token
 that names the tenant and what the caller may do (`kura.adapter.jwt`). Kura runs on
 Datomic Local, in memory, for the tests, the demo and development, and on Datomic Pro,
 on dev storage or PostgreSQL.
@@ -195,8 +196,20 @@ choice of means, the options not taken and what a real deployment must supply, u
   ```
 
   A correction that changes nothing has no entry. Facts recorded in one list (by code,
-  never over HTTP) are not marked as such, and come by kind, then by day. Rules have no
-  history here. A customer never on record is 404.
+  never over HTTP) are not marked as such, and come by kind, then by day. Rules are not in
+  it; they have a history of their own. A customer never on record is 404.
+- **The rules' history.** `GET /rules/history` needs `ledger:audit` too, and answers every
+  write of a price, tax rate, policy or rounding rule in the tenant, oldest first, in the
+  words of `POST /rules`, with `recorded`, `recorded-by` and, on a correction, `before`:
+
+  ```
+  {"history":[...,
+              {"fact":"price","plan":"basic","yen":3300,"tax-treatment":"exclusive","from":"2026-01-01","before":{"plan":"basic","yen":3100,"tax-treatment":"exclusive","from":"2026-01-01"},"recorded":"2026-10-02","recorded-by":"acme-backend"}]}
+  ```
+
+  A tenant with no rule on record answers an empty list. Rules recorded in one list come by
+  kind, then by day, then by plan. The default rounding, used while no rounding rule is on
+  record, is not a write and has no entry.
 - **The request log.** The service prints one line of JSON per request on standard
   output, beside "Serving on port 8080", never with the token, the body or the
   `Idempotency-Key`:
@@ -537,7 +550,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 - Synthetic data, in memory by default. Over HTTP, a database per tenant, opened by an
   access token that names the tenant and grants scopes: reading what is owed, signing a
   customer up, recording later facts about a customer, recording tenant-wide rules
-  (prices, tax rates), issuing and reading a customer's history. Not over HTTP: creating a tenant (a command,
+  (prices, tax rates), issuing, and reading a customer's history and the rules'. Not over HTTP: creating a tenant (a command,
   `clojure -M:tenant`), TLS or payments. Only a sign-up takes an `Idempotency-Key`: sent
   again under it, it is answered as the first time; without one, a sign-up retried after
   a lost answer makes a second customer. No other write takes a key; an issue sent again

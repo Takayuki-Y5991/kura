@@ -2,7 +2,7 @@
 
 This walks Kura's HTTP service by hand with curl, the whole cycle: tokens from the dev
 issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, a customer's
-history, what the service refuses, and a new tenant on a store that lasts. The README's
+history and the terms', what the service refuses, and a new tenant on a store that lasts. The README's
 [Try it](../README.md#try-it) is its first steps; the rules these steps show are listed
 in the README under [The service's rules](../README.md#the-services-rules).
 
@@ -19,7 +19,7 @@ with a customer and a story recorded at start (add `:pro` to run it on the trans
 customer owes, signs a customer up, records later facts (a plan change, a moved plan
 change, a cancellation, a withdrawn cancellation or a discount), records the tenant's terms (its rules, such as
 prices and tax rates) and issues a billing cycle; an auditor reads every write made about a
-customer. A request must carry an OAuth 2.0
+customer, and every write of the terms. A request must carry an OAuth 2.0
 access token, a JWT whose `tenant` claim names one tenant and whose `scope` claim says
 what it may do; Kura checks it and answers for that tenant only. No path names a tenant.
 In development the tokens come from Ory Hydra in Docker, which keeps everything in
@@ -178,6 +178,22 @@ curl -s -H "Authorization: Bearer $auditor" "http://localhost:8080/customers/$id
 # {"fact":"plan-change","plan":"pro","from":"2026-12-13","before":{"plan":"basic","from":"2026-12-13"},"recorded":"2026-12-13","recorded-by":"acme-backend"}
 curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" "http://localhost:8080/customers/$id/history"
 # {"error":"the caller lacks the scope ledger:audit to read a customer's history"} (HTTP 403)
+```
+
+## Read the terms' history
+
+Run on 2026-12-13 (UTC), the keys of each entry reordered for reading.
+
+```sh
+# every write of acme's terms, oldest first, with the same scope: the dev rules recorded at
+# start, by no caller, then team's prices from the steps above, the correction with the
+# price it replaced. Only team's are shown here
+curl -s -H "Authorization: Bearer $auditor" http://localhost:8080/rules/history | jq -c '.history[] | select(.plan == "team")'
+# {"fact":"price","plan":"team","yen":9000,"from":"2026-12-03","tax-treatment":"exclusive","recorded":"2026-12-13","recorded-by":"acme-backend"}
+# {"fact":"price","plan":"team","yen":9500,"from":"2027-01-03","tax-treatment":"exclusive","recorded":"2026-12-13","recorded-by":"acme-backend"}
+# {"fact":"price","plan":"team","yen":9200,"from":"2026-12-03","tax-treatment":"exclusive","before":{"plan":"team","yen":9000,"from":"2026-12-03","tax-treatment":"exclusive"},"recorded":"2026-12-13","recorded-by":"acme-backend"}
+curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" http://localhost:8080/rules/history
+# {"error":"the caller lacks the scope ledger:audit to read the rules' history"} (HTTP 403)
 ```
 
 ## What is refused

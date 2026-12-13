@@ -563,3 +563,34 @@
         (is (= [{:fact :plan-change-moved :from "2026-10-15" :to "2026-10-18" :before {:plan :pro :from "2026-10-15"} :recorded "2026-10-03"}
                 {:fact :plan-change :plan :basic :from "2026-10-18" :before {:plan :pro :from "2026-10-15"} :recorded "2026-10-03"}]
                (drop 2 (told ledger "c1"))))))))
+
+;; the rules' history
+
+(defn- told-rules [ledger] (walk/postwalk #(if (instance? LocalDate %) (str %) %) (port/rule-history ledger)))
+
+(deftest the-rules-history-tells-each-write-of-a-rule-and-no-customers-fact
+  (let [ledger (system/ledger)
+        [a b] (map #(core/acting-as ledger %) ["desk-a" "desk-b"])
+        price (fn [plan yen] {:fact :price :plan plan :yen yen :from (date "2026-01-01") :tax-treatment :exclusive})]
+    (is (= [] (told-rules ledger)) "none on a ledger with no rule")
+    (testing "a list comes by kind, then day, then plan"
+      (core/record! a (date "2026-09-01")
+                    [{:fact :rounding :mode :half-up :tax-level :per-invoice :from (date "2026-01-01")}
+                     {:fact :policy :plan :basic :on-overpayment :carry-credit :from (date "2026-01-01")}
+                     (price :pro 6000) (price :basic 3100)
+                     {:fact :tax-rate :percent 10 :from (date "2026-01-01")}]))
+    (core/record! b (date "2026-09-02") [(price :pro 6200)])
+    (core/record! ledger (date "2026-09-03") [{:fact :tax-rate :percent 8 :from (date "2026-01-01")}])
+    (core/record! a (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan :basic :from (date "2026-10-01")}])
+    (testing "a correction that changes nothing adds no entry"
+      (core/record! b (date "2026-10-02") [(price :pro 6200)]))
+    (is (= [{:fact :price :plan :basic :yen 3100 :tax-treatment :exclusive :from "2026-01-01" :recorded "2026-09-01" :recorded-by "desk-a"}
+            {:fact :price :plan :pro :yen 6000 :tax-treatment :exclusive :from "2026-01-01" :recorded "2026-09-01" :recorded-by "desk-a"}
+            {:fact :tax-rate :percent 10 :from "2026-01-01" :recorded "2026-09-01" :recorded-by "desk-a"}
+            {:fact :policy :plan :basic :on-overpayment :carry-credit :from "2026-01-01" :recorded "2026-09-01" :recorded-by "desk-a"}
+            {:fact :rounding :mode :half-up :tax-level :per-invoice :from "2026-01-01" :recorded "2026-09-01" :recorded-by "desk-a"}
+            {:fact :price :plan :pro :yen 6200 :tax-treatment :exclusive :from "2026-01-01"
+             :before {:plan :pro :yen 6000 :tax-treatment :exclusive :from "2026-01-01"} :recorded "2026-09-02" :recorded-by "desk-b"}
+            {:fact :tax-rate :percent 8 :from "2026-01-01" :before {:percent 10 :from "2026-01-01"} :recorded "2026-09-03"}]
+           (told-rules ledger)))
+    (is (= [:sign-up] (map :fact (told ledger "c1"))) "and a customer's history still holds no rule")))

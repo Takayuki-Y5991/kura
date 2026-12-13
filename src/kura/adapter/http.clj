@@ -206,6 +206,13 @@
   (core/check-scopes! scopes :audit nil)
   (with-ledger tenants caller #(respond 200 {:history (core/history % customer-id)})))
 
+(defn- rule-history
+  "Every write of a tenant-wide rule, in the order recorded: scope (403, before any storage call),
+  then the list, empty when the tenant has no rule."
+  [{:keys [tenants]} {{:keys [scopes] :as caller} ::caller}]
+  (core/check-scopes! scopes :audit-rules nil)
+  (with-ledger tenants caller #(respond 200 {:history (core/rule-history %)})))
+
 (def ^:private refused-as
   "The status of each kind of refusal from the core."
   {:invalid 400 :forbidden 403 :not-found 404 :conflict 409})
@@ -277,6 +284,7 @@
                  ["/customers/:customer-id/history"
                   {:get {:parameters {:path path-params} :handler #(history opts %)}}]
                  ["/rules" {:post {:middleware [json-body] :handler #(record-rule opts %)}}]
+                 ["/rules/history" {:get {:handler #(rule-history opts %)}}]
                  ["/customers/:customer-id/issued"
                   {:post {:parameters {:path path-params} :middleware [json-body] :handler #(issue opts %)}}]]
                 {:data {:coercion malli/coercion

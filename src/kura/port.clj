@@ -24,6 +24,13 @@
     :recorded, and :recorded-by when made by someone. The facts of one list, whose order is not
     kept, come by kind, then by :from. A correction that changes nothing has no entry. Empty for a
     customer never on record.")
+  ;; a customer's history leaves the rules out, and `knowledge` shows them only as they stand
+  (rule-history [ledger]
+    "Every write of a tenant-wide rule, in the order recorded, as maps in the words of `Fact`:
+    :fact (:price, :tax-rate, :policy or :rounding) and its values; :before, the rule as it stood,
+    when the write corrected one on record; :recorded, and :recorded-by when made by someone. The
+    rules of one list come by kind, then by :from, then by :plan. A correction that changes nothing
+    has no entry. Empty for a ledger with no rule on record.")
   ;; the fourth read: a late cancellation is checked against every issued period, and
   ;; `knowledge` names only one
   (issued-periods [ledger customer-id known-on]
