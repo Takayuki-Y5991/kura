@@ -12,7 +12,7 @@
 (def tax-levels [:per-line :per-invoice])
 (def treatments [:exclusive :inclusive])
 (def reasons [:customer-request :policy-violation])
-(def all-tags (into #{:S1 :S2 :S3 :S4 :S5 :S7 :S8 :S9 :S10 :returned :prepaid :default-rounding
+(def all-tags (into #{:S1 :S2 :S3 :S4 :S5 :S7 :S8 :S9 :S10 :prepaid :default-rounding
                       :credit-made :credit-used :credit-left-over :free-period}
                    (concat modes tax-levels treatments)))
 
@@ -96,9 +96,6 @@
              ;; the sign-up starts every period's days, so only a cancellation can leave none
              (empty? lines) (conj ({:customer-request :S5 :policy-violation :S10}
                                    (:reason (governing ended start))))
-             (some (fn [{:keys [plan from]}]
-                     (and plan (some #(not (after? (:from %) from)) (:cancellations state))))
-                   (map first runs)) (conj :returned)
              (and discount (seq lines)) (conj :S8)
              (and (= 0 kept) (seq lines)) (conj :free-period))}))
 
@@ -141,16 +138,18 @@
 (defn- latest [a b] (if (after? a b) a b))
 (defn- earliest [a b] (if (after? a b) b a))
 
-(defn- change [rng state ^LocalDate signup ^LocalDate today]
-  (when-let [from (free-date rng state (latest (.plusDays signup 1) (.minusDays today 20)) today)]
+(defn- change
+  "A plan change from up to 20 days back, before any cancellation: the ledger refuses one on or after it."
+  [rng state ^LocalDate signup ^LocalDate today]
+  (when-let [from (free-date rng state (latest (.plusDays signup 1) (.minusDays today 20))
+                             (reduce earliest today (map #(.minusDays ^LocalDate (:from %) 1) (:cancellations state))))]
     [[{:fact :plan-change :customer customer :plan (pick rng plans) :from from}]
      (cond-> #{}
        (after? today from) (conj :S1)
        (some #(after? (:from %) from) (:changes state)) (conj :S9))]))
 
 (defn- amend
-  "Moves a plan change by up to 6 days, never across a cancellation: that would turn a plan
-  change into a sign-up or back, which is not a correction."
+  "Moves a plan change by up to 6 days, never across a cancellation, which the ledger refuses."
   [rng state ^LocalDate signup ^LocalDate today]
   (when-let [^LocalDate old (some->> (:changes state) (map :from) (remove #{signup}) vec not-empty (pick rng))]
     (let [cancelled (map :from (:cancellations state))]
@@ -162,9 +161,10 @@
         [[{:fact :plan-change-moved :customer customer :from old :to new}] #{:S2}]))))
 
 (defn- cancel
-  "A cancellation dated the day it is recorded, while the customer has a plan."
+  "A cancellation dated the day it is recorded, while the customer has a plan and none starts that day."
   [rng state today]
-  (when (:plan (governing (concat (:cancellations state) (:changes state)) today))
+  (when (and (:plan (governing (concat (:cancellations state) (:changes state)) today))
+             (not-any? #(= today (:from %)) (:changes state)))
     [[{:fact :cancellation :customer customer :from today :reason (pick rng reasons)}] #{}]))
 
 (defn- future-price [rng state ^LocalDate today]
@@ -297,7 +297,7 @@
   An issue settles the adjustment as its action (:charge :refund :carry-credit, or :none for
   a record of zero); a charge applies the credit balance up to its total. Its lines are those
   of the invoice it was measured from. An issue is always recorded alone. A cancellation is dated the day it is
-  recorded; a change dated on or after it is a new sign-up."
+  recorded, and no plan change is dated on or after it: the ledger refuses one."
   [seed]
   (if (keyword? seed)
     (scripted-story seed (scripted seed))

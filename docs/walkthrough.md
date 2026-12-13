@@ -180,6 +180,9 @@ curl -i -H "Authorization: Bearer $backdater" \
   http://localhost:8080/customers/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y/facts
 # HTTP/1.1 409 Conflict
 # {"error":"Refused {:fact :cancellation, ...}: periods from (2026-07-01 2026-08-01 ...) are already issued to ..."}
+# a cancellation is final for its id: a plan change, or either day of a move, on or after it
+# is 409, and so is a cancellation on or before a plan change; a customer who returns is
+# signed up again with POST /customers, under a new id
 curl -i "http://localhost:8080/$owed"
 # HTTP/1.1 401 Unauthorized, WWW-Authenticate: Bearer
 # {"error":"a Bearer access token is required"}

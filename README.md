@@ -186,6 +186,10 @@ choice of means, the options not taken and what a real deployment must supply, u
   sends it as a form; that is fine).
 - **A customer id.** One that is not `cus_` and a ULID is 400; a customer not on record
   is 404.
+- **A cancellation is final.** It ends the customer's id for good: a plan change, or either
+  day of a move, dated on or after it is 409, and so is a cancellation dated on or before
+  one of the customer's plan changes. A customer who returns is signed up again with
+  `POST /customers`, under a new id; the old id keeps its history.
 - **What the service trusts.** The issuer, its key set URL and the audience `kura` are in
   each file under `config/` but `pro-sql.edn` (the store alone) under
   `:kura.adapter.jwt/verifier`, and the claim's name `tenant` under
@@ -386,7 +390,8 @@ An explanation, read back from an issued credit (demo step 7, lines elided):
   paid under: the plan in force on its first day.
 - A cancellation, for a customer request or a policy violation (both bill the same),
   keeps the paid period whole: no refund, no credit. Periods that start on or after it
-  are not charged.
+  are not charged. It is final for the customer's id: a customer who returns is signed up
+  again, under a new id.
 
 ## Two kinds of change
 
@@ -496,10 +501,10 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a sign-up or plan change to a plan with no price
   in force on its first day, or a move of a plan change to a day its plan has none; a
-  cancellation that would empty a period already issued; a discount outside 1 to 100
-  percent, ending on or before its first day, or changing the discount of a period already
-  issued; a recorded date out of order or in the future. Not checked: that a moved plan
-  change stays on its side of a cancellation.
+  cancellation that would empty a period already issued; a plan change, or either day of a
+  move, on or after a cancellation, and a cancellation on or before a plan change; a
+  discount outside 1 to 100 percent, ending on or before its first day, or changing the
+  discount of a period already issued; a recorded date out of order or in the future.
 
 ## Where to read next
 

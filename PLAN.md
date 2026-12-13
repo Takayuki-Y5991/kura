@@ -1,80 +1,69 @@
-# README for a first-time reader
+# A cancellation is final for its customer id
 
-Status: built and accepted by the author on 2026-12-13 (purpose, goals and outline; then
-the corrections of fact; then the finished structure). Not committed. The plan of issue 27
-with its evidence is in commit `427a246`.
+Status: built on 2026-12-13, for the author's review. Not committed.
 
 ## Purpose
 
-Someone who opens the repository for the first time, knowing Clojure but not Kura,
-learns within the first screen or two what Kura is and why it is worth a look, can try
-it with a few commands, and finds the long material when they want it instead of
-having to pass through it.
+An operator's date correction never changes whether a customer is under contract.
+Billing starts only when someone explicitly signs a customer up.
 
 ## Goals
 
-1. The opening says what Kura is today. Every route in `kura.adapter.http` and the
-   tenant command are named or counted correctly; tenants, tokens and the two storages
-   are mentioned; `grep "three HTTP routes"` finds nothing.
-2. "The central idea" and the demo excerpt come before any curl command, within about
-   the first 80 lines.
-3. Trying it from the README takes at most about 60 lines: tests, demo, and one short
-   example against the running service. The full walk (about 200 lines of curl, the new
-   tenant) lives in `docs/walkthrough.md`, linked from the README.
-4. Nothing is lost in the move: every command line and every stated rule of today's
-   README is in the new README or the walkthrough (checked by comparing command lines,
-   and by reading for the rules).
-5. The service's rules now packed into paragraphs (terms, who recorded, billing cycle,
-   UTC, body limit, token errors, what the service trusts, the hook's address) are a
-   list or table, one topic per item.
-6. No internal names in either file: `grep -i "stage [0-9]\|issue [0-9]"` finds nothing.
-7. Numbers and links are true: test counts match a run, relative links resolve.
+1. A plan change dated on or after a cancellation of that customer is refused, 409, with
+   a message that says the customer is cancelled from that day and to sign up again as a
+   new customer.
+2. A move of a plan change whose `:to`, or whose `:from` (records stored before this
+   rule), is on or after a cancellation is refused, 409: either direction across the
+   cancellation's day.
+3. A cancellation dated on or before any plan change of the customer, the sign-up
+   included, is refused, 409. Same day counts: a plan change on the cancellation's day
+   would stay in force.
+4. A `:sign-up` for a customer id already on record is refused, 409, at the core. Over
+   HTTP every sign-up gets a new id; the replay under an `Idempotency-Key` is unchanged.
+5. After a cancellation, `POST /customers` signs the person up again under a new id,
+   billed normally, while the old id owes nothing for later periods.
+6. Records already stored with a plan change after a cancellation still read as a
+   return: `kura.core.owed` is unchanged.
+- A backdated plan change dated before a cancellation stays allowed.
 
-## Not in this plan
+## Not doing
 
-- Rewording the sections from "How you ask" to "Limits and what is not built"; they
-  keep their text and order.
-- Any change to code, tests, configuration, or to `ARCHITECTURE.md` and `PRODUCT.md`
-  beyond a link that moved.
-- Making the repository public: the author does that on GitHub.
+A return under the same id, un-cancelling, a stored sign-up fact, a schema or data
+migration, changes to `kura.core.owed`, new dependencies.
 
-## Means (an outline to review; no prototype, a document is cheap to redo)
+## Means
 
-The README's order after the change:
+Four more refusals in the existing write check, `check-against-record`, under the same
+lock and in the same style; no new component, no change to the port.
 
 ```mermaid
 flowchart TD
-  A["Kura: what it is, today (rewritten)"] --> B["The central idea (moved up, same text)"]
-  B --> C["The demo excerpt (moved up)"]
-  C --> D["Try it: tests, demo, one short service example (new, short)"]
-  D --> E["The service's rules: a list or table (same facts, split)"]
-  E --> F["Running Kura (unchanged)"]
-  F --> G["How you ask ... Limits, Where to read next, License (unchanged)"]
-  D -. link .-> W["docs/walkthrough.md (new file): the full curl walk, a new tenant, Hydra and hook details"]
+  A["record!: check each fact's shape"] --> B["alone: no other writer of the ledger"]
+  B --> C["check-against-record: what is on record for the customer"]
+  C --> D["sign-up: a day taken; NEW: a customer already on record"]
+  C --> E["later fact: customer not on record"]
+  E --> F["move: plan change not on record, or day taken"]
+  F --> G["NEW: plan change or a move's day on or after a cancellation"]
+  G --> H["cancellation: an issued period it would empty"]
+  H --> I["NEW: cancellation on or before a plan change"]
+  I --> J["discount; prices in force"]
+  D --> J
+  J --> K["port/record!: write the list"]
 ```
 
-Each part has one purpose: the opening orients, the central idea and excerpt show why,
-"Try it" gets a first answer, the rules are for looking things up, the walkthrough is
-for following the whole cycle by hand.
+## Status
 
-To consider: whether the service's rules belong in the README at all or beside the
-routes in `ARCHITECTURE.md` under "HTTP". Proposed: keep them in the README, since a
-caller looks there first.
-
-## Result (accepted by the author on 2026-12-13)
-
-- `README.md` 698 to about 510 lines in the order above; `docs/walkthrough.md` new, about
-  290 lines. Goal 4: every line inside a code fence of the old README is in one of the
-  two; the sections from "How you ask" on were unchanged by the move.
-- Beyond the plan, each approved by the author: statements the code contradicted were
-  corrected ("Limits and what is not built": what is over HTTP, the idempotency key, the
-  price check; the walkthrough's opening; which `config/` files hold what the service
-  trusts); "Where to read next" names the walkthrough; internal names ("issue N") were
-  removed from comments and docstrings under `src/`, `config/production.sample.edn` and
-  the message in `demo/kura/token_hook.clj`.
-- Checked: `clojure -M:test`, 164 tests, 2240 assertions, no failures, after the last
-  change; the `src/` diff is comments and docstrings only.
-- Not checked: the Docker, Hydra and curl steps were not run again (their command lines
-  are those of the old README); how the pages render on GitHub.
-- Left: "issue N" in `test/` (28, some in `testing` labels and docstrings) and
-  `docker/` (2).
+- Built: `src/kura/core.clj`, `check-against-record` only (its docstring and about 25
+  lines). Tests: `kura.core-test` (`a-plan-change-on-or-after-a-cancellation-is-refused`,
+  `a-plan-change-moved-across-a-cancellation-is-refused`, which replaces the pinned known
+  limit with the same scenario and dates, `a-cancellation-on-or-before-a-plan-change-is-refused`,
+  `a-sign-up-for-a-customer-on-record-is-refused`), `kura.adapter.http-test`
+  (`a-cancelled-customer-returns-by-a-new-sign-up-under-a-new-id`).
+- Adapted: `kura.cancellation-test`, whose same-id return is now written past the core,
+  as a record stored before the rule, and still reads as a return; `kura.stories`, whose
+  generator no longer makes a plan change on or after a cancellation, or a cancellation
+  on a plan change's day, and no longer has the `:returned` tag.
+- Kept: `kura.owed-test/a-sign-up-after-a-cancellation`, the invoice's reading of a return.
+- Each new check was removed or weakened in turn and its test went red; restored.
+- `clojure -M:test`: 173 tests, 0 failures. `clojure -M:demo`: output unchanged.
+  `clojure -M:test:pro` not run (its containers were stopped).

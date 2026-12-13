@@ -1,6 +1,6 @@
 (ns kura.cancellation-test
   "A customer who cancels keeps the paid period, owes nothing after it, and may sign up
-  again. A termination for a policy violation bills the same way."
+  again under a new id. A termination for a policy violation bills the same way."
   (:require [clojure.test :refer [deftest is testing]]
             [kura.system :as system]
             [kura.core :as core]
@@ -100,9 +100,18 @@
       (is (empty? (credits request "c1")))
       (is (empty? (credits violation "c1"))))))
 
-(deftest a-sign-up-after-a-cancellation
-  (let [soon (doto (cancelled-on-20-august :customer-request) (sign-up! "2026-08-25" "c1" :pro))
+(defn- stored-sign-up!
+  "A sign-up written to storage past the core's checks, as one recorded before a cancellation
+  was final for its id."
+  [ledger on customer plan]
+  (port/record! ledger (date on) [{:fact :sign-up :customer customer :plan plan :from (date on)}]))
+
+(deftest a-sign-up-after-a-cancellation-under-the-same-id-on-record-still-reads-as-a-return
+  ;; the core refuses one now: a returning customer signs up under a new id
+  (let [soon (doto (cancelled-on-20-august :customer-request) (stored-sign-up! "2026-08-25" "c1" :pro))
         later (cancelled-on-20-august :customer-request)]
+    (is (thrown-with-msg? ExceptionInfo #"c1 is already on record, from 2026-08-01; a sign-up makes a new customer"
+                          (sign-up! later "2026-10-10" "c1" :pro)))
     (testing "3: a sign-up on 25 August, inside the paid period, is a plan change there:
               Basic 24 days (2400) + Pro 7 days (1400) = 3800 + 380 = 4180, less 3410 issued: 770"
       (let [aug (adjustment soon "2026-08-25" "c1" :aug)]
@@ -116,7 +125,7 @@
         (is (= {:lines [{:plan :pro :days 30 :amount 6200}] :subtotal 6200 :tax 620 :total 6820} (invoiced sep)))
         (is (= :customer-request (:reason (named sep))))))
 
-    (sign-up! later "2026-10-10" "c1" :pro)
+    (stored-sign-up! later "2026-10-10" "c1" :pro)
     (testing "3: a sign-up on 10 October is charged from its own date: Pro 22 days, 4400 + 440 = 4840;
               September stays empty"
       (let [adj (issue! later "2026-10-10" "c1" :oct)

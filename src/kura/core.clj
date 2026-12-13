@@ -60,9 +60,11 @@
 (defn- check-against-record
   "Refuses a fact that contradicts what is on record: a sign-up or plan change to a plan with
   no price in force on its first day, a move of a plan change to a day on which its plan has
-  none (prices in the same list count, `listed-prices`), a sign-up on a day the customer already
-  has a plan change, a plan change or cancellation for a customer not on record, a move of a
-  plan change that is not on record or onto a day already taken, a cancellation dated on
+  none (prices in the same list count, `listed-prices`), a sign-up for a customer already on
+  record, a plan change or cancellation for a customer not on record, a move of a
+  plan change that is not on record or onto a day already taken, a plan change or a move with
+  either day on or after a cancellation of the customer (a cancellation is final for its id), a
+  cancellation dated on or before a plan change of the customer, a cancellation dated on
   or before the first day of a period already issued, which would empty that period, and a
   discount that ends on or before its first day or would change the discount of an issued period."
   ([ledger recorded-on f] (check-against-record ledger recorded-on f []))
@@ -75,9 +77,14 @@
                                  (:prices known))
                          listed-prices)]
       (case fact
-        :sign-up (when (starts from)
+        :sign-up (cond
+                   (starts from)
                    (refuse (str "Refused " (show f) ": " customer " already has a plan change from " from
                                 "; to correct its plan, record a :plan-change with that date")
+                           {:kura/refusal :conflict :fact f})
+                   (seq starts)
+                   (refuse (str "Refused " (show f) ": " customer " is already on record, from " (first (sort starts))
+                                "; a sign-up makes a new customer, under a new id")
                            {:kura/refusal :conflict :fact f}))
         (:plan-change :plan-change-moved :cancellation :discount)
         (when (empty? starts)
@@ -95,15 +102,27 @@
           (refuse (str "Refused " (show f) ": " customer " already has a plan change from " to
                        "; move it to a day with none")
                   {:kura/refusal :conflict :fact f})))
+      ;; a cancellation is final for its id: no plan change, or move's day, on or after it
+      (when-let [cancelled (and (#{:plan-change :plan-change-moved} fact)
+                                (first (sort (map :from (:cancellations known)))))]
+        (when (some #(not (.isBefore ^LocalDate % cancelled)) (remove nil? [from to]))
+          (refuse (str "Refused " (show f) ": " customer " is cancelled from " cancelled
+                       ", and a cancellation is final: a plan change, or either day of a move, is dated before it;"
+                       " to bill the customer again, sign them up again as a new customer")
+                  {:kura/refusal :conflict :fact f :cancelled cancelled})))
       (when (= :cancellation fact)
         (when-let [issued (seq (sort (remove #(.isBefore ^LocalDate % from)
                                              (port/issued-periods ledger customer recorded-on))))]
-          ;; shortcut: refuses even when a later sign-up keeps that period whole; compare the
-          ;; period's invoice with and without the cancellation if that case is wanted
           (refuse (str "Refused " (show f) ": periods from " (show issued) " are already issued to " customer
                        ", and a cancellation dated on or before a period's first day would empty it;"
                        " a cancellation is dated after the first day of the last issued period")
-                  {:kura/refusal :conflict :fact f :issued issued})))
+                  {:kura/refusal :conflict :fact f :issued issued}))
+        ;; strictly after: a plan change on the cancellation's own day would stay in force (`owed/invoice`)
+        (when-let [later (seq (sort (remove #(.isBefore ^LocalDate % from) starts)))]
+          (refuse (str "Refused " (show f) ": " customer " has plan changes from " (show later)
+                       ", and a cancellation dated on or before a plan change would leave it in force;"
+                       " a cancellation is dated after the customer's last plan change")
+                  {:kura/refusal :conflict :fact f :changes later})))
       (when (= :discount fact)
         (when-not (.isAfter ^LocalDate (:until f) from)
           (refuse (str "Refused " (show f) ": :until " (:until f) " is not after :from " from

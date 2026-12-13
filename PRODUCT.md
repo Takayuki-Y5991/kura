@@ -733,8 +733,10 @@ author's decision.
 4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-5. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-6. Stage 3: browser view in ClojureScript sharing code with the server.
+5. Undo a mistaken cancellation: today a cancellation is final for its id, and the
+   customer can only sign up again under a new one.
+6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+7. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -777,6 +779,17 @@ author's decision.
   no refund and no credit arise from a cancellation. A cancellation cannot be
   reversed (the product flow prevents cancelling by mistake); a customer who wants
   back signs up again.
+- A cancellation is final for its customer id, decided by the author on 2026-12-13. A
+  customer who returns signs up again and gets a new id, as with Stripe subscriptions; a
+  plan change, or either day of a move, on or after a cancellation is refused (409), and
+  so is a cancellation on or before a plan change of the customer. Until then a plan change
+  dated on or after a cancellation read as a return, so a date correction across the
+  cancellation's day started or stopped billing with no one meaning it; an operator's
+  correction now never changes whether a customer is under contract. Records already
+  stored with a plan change after a cancellation still read as a return; the invoice is
+  unchanged. Rejected: a stored re-sign-up fact on the same id, which changes the stored
+  shape. Known costs: a returning customer's history is split across two ids, and a
+  mistaken cancellation cannot be undone (a candidate below).
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a
@@ -921,6 +934,10 @@ author's decision.
   asked for this comparison on 2026-12-13). Thirty-day periods were rejected: prices
   are monthly. Issuing has a scope of its own, `ledger:issue`, and no idempotency key:
   a repeat meets "nothing to issue", 409.
+- README for a first-time reader (author, 2026-12-13): the service's rules stay in the
+  README, not beside the routes in ARCHITECTURE.md, since a caller looks there first; the
+  full curl walk is in `docs/walkthrough.md`. Not checked after the move: how the pages
+  render on GitHub.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

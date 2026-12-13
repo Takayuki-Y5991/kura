@@ -79,6 +79,17 @@
         (refused #"Refused .*:customer \[\"should be 1 to 64 ASCII letters, digits, hyphens, underscores or dots, starting with a letter or digit\"\]"
                  (record! ledger on fact))))))
 
+(deftest a-tenant-name-follows-the-rule
+  (let [tenants (system/tenants)]
+    (testing "taken: 2 to 32 characters, inner hyphens, a final digit"
+      (doseq [tenant ["ab" "a0" "a--b" (apply str "a" (repeat 31 "b"))]]
+        (is (nil? (core/ledger-of tenants tenant)) tenant)))
+    (testing "refused: too short or long, a first character not a letter, a final hyphen, anything else"
+      (doseq [tenant ["" "a" (apply str "a" (repeat 32 "b")) "0ab" "-ab" "ab-" "Ab" "a_b" "a.b" "аb" "ab\n" nil]]
+        (is (= :invalid (:kura/refusal (ex-data (is (thrown-with-msg? ExceptionInfo #"Refused tenant .*: a tenant's name should be"
+                                                                      (core/ledger-of tenants tenant))))))
+            (pr-str tenant))))))
+
 (deftest a-cancellation-that-would-empty-an-issued-period-is-refused
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
     (issue! ledger "2026-10-02" "c1")
@@ -149,6 +160,16 @@
     (change-plan! ledger "2026-10-20" "c1" :basic "2026-10-16")
     (refused #"Nothing to issue: c1's period from 2026-10-01 is overpaid, but no overpayment policy"
              (issue! ledger "2026-10-21" "c1"))))
+
+(deftest a-ledger-without-a-tax-rate-neither-answers-nor-issues
+  ;; a price in force, so the refusal is the tax rate's: the invoice asks for a price first
+  (let [ledger (system/ledger)]
+    (record! ledger "2026-09-01" {:fact :price :plan :basic :yen 3100 :from jan :tax-treatment :exclusive})
+    (sign-up! ledger "c1" :basic)
+    (doseq [ask [#(adjustment ledger "2026-10-02" "c1") #(issue! ledger "2026-10-02" "c1")]]
+      (is (= [:conflict :tax-rate "No tax rate is in force on 2026-10-01; record one taking effect on or before it first"]
+             (try (ask) (catch ExceptionInfo e [(:kura/refusal (ex-data e)) (:missing (ex-data e)) (ex-message e)])))))
+    (is (empty? (port/issued-periods ledger "c1" (date "2026-10-02"))) "nothing issued")))
 
 (deftest issuing-computes-what-it-issues
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
@@ -385,3 +406,65 @@
       (is (= :recorded (refusal ledger "2026-10-03" [{:fact :plan-change-moved :customer "c1" :from (date "2026-10-20") :to (date "2026-10-15")}])))
       (is (= :recorded (refusal ledger "2026-10-03" [move])))
       (is (= #{(date "2026-10-01") (date "2026-10-20")} (days))))))
+
+(def ^:private november {:start (date "2026-11-01") :end (date "2026-12-01")})
+(defn- owed [ledger on period]
+  (let [{:keys [total action] {:keys [invoice]} :because} (core/owed-as-known ledger "c1" period (date on))]
+    [(mapv (juxt :plan :days) (:lines invoice)) total action]))
+(def ^:private cancelled-on-20-october {:fact :cancellation :customer "c1" :from (date "2026-10-20") :reason :customer-request})
+(def ^:private final
+  ", and a cancellation is final: a plan change, or either day of a move, is dated before it; to bill the customer again, sign them up again as a new customer")
+
+(deftest a-plan-change-on-or-after-a-cancellation-is-refused
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+    (record! ledger "2026-10-03" cancelled-on-20-october)
+    (is (= [:conflict (str "Refused {:fact :plan-change, :customer \"c1\", :plan :pro, :from 2026-10-25}: c1 is cancelled from 2026-10-20" final)]
+           (refusal ledger "2026-10-04" [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-25")}])))
+    (is (= :conflict (first (refusal ledger "2026-10-04" [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-20")}])))
+        "the cancellation's own day too")
+    (is (= [[] 0 :none] (owed ledger "2026-10-04" november)))
+    (testing "one dated before the cancellation is taken: it leaves the customer cancelled"
+      (is (= :recorded (refusal ledger "2026-10-04" [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-15")}])))
+      (is (= [[[:basic 14] [:pro 17]] 5280 :charge] (owed ledger "2026-10-04" october)) "October: 1400 + 3400 + 480")
+      (is (= [[] 0 :none] (owed ledger "2026-10-04" november))))))
+
+(deftest a-plan-change-moved-across-a-cancellation-is-refused
+  ;; a date correction never starts or stops billing: either direction across the cancellation's day is refused
+  (let [move (fn [from to] {:fact :plan-change-moved :customer "c1" :from (date from) :to (date to)})]
+    (testing "from before the cancellation's day to it or after it: November stays nothing"
+      (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (change-plan! "2026-10-02" "c1" :pro "2026-10-15"))]
+        (record! ledger "2026-10-03" cancelled-on-20-october)
+        (is (= [:conflict (str "Refused {:fact :plan-change-moved, :customer \"c1\", :from 2026-10-15, :to 2026-10-25}: c1 is cancelled from 2026-10-20" final)]
+               (refusal ledger "2026-10-04" [(move "2026-10-15" "2026-10-25")])))
+        (is (= :conflict (first (refusal ledger "2026-10-04" [(move "2026-10-15" "2026-10-20")]))))
+        (is (= [[[:basic 14] [:pro 17]] 5280 :charge] (owed ledger "2026-10-04" october)) "October: 1400 + 3400 + 480")
+        (is (= [[] 0 :none] (owed ledger "2026-10-04" november)))))
+    (testing "from after the cancellation's day to before it, in a record stored before a cancellation was final: November stays Pro"
+      (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+        (port/record! ledger (date "2026-10-03") [cancelled-on-20-october {:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-25")}])
+        (is (= [[[:pro 30]] 6820 :charge] (owed ledger "2026-10-03" november)) "read as a return, as before")
+        (is (= [:conflict (str "Refused {:fact :plan-change-moved, :customer \"c1\", :from 2026-10-25, :to 2026-10-15}: c1 is cancelled from 2026-10-20" final)]
+               (refusal ledger "2026-10-04" [(move "2026-10-25" "2026-10-15")])))
+        (is (= [[[:pro 30]] 6820 :charge] (owed ledger "2026-10-04" november)))))))
+
+(deftest a-cancellation-on-or-before-a-plan-change-is-refused
+  ;; same day too: a plan change on the cancellation's day would stay in force
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (change-plan! "2026-10-02" "c1" :pro "2026-10-15"))
+        cancellation (fn [from] {:fact :cancellation :customer "c1" :from (date from) :reason :customer-request})]
+    (is (= [:conflict "Refused {:fact :cancellation, :customer \"c1\", :from 2026-10-15, :reason :customer-request}: c1 has plan changes from (2026-10-15), and a cancellation dated on or before a plan change would leave it in force; a cancellation is dated after the customer's last plan change"]
+           (refusal ledger "2026-10-03" [(cancellation "2026-10-15")])))
+    (is (= [:conflict "Refused {:fact :cancellation, :customer \"c1\", :from 2026-09-30, :reason :customer-request}: c1 has plan changes from (2026-10-01 2026-10-15), and a cancellation dated on or before a plan change would leave it in force; a cancellation is dated after the customer's last plan change"]
+           (refusal ledger "2026-10-03" [(cancellation "2026-09-30")]))
+        "before the sign-up")
+    (is (empty? (:cancellations (port/knowledge ledger "c1" (:start october) (date "2026-10-03")))))
+    (is (= :recorded (refusal ledger "2026-10-03" [(cancellation "2026-10-16")])))))
+
+(deftest a-sign-up-for-a-customer-on-record-is-refused
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+        sign-up {:fact :sign-up :customer "c1" :plan :pro :from (date "2026-10-25")}]
+    (is (= [:conflict "Refused {:fact :sign-up, :customer \"c1\", :plan :pro, :from 2026-10-25}: c1 is already on record, from 2026-10-01; a sign-up makes a new customer, under a new id"]
+           (refusal ledger "2026-10-02" [sign-up])))
+    (testing "after a cancellation too"
+      (record! ledger "2026-10-03" cancelled-on-20-october)
+      (is (= :conflict (first (refusal ledger "2026-10-03" [sign-up])))))
+    (is (= [(date "2026-10-01")] (map :from (customer-facts ledger "c1"))))))

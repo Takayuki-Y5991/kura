@@ -344,14 +344,17 @@
         handler (http/handler {:tenants (counting (story) asked)
                                :caller-of (jwt/verifier {:issuer jwt-test/issuer :audience jwt-test/audience
                                                          :jwks jwt-test/key-set-down :tenant-claim "tenant"})})
-        token (jwt-test/token "birch")
-        err (java.io.StringWriter.)
-        response (binding [*err* err] (handler (request token c1 october-on-10-nov)))]
-    (is (= {:status 503 :headers {"Content-Type" "application/json"}
-            :body "{\"error\":\"a service this one depends on is unavailable; try again later\"}"}
-           response))
-    (is (str/includes? (str err) "KeySourceException: the issuer is unreachable") "the cause, on stderr")
-    (is (not (str/includes? (str err) token)) "and no token")
+        token (jwt-test/token "birch")]
+    (doseq [[method uri] [[:get (str "/customers/" c1 "/owed")] [:post (str "/customers/" c1 "/facts")]
+                          [:post "/customers"] [:post (str "/customers/" c1 "/issued")] [:post "/rules"]]]
+      (let [err (java.io.StringWriter.)
+            response (binding [*err* err] (handler (assoc (request token c1 october-on-10-nov) :request-method method :uri uri)))]
+        (is (= {:status 503 :headers {"Content-Type" "application/json"}
+                :body "{\"error\":\"a service this one depends on is unavailable; try again later\"}"}
+               response)
+            (str method " " uri))
+        (is (str/includes? (str err) "KeySourceException: the issuer is unreachable") "the cause, on stderr")
+        (is (not (str/includes? (str err) token)) "and no token")))
     (is (zero? @asked))))
 
 (deftest the-tenant-comes-from-the-token-alone
@@ -436,6 +439,23 @@
       (recorded writer {:fact "cancellation" :from "2026-11-25" :reason "customer-request"})
       (is (= [["pro" 19] ["pro" 11]] (owed-lines handler c1 "2026-11-01" "2026-12-01")))
       (is (= [] (owed-lines handler c1 "2026-12-01" "2027-01-01"))))))
+
+(deftest a-cancelled-customer-returns-by-a-new-sign-up-under-a-new-id
+  (let [handler (handler-of (story))]
+    (is (= 200 (:status (post handler writer (facts-of c1) {:fact "cancellation" :from today :reason "customer-request"}))))
+    (testing "a plan change for the cancelled id is refused"
+      (is (= [409 (str "Refused {:fact :plan-change, :plan :pro, :from " today ", :customer \"" c1 "\"}: " c1
+                       " is cancelled from " today ", and a cancellation is final: a plan change, or either day of a move,"
+                       " is dated before it; to bill the customer again, sign them up again as a new customer")]
+             (status+error (post handler writer (facts-of c1) {:fact "plan-change" :plan "pro" :from today})))))
+    (testing "a sign-up makes a new id, billed in full; the old id owes nothing from today"
+      (let [{:keys [status body]} (post handler writer "/customers" {:plan "pro" :from today})]
+        (is (= 201 status))
+        (is (not= c1 (:customer-id body)))
+        (is (= [["pro" 30]] (owed-lines handler (:customer-id body) today "2026-12-20")))
+        (is (= 6820 (:total (:body (ask handler (:customer-id body) (str "start=" today "&end=2026-12-20&known-on=" today))))))
+        (is (= [] (owed-lines handler c1 today "2026-12-20")))
+        (is (= [] (owed-lines handler c1 "2026-12-20" "2027-01-20")))))))
 
 (deftest the-recorded-date-is-today-in-utc
   ;; 23:30 UTC on the 19th is 08:30 on the 20th in Tokyo: the service's today is still the 19th

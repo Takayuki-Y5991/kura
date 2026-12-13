@@ -223,6 +223,13 @@
     (let [{:keys [credit-applied credit-balance total]} (owed/adjustment in)]
       (and (<= 0 credit-applied credit-balance) (<= credit-applied (max total 0))))))
 
+(defspec ^{:doc "The amount due is the charge (the difference when positive, else 0) less the credit
+  applied, exactly."}
+  due-is-the-charge-less-the-credit-applied runs
+  (prop/for-all [in adjustment-input]
+    (let [{:keys [total credit-applied due]} (owed/adjustment in)]
+      (= due (- (max total 0) credit-applied)))))
+
 (defspec ^{:doc "The adjustment's subtotal plus tax is its total."} adjustment-total-is-subtotal-plus-tax runs
   (prop/for-all [in adjustment-input]
     (let [{:keys [subtotal tax total]} (owed/adjustment in)]
