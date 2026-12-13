@@ -241,3 +241,21 @@
     (is (apply = answers) "the same answer to both")
     (is (= 1 (count (filter #(core/on-record? ledger % today) ["cus_01JF3R00000000000000000001" "cus_01JF3R00000000000000000002"])))
         "one customer of the two ids made")))
+
+(deftest a-month-from-the-31st-drifts-to-the-28th-after-a-short-month
+  ;; a known limit (issue 21), pinned: plusMonths keeps no anchor day, so after February the
+  ;; periods start on the 28th; Stripe would return to the month's end
+  (let [ledger (ledger-with-rules)
+        on (date "2026-09-01")]
+    (core/record! ledger on [{:fact :sign-up :customer "m" :plan :basic :from (date "2026-01-31")}])
+    (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-01-31") :end (date "2026-02-28")}))))
+    (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-02-28") :end (date "2026-03-28")}))))
+    (testing "the month's end again is not one month from the 28th"
+      (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
+                                                           (core/issue! ledger on "m" {:start (date "2026-02-28") :end (date "2026-03-31")}))))))))
+    (testing "15 March to 15 April overlaps the period from 28 February"
+      (let [e (is (thrown? clojure.lang.ExceptionInfo (core/issue! ledger on "m" {:start (date "2026-03-15") :end (date "2026-04-15")})))]
+        (is (= [:conflict [(date "2026-02-28")]] ((juxt :kura/refusal :overlapping) (ex-data e))))))
+    (testing "a gap is not guarded: back to the 31st, 28 to 30 March are never billed"
+      (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-03-31") :end (date "2026-04-30")})))))
+    (is (= #{(date "2026-01-31") (date "2026-02-28") (date "2026-03-31")} (port/issued-periods ledger "m" on)))))

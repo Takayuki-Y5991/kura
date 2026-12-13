@@ -99,6 +99,13 @@
     (testing "reading needs no scope"
       (is (= 200 (:status (ask handler (jwt-test/token "birch" "") c1 october-on-10-nov)))))))
 
+(defn- counting
+  "The tenants, counting every call to storage into the atom."
+  [tenants asked]
+  (reify port/Tenants
+    (tenant-names [_] (swap! asked inc) (port/tenant-names tenants))
+    (open [_ tenant] (swap! asked inc) (port/open tenants tenant))))
+
 (def ^:private nobody "cus_01JF3QZZZZZZZZZZZZZZZZZZZZ")
 
 (deftest a-request-it-cannot-read-is-refused-with-the-parameter-named
@@ -107,8 +114,17 @@
     (is (= [400 "start: missing required key"] (refused c1 "end=2026-11-01&known-on=2026-11-10")))
     (is (= [400 "known-on: should be a date like 2026-10-01"]
            (refused c1 "start=2026-10-01&end=2026-11-01&known-on=2026-13-01")))
-    (is (= [400 "end 2026-10-01 should be after start 2026-10-01"]
-           (refused c1 "start=2026-10-01&end=2026-10-01&known-on=2026-11-10")))
+    (testing "a period that is not one whole month from any day (issue 21), before any storage call"
+      (let [asked (atom 0)
+            counted (handler-of (counting (story) asked))]
+        (doseq [[start end] [["2026-10-01" "2026-10-01"] ["2026-10-01" "2026-10-31"] ["2026-10-01" "2026-11-15"]
+                             ["2026-10-15" "2026-11-14"] ["2026-01-31" "2026-03-03"]]]
+          (is (= [400 (str "Refused {:start " start ", :end " end "}: a period is {:start :end}, one whole month from any day,"
+                           " its end the same day of the next month")]
+                 (status+error (ask counted c1 (str "start=" start "&end=" end "&known-on=2026-11-10"))))))
+        (is (zero? @asked)))
+      (is (= 200 (first (refused c1 "start=2026-10-15&end=2026-11-15&known-on=2026-11-10"))) "a month from any day")
+      (is (= 200 (first (refused c1 "start=2026-01-31&end=2026-02-28&known-on=2026-11-10"))) "31 January to 28 February"))
     (testing "a customer not on record, or not yet on record on the as-known date"
       (is (= [404 (str "no customer \"" nobody "\" is on record as known on 2026-11-10")]
              (refused nobody october-on-10-nov)))
@@ -221,13 +237,6 @@
     (testing "the credit entries under because come in recording order: made 13 September, used 1 October"
       (is (= [["made" 2626 "2026-09-13"] ["used" 2626 "2026-10-01"]]
              (map (juxt :kind :amount :recorded) (get-in (asked "acme") [:because :credits])))))))
-
-(defn- counting
-  "The tenants, counting every call to storage into the atom."
-  [tenants asked]
-  (reify port/Tenants
-    (tenant-names [_] (swap! asked inc) (port/tenant-names tenants))
-    (open [_ tenant] (swap! asked inc) (port/open tenants tenant))))
 
 (deftest a-good-token-for-a-tenant-not-here-is-403-and-creates-none
   (let [tenants (story)
@@ -623,3 +632,195 @@
         (is (zero? @asked))))
     (testing "a tenant that does not exist is 403, key or not"
       (is (= 403 (:status (sign-up-with tomorrow {:tenant "nowhere" :key "order-42"} {:plan "basic" :from "2026-11-21"})))))))
+
+;; issue 21: issuing over HTTP
+
+(def ^:private issuer "ledger:issue")
+(defn- issued-of [customer] (str "/customers/" customer "/issued"))
+(def ^:private october-period {:start "2026-10-01" :end "2026-11-01"})
+(defn- owed-of
+  "The answer of owed for October, as known on the date."
+  [handler customer known-on]
+  (:body (ask handler customer (str "start=2026-10-01&end=2026-11-01&known-on=" known-on))))
+
+(deftest issuing-a-month-answers-what-was-issued-and-owed-then-shows-it
+  (let [tenants (story)
+        handler (handler-of tenants)
+        before (owed-of handler c1 today)
+        {:keys [status body]} (post handler issuer (issued-of c1) october-period)]
+    (is (= 201 status))
+    (is (= today (:recorded-on body)) "recorded on today by the server's clock")
+    (testing "what was issued is the adjustment owed showed: Basic 14 days and Pro 17, 3410 + 10% of the rest"
+      (is (= before (:issued body)))
+      (is (= ["charge" 5280] ((juxt :action :total) (:issued body)))))
+    (testing "owed as known today now has nothing to settle, and shows what was issued"
+      (let [after (owed-of handler c1 today)]
+        (is (= ["none" 0] ((juxt :action :due) after)))
+        (is (= [5280] (map :total (get-in after [:because :issued]))))))
+    (testing "asked as known on the day of issue at any later time, after a later correction, the same invoice (S7)"
+      (let [later (handler-of tenants {:clock (clock-at "2026-11-25T12:00:00Z")})]
+        (is (= 200 (:status (post later backdater (facts-of c1) {:fact "plan-change-moved" :from "2026-10-15" :to "2026-10-20"}))))
+        (is (= (get-in before [:because :invoice]) (get-in (owed-of later c1 today) [:because :invoice])))
+        (is (not= (get-in before [:because :invoice]) (get-in (owed-of later c1 "2026-11-25") [:because :invoice])))))
+    (testing "a repeat meets nothing to issue: 409, nothing recorded twice"
+      (let [[status message] (status+error (post handler issuer (issued-of c1) october-period))]
+        (is (= 409 status))
+        (is (re-find #"^Nothing to issue: cus_\w+'s period from 2026-10-01 is settled as known on 2026-11-20" message))
+        (is (= [5280] (map :total (get-in (owed-of handler c1 today) [:because :issued]))))))))
+
+(defn- central-story
+  "Sign up, issue the month, record a backdated plan change, see the adjustment, issue it, with
+  `send` a function of the token's scope, the method, the path and the body (or the query), and
+  the days: the first of the month and a later day in it. Returns the answers in order."
+  [send first-day later-day]
+  (let [sign-up (send "ledger:write ledger:backdate" :post "/customers" {:plan "basic" :from first-day})
+        id (get-in sign-up [:body :customer-id])
+        month {:start first-day :end (str (.plusMonths (LocalDate/parse first-day) 1))}
+        owed #(send "" :get (str "/customers/" id "/owed") (str "start=" (:start month) "&end=" (:end month) "&known-on=" later-day))]
+    [sign-up
+     (send issuer :post (issued-of id) month)
+     (send "ledger:write ledger:backdate" :post (facts-of id) {:fact "plan-change" :plan "pro" :from later-day})
+     (owed)
+     (send issuer :post (issued-of id) month)
+     (owed)]))
+
+(deftest the-central-story-over-http
+  ;; November, after the story's last recorded day (10 November) and not after the real today;
+  ;; one handler per day, so the clock moves on
+  (let [tenants (story)
+        send (fn [day] (fn [scope method path body]
+                         (answer (handler-of tenants {:clock (clock-at (str day "T12:00:00Z"))})
+                                 (if (= :get method)
+                                   {:request-method :get :uri path :query-string body
+                                    :headers {"authorization" (str "Bearer " (jwt-test/token "birch" scope))}}
+                                   (post-request scope path body)))))
+        november {:start "2026-11-01" :end "2026-12-01"}
+        ;; signed up from the 1st and issued on the 11th; on the 20th a plan change backdated to the 15th
+        on-11th (send "2026-11-11")
+        sign-up (on-11th backdater :post "/customers" {:plan "basic" :from "2026-11-01"})
+        id (get-in sign-up [:body :customer-id])
+        first-issue (on-11th issuer :post (issued-of id) november)
+        on-20th (send "2026-11-20")
+        change (on-20th backdater :post (facts-of id) {:fact "plan-change" :plan "pro" :from "2026-11-15"})
+        owed #(on-20th "" :get (str "/customers/" id "/owed") "start=2026-11-01&end=2026-12-01&known-on=2026-11-20")
+        adjustment (owed)
+        issued (on-20th issuer :post (issued-of id) november)]
+    (is (= [201 201 200 200 201] (map :status [sign-up first-issue change adjustment issued])))
+    (is (= ["charge" 3410] ((juxt :action :total) (get-in first-issue [:body :issued]))))
+    ;; Basic 14 of 30 days 1447 and Pro 16 days 3307, tax 145 + 331 per line: 4754 and 5230, less 3100 and 3410
+    (testing "owed shows the adjustment: Pro from the 15th"
+      (is (= ["charge" 1654 1820] ((juxt :action :subtotal :total) (:body adjustment)))))
+    (testing "issued again, the adjustment is on record"
+      (is (= (:body adjustment) (get-in issued [:body :issued])))
+      (is (= ["none" 0] ((juxt :action :due) (:body (owed)))))
+      (is (= [3410 1820] (map :total (get-in (owed) [:body :because :issued])))))))
+
+(deftest the-central-story-on-a-socket
+  ;; the server's own clock: this month, signed up on its first day, changed today
+  (let [system (server (story))
+        port (::http/port (::http/server system))
+        client (HttpClient/newHttpClient)
+        send (fn [scope method path body]
+               (let [uri (URI. (str "http://localhost:" port path (when (= :get method) (str "?" body))))
+                     builder (cond-> (.header (HttpRequest/newBuilder uri) "Authorization" (str "Bearer " (jwt-test/token "birch" scope)))
+                               (= :post method) (.POST (HttpRequest$BodyPublishers/ofString (json/generate-string body))))
+                     response (.send client (.build builder) (HttpResponse$BodyHandlers/ofString))]
+                 {:status (.statusCode response) :body (read-json (.body response))}))
+        today (LocalDate/now ZoneOffset/UTC)]
+    (try
+      (let [[sign-up first-issue change owed issued after] (central-story send (str (.withDayOfMonth today 1)) (str today))]
+        (is (= [201 201 200 200 201 200] (map :status [sign-up first-issue change owed issued after])))
+        (is (= "charge" (get-in owed [:body :action])))
+        (is (= (:body owed) (get-in issued [:body :issued])))
+        (is (= "none" (get-in after [:body :action]))))
+      (finally (ig/halt! system)))))
+
+(deftest issuing-needs-ledger-issue-and-no-other
+  (let [tenants (story)
+        asked (atom 0)
+        handler (handler-of (counting tenants asked))]
+    (doseq [scope ["" "ledger:write" "ledger:write ledger:backdate"]]
+      (is (= [403 "the caller lacks the scope ledger:issue to issue on 2026-11-20"]
+             (status+error (post handler scope (issued-of c1) october-period)))
+          scope))
+    (testing "and ledger:issue alone cannot record a fact"
+      (is (= 403 (:status (post handler issuer (facts-of c1) {:fact "plan-change" :plan "pro" :from today}))))
+      (is (= 403 (:status (post handler issuer "/customers" {:plan "basic" :from today})))))
+    (is (zero? @asked) "before any storage call")))
+
+(deftest issuing-refusals
+  (let [tenants (story)
+        handler (handler-of tenants)
+        issue #(post handler issuer (issued-of c1) %)]
+    (testing "a body that names no period one whole month long: 400, before the scopes and storage"
+      (let [asked (atom 0)
+            counted (handler-of (counting tenants asked))]
+        (doseq [body [{} {:start "2026-10-01"} {:start "2026-10-01" :end "2026-11-15"} {:start "2026-10-01" :end "2026-10-31"}
+                      {:start "2026-10-01" :end "2026-12-01"} {:start "2026-01-31" :end "2026-03-03"}
+                      {:start "October" :end "2026-11-01"} {:start "2026-10-01" :end "2026-11-01" :customer "c1"} "[]"]]
+          (is (= 400 (:status (post counted "" (issued-of c1) body))) (pr-str body)))
+        (is (zero? @asked))))
+    (testing "then the scope, then the customer: 404"
+      (is (= 403 (:status (post handler "" (issued-of nobody) october-period))))
+      (is (= [404 (str "no customer \"" nobody "\" is on record as known on 2026-11-20")]
+             (status+error (post handler issuer (issued-of nobody) october-period)))))
+    (testing "a month from any day is issued"
+      (is (= 201 (:status (issue {:start "2026-10-15" :end "2026-11-15"})))))
+    (testing "a period overlapping one issued, other than the same one: 409, nothing recorded"
+      (doseq [period [october-period {:start "2026-11-01" :end "2026-12-01"} {:start "2026-11-14" :end "2026-12-14"}]]
+        (let [[status message] (status+error (issue period))]
+          (is (= 409 status) (pr-str period))
+          (is (re-find #"it overlaps the period from 2026-10-15 already issued" message))))
+      (is (= #{(date "2026-10-15")} (port/issued-periods (core/ledger-of tenants "birch") c1 (date today)))))
+    (testing "the periods next to it are not overlaps"
+      (is (= 201 (:status (issue {:start "2026-09-15" :end "2026-10-15"}))) "the one before: nothing on record, a record of zero")
+      (is (= 201 (:status (issue {:start "2026-11-15" :end "2026-12-15"}))) "the one after"))
+    (testing "the same period again: nothing to issue, 409"
+      (is (re-find #"^Nothing to issue" (second (status+error (issue {:start "2026-10-15" :end "2026-11-15"}))))))))
+
+(deftest issuing-refusals-of-the-core
+  (let [tenants (story)
+        handler (handler-of tenants)]
+    (testing "an overpayment with no policy in force: 409, nothing recorded"
+      ;; October issued with Pro from the 15th, then the change moved to the 25th: overpaid; birch has no policy
+      (is (= 201 (:status (post handler issuer (issued-of c1) october-period))))
+      (is (= 200 (:status (post handler backdater (facts-of c1) {:fact "plan-change-moved" :from "2026-10-15" :to "2026-10-25"}))))
+      (let [[status message] (status+error (post handler issuer (issued-of c1) october-period))]
+        (is (= 409 status))
+        (is (re-find #"is overpaid, but no overpayment policy is in force" message)))
+      (is (= [5280] (map :total (get-in (owed-of handler c1 today) [:because :issued])))))))
+
+(deftest a-period-with-lines-that-comes-to-zero-is-issued-as-a-record-of-zero
+  (let [handler (handler-of (story))]
+    (is (= 200 (:status (post handler backdater (facts-of c1) {:fact "discount" :percent 100 :from "2026-10-01" :until "2026-11-01"}))))
+    (let [{:keys [status body]} (post handler issuer (issued-of c1) october-period)]
+      (is (= 201 status))
+      (is (= ["none" 0] ((juxt :action :total) (:issued body))))
+      (is (seq (get-in body [:issued :because :invoice :lines])) "with its lines"))
+    (is (= [0] (map :total (get-in (owed-of handler c1 today) [:because :issued]))) "on record")
+    (is (re-find #"^Nothing to issue" (second (status+error (post handler issuer (issued-of c1) october-period)))))))
+
+(defn- slowed
+  "The tenants, whose ledgers take 200 ms to answer what they know, so two requests both ask
+  before either issues, unless something holds one back."
+  [tenants]
+  (reify port/Tenants
+    (tenant-names [_] (port/tenant-names tenants))
+    (open [_ tenant]
+      (let [l (port/open tenants tenant)]
+        (reify port/Ledger
+          (knowledge [_ c s k] (Thread/sleep 200) (port/knowledge l c s k))
+          (record! [_ on facts] (port/record! l on facts))
+          (record-issued! [_ on c s a] (port/record-issued! l on c s a))
+          (issued-periods [_ c k] (port/issued-periods l c k))
+          (alone [_ f] (port/alone l f))
+          (sign-up-under [_ k] (port/sign-up-under l k))
+          (record-sign-up! [_ on fact k d] (port/record-sign-up! l on fact k d)))))))
+
+(deftest a-month-issued-twice-at-once-is-issued-once
+  (let [tenants (story)
+        handler (handler-of (slowed tenants))
+        answers (mapv deref [(future (post handler issuer (issued-of c1) october-period))
+                             (future (post handler issuer (issued-of c1) october-period))])]
+    (is (= [201 409] (sort (map :status answers))))
+    (is (= #{(date "2026-10-01")} (port/issued-periods (core/ledger-of tenants "birch") c1 (date today))))))

@@ -15,8 +15,8 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 ```mermaid
 flowchart LR
   C[tests, demo] -->|create-tenant!, ledger-of, owed-as-known, on-record?, record!, issue!| A[kura.core]
-  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire] -->|missing-scopes, ledger-of, on-record?, owed-as-known, sign-up!, record-later!; today and an id generator as arguments| A
-  W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts; Authorization: Bearer| H
+  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire] -->|check-scopes!, check-month!, ledger-of, on-record?, owed-as-known, sign-up!, record-later!, issue!; today and an id generator as arguments| A
+  W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued; Authorization: Bearer| H
   H -->|the token, to a function given by the config; back come the tenant and the scopes| J[kura.adapter.jwt: Nimbus JOSE+JWT]
   J -.JWKS, fetched on the first token and cached.-> I[OAuth 2.0 authorization server]
   W -->|client credentials grant| I
@@ -291,8 +291,11 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   cancellation is a fact with the day it was made and a reason (`:customer-request`
   or `:policy-violation`); both bill the same. For a period, the latest cancellation
   dated on or before its first day ends every earlier plan change; one dated inside
-  the period is ignored. No refund or credit arises, there is no reversal, and the
-  ledger has no notion of a billing cycle. The day service stops is not computed.
+  the period is ignored. No refund or credit arises, there is no reversal. The
+  ledger stores no billing cycle: since issue 21 it holds every period to one whole month
+  from any day and refuses to issue a period that overlaps one already issued, but it
+  does not know a customer's billing day, so it does not guard gaps and does not return
+  a month-end customer to the month's end. The day service stops is not computed.
   A downgrade still prorates; only cancellation keeps the whole period.
 - The rules in force on the first day of a period apply to the whole period: prices,
   the tax rate and rounding alike. A period is never split by a rule change; a tax
@@ -330,30 +333,33 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   every new fact; a fact without it predates the attribute and keeps one fixed
   reading (a price without a tax treatment is exclusive).
 - No personal data or secrets in the repository; customers are synthetic.
-- No web interface and no payment processing. The one network service is the three
-  routes of issues 16 to 19, opened by an access token that names one tenant and grants
-  scopes: a read, a sign-up and a later fact about a customer. No TLS, no tenant-wide
-  rules or issuing over HTTP, no roles as named sets of scopes, no idempotency keys but
+- No web interface and no payment processing. The one network service is the four
+  routes of issues 16 to 21, opened by an access token that names one tenant and grants
+  scopes: a read, a sign-up, a later fact about a customer and issuing. No TLS, no
+  tenant-wide rules over HTTP, no roles as named sets of scopes, no idempotency keys but
   the sign-up's, no tenant settings or catalogue.
 - Not a tax-compliant billing system.
 
-## HTTP (issues 16 to 20)
+## HTTP (issues 16 to 21)
 
-Three routes, each answered from the ledger of the one tenant the caller's access token
+Four routes, each answered from the ledger of the one tenant the caller's access token
 names; no path names a tenant (issue 19, under "Authentication" below):
 
 ```
 GET  /customers/{customer-id}/owed?start=YYYY-MM-DD&end=YYYY-MM-DD&known-on=YYYY-MM-DD
 POST /customers                        {"plan": "basic", "from": "YYYY-MM-DD"}
 POST /customers/{customer-id}/facts    {"fact": "plan-change", "plan": "pro", "from": "YYYY-MM-DD"}
+POST /customers/{customer-id}/issued   {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}
 ```
 
 Every request carries `Authorization: Bearer <access token>`. Answers and errors are
 JSON; an error is `{"error": "<plain message>"}`.
 
 - `GET .../owed` asks the ledger's central question. `end` is the first day after the
-  period. The answer is what `core/owed-as-known` returns. Any good token of the tenant
-  may read; no scope is needed.
+  period, and since issue 21 the period is one whole month from any day, as for
+  issuing (400 otherwise), so a caller cannot read a figure it could not issue. The
+  answer is what `core/owed-as-known` returns. Any good token of the tenant may read;
+  no scope is needed.
 - `POST /customers` signs a customer up (`core/sign-up!`). The body has the plan and
   the first day, nothing else: the server makes the id, `cus_` + ULID, and answers 201
   with `{"customer-id": "cus_...", "recorded-on": "YYYY-MM-DD"}`. No `Location` header:
@@ -384,6 +390,18 @@ JSON; an error is `{"error": "<plain message>"}`.
   route per kind: the body is the core's own fact, so the core's shape check is the
   only one, and the customer in the path gets the same id rule and the same 404 as the
   read route.
+- `POST /customers/{customer-id}/issued` (issue 21) issues the customer's adjustment for
+  one period, as known today (`core/issue!`): 201 with `{"recorded-on": "...",
+  "issued": {...}}`, the adjustment as `owed` showed it. The body is the period in the
+  words of `owed`'s query, so a caller issues exactly what it asked. The checks run in
+  the order period (400), scope `ledger:issue` (403, before any storage call),
+  customer on record today (404); then, in one step under `port/alone`, an overlap with
+  an issued period (409), what is left to settle (409 when nothing is, which is also
+  what a repeat meets, and when an overpayment has no policy in force) and the write. A
+  period with lines and nothing issued yet that comes to zero, such as one fully
+  discounted, is issued as a record of zero (201). No idempotency key: a caller that
+  lost the answer reads what was issued with `owed`. "issued" is the core's own word
+  for it (`issue!`, `:because :issued`).
 
 The recorded date of every write is today by the server's clock, in UTC (author,
 2026-12-13), never a date from the request. The service's day is the storage's: Datomic
@@ -405,13 +423,13 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 | Status | When |
 |---|---|
 | 200 | `GET .../owed`: the customer is on record as known on `known-on`. `POST .../facts`: the fact is recorded. |
-| 201 | `POST /customers`: the customer is signed up; the body names its new id. The same sign-up sent again under its `Idempotency-Key`: the same body, the first id and recorded date. |
-| 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), `end` not after `start`, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a discount ending on or before its first day. An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
+| 201 | `POST .../issued`: the period is issued; the body holds what was issued and `recorded-on`. `POST /customers`: the customer is signed up; the body names its new id. The same sign-up sent again under its `Idempotency-Key`: the same body, the first id and recorded date. |
+| 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), a period (of `owed` or of issuing) that is not one whole month from any day, its end the same day of the next month, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a discount ending on or before its first day. An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
 | 401 | No Bearer token, or one that is not good: malformed, unsigned or signed with another algorithm or key, from another issuer, for another audience, expired, or without a tenant claim that is one non-empty string. One message for a missing token and one for a bad one, which does not say which check failed; `WWW-Authenticate: Bearer`. |
-| 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today; the message names the missing scope and today. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
-| 404 | The customer not on record: as known on `known-on` for a read, today for a later fact. An unknown path. |
+| 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`; the message names the missing scope and today. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
+| 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue. An unknown path. |
 | 405 | A method the path does not answer. |
-| 409 | A fact that contradicts the record, with the core's message: a sign-up on a day the customer already has a plan change, a move of a plan change that is not on record or onto a day already taken, a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP the first cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. |
+| 409 | A fact that contradicts the record, with the core's message: a sign-up on a day the customer already has a plan change, a move of a plan change that is not on record or onto a day already taken, a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP the first cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. An issue of a period that overlaps one already issued to the customer (the message names it), of a period with nothing to settle (a repeat too), or of an overpayment with no policy in force; nothing is recorded. Two issues of one period at once: one is 201, the other 409. |
 | 413 | A body longer than 16384 bytes. |
 | 414 | A URI longer than Jetty takes. |
 | 500 | Anything thrown after start, an `Error` too, such as the storage going away, and an `ex-info` that is not one of the core's refusals. The message says only that the service failed; the exception and its stack trace go to stderr. |
@@ -630,13 +648,18 @@ appears (an operator, support), it gets routes of its own under `/tenants/{tenan
 
 What a caller may do within its tenant is the token's `scope` claim, a space-separated
 string (RFC 8693, RFC 9068), read by `kura.adapter.jwt` into a set. A `scope` that is
-missing, or not a string, grants nothing: such a token may still read. Two scopes:
+missing, or not a string, grants nothing: such a token may still read. Three scopes:
 
 - `ledger:write`: record a sign-up or a later fact.
 - `ledger:backdate`, as well: record a fact that reaches a day before today, that is,
   whose `:from` is before today, or, for a move, whose `:from` or `:to` is (author,
   2026-12-13: moving a change out of the past rewrites the past as much as moving one
   into it). "Today" is the service's, in UTC.
+- `ledger:issue` (issue 21, author, 2026-12-13): issue a period, and nothing else.
+  Issuing fixes an amount for good, so a caller trusted to record plan changes is not
+  thereby trusted to bill: `ledger:write` cannot issue, and `ledger:issue` cannot
+  record a fact. `core/missing-scopes` takes the write, a fact or `:issue`; issuing is
+  not a fact, and needs `ledger:issue` only, whatever its period's dates.
 
 Reading needs no scope: any good token of the tenant reads, as in issue 18. The decision
 is `core/missing-scopes`, a pure function of the caller's scopes, the fact and today,
@@ -667,6 +690,37 @@ scopes as a list under `scp`; `STRATEGIES_JWT_SCOPE_CLAIM: string` in
 configuration schema inside the v26.2.0 binary and tried on 2026-12-13: the token
 carried `"scope": "ledger:write ledger:backdate"` and no `scp`). The token hook does
 not change for scopes.
+
+## Periods (issue 21)
+
+A period is one whole month from any day: `end` is `start` plus one month by
+`java.time`'s `plusMonths`, so 12 March runs to 12 April and 31 January to 28
+February. `core/check-month!` holds the rule; `core/issue!` checks it for every caller,
+and the HTTP adapter asks it first, before the scopes and storage, for `owed` and
+issuing alike. A period that overlaps one already issued to the customer, other than
+that same period, is refused (409); an issued period's end is its first day plus one
+month, read from `port/issued-periods`, so the schema and the port did not change. The
+same period again issues an adjustment, or is 409 when nothing is left to settle.
+
+Why (tried on 2026-12-13, Basic at 3,100 yen, tax 10%): `issue!` keeps what was issued
+by the period's first day, and a period's length does not enter its price, only the
+share of it each plan was in force. October issued, then 15 October to 15 November
+issued, were 3,410 each: 6,820 for a month and a half. A period of one day was priced
+as a month (3,100), and 1 October to 15 November, after October was issued, had
+nothing left to settle: 45 days for 3,100. No test or demo issued anything but one
+month, so the rules went into `issue!` itself, for every caller. The author chose a
+month from any day, the way ChatGPT Plus, Claude Pro and Stripe bill on the same day
+each month, over whole calendar months.
+
+Limits, written down and not fixed:
+
+- A customer signed up on the 29th to 31st drifts to the 28th after a short month: 31
+  January to 28 February, then 28 February to 28 March, and stays on the 28th; Stripe
+  returns to the month's end. Fixing it needs an anchor day per customer in the
+  ledger. Pinned by `a-month-from-the-31st-drifts-to-the-28th-after-a-short-month`.
+- Gaps are not guarded: which day billing starts is the caller's, so after 28 March a
+  caller may issue 31 March to 30 April, and 28 to 30 March are never billed.
+- Thirty-day periods are not offered: prices are monthly.
 
 ## How a schema change reaches every tenant (issue 20)
 
@@ -743,7 +797,9 @@ now. `port/Fact` and `kura.core.owed` did not change.
   alone. The amount due is a record only once issued: two open periods asked on the
   same date each see the whole balance.
 - `core/issue!` asks, computes and stores in one step, so a stale adjustment cannot
-  be issued (issue 12). The adapter's `record-issued!` still stores what it is given;
+  be issued (issue 12). Since issue 21 the step also refuses a period that overlaps
+  one already issued; checked by `a-month-issued-twice-at-once-is-issued-once`, which
+  without `port/alone` gets 201 twice and two issued records for one period. The adapter's `record-issued!` still stores what it is given;
   only `kura.core` calls it.
 - An issued explanation's values are those of the issuing moment, but it is assembled
   by today's reader code: changing the readers changes how old explanations look.
@@ -793,7 +849,8 @@ now. `port/Fact` and `kura.core.owed` did not change.
 - Entity ids are not exposed over HTTP. If a route ever takes one, a public
   identifier is needed first, not Datomic's.
 - Not handled over HTTP yet: tenant-wide rules (price, tax rate, policy, rounding);
-  issuing (`issue!`); idempotency keys for later facts (a later fact sent again is
+  idempotency keys for later facts and for issuing; listing what was issued; voiding or
+  reissuing (a later fact sent again is
   recorded again, harmless for its natural key but not for a move); roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
   document; a request log; listing customers or reading a customer's facts back.
 - The verifier decides who reads and writes which ledger. What it accepts: RS256 signatures by a

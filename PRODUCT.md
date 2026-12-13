@@ -522,6 +522,45 @@ What weakens it:
   sign-up's backdate out, then `sign-up!` asks the full check once it has read the key);
   `ledger:write` is still decided before any storage call.
 
+The thirteenth one [hypothesis, proposed for issue 21 on 2026-12-13]: that a second kind
+of write costs only the edge: a route, a scope and a mapping of the core's refusals to
+statuses. `core/issue!`, `kura.port` and the Datomic adapters do not change. If issuing
+over HTTP needs a rule the core does not have (which periods may be issued), that rule
+was missing from the core all along and is named as such, not counted as a cost of HTTP.
+
+- How to check: issue over HTTP (issue 21) and list whatever had to change outside the
+  HTTP adapter, with the reason.
+- What changes with the result: a later write over HTTP (tenant-wide rules) is planned
+  as an edge, or with the core's gaps looked for first.
+
+Verdict (issue 21, accepted by the author on 2026-12-13). It held for
+the port and storage, not for the core: the edge was not the only cost. `kura.port`, the
+Datomic adapters, the schema, the fact shapes and `kura.core.owed` did not change. What
+changed outside the HTTP adapter, with why:
+
+- `kura.core` lacked a period rule. `issue!` took any `[start, end)` and kept what was
+  issued by the period's first day, while a period's length does not enter its price:
+  October and then 15 October to 15 November were 3,410 yen each, and a period of one
+  day was priced as a month. Code that held the ledger was trusted not to do that; a
+  request is not. `check-month!` now holds every period to one whole month from any day,
+  and `issue!` checks it for every caller, since no test or demo issued anything else.
+- `issue!` now reads the issued periods (`port/issued-periods`, an operation the port
+  already had) inside its one step, to refuse a period that overlaps one already
+  issued. An issued period's end is its first day plus one month, which is what let the
+  schema stay as it was; a rule that allowed other lengths would need the stored end.
+- `missing-scopes` takes the write, a fact or `:issue`, so one pure function still
+  decides every scope, and the HTTP adapter names none. Its 403 message names the write.
+- The issuing refusals already carried `:kura/refusal :conflict`; nothing was missing.
+
+What weakens it:
+
+- The rule closes the overlap, not the gap: which day billing starts is the caller's,
+  and the ledger stores no billing day, so a customer signed up on the 29th to 31st
+  drifts to the 28th after a short month and stays there.
+- `owed` over HTTP was narrowed to the same one-month periods, which changed a read
+  route of issue 16; one earlier test changed.
+- One kind of write checked; tenant-wide rules, the next, may meet other gaps.
+
 ## Scenarios
 
 | Scenario | State |
@@ -558,13 +597,17 @@ author's decision.
    sign-up under a `cus_` + ULID the server makes, plan changes, moves, cancellations,
    discounts and their corrections), the tenant from the token alone, the scopes
    `ledger:write` and `ledger:backdate`. Done in issue 20 (2026-12-13; accepted by the author on 2026-12-13):
-   an idempotency key for the sign-up. Remaining: tenant-wide rules over HTTP (price,
-   tax rate, policy, rounding); issuing over HTTP (`core/issue!`).
-2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+   an idempotency key for the sign-up. Done in issue 21 (2026-12-13; accepted by the author): issuing over HTTP, a period being one month from any day, the scope
+   `ledger:issue`. Remaining: tenant-wide rules over HTTP (price, tax rate, policy,
+   rounding).
+2. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
+   to the month's end after a short month, as Stripe does, instead of drifting to the
+   28th. Needs the ledger to remember the day.
+3. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-3. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-4. Stage 3: browser view in ClojureScript sharing code with the server.
+4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+5. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -716,6 +759,15 @@ author's decision.
   key belongs to one tenant and Datomic itself refuses a second customer under it. The
   schema reaches every tenant's database at start. A retry already recorded needs no
   `ledger:backdate` (author, 2026-12-13). Keys for later facts and expiry are not done.
+- Periods (issue 21, author, 2026-12-13): a period, for `owed` and for issuing, is one
+  whole month from any day, its end the same day of the next month (31 January runs to
+  28 February), else 400; a period that overlaps one already issued to the customer,
+  other than the same period, is 409. Chosen over whole calendar months because the
+  author's picture of a subscription is a month from the day of sign-up, which is also
+  how ChatGPT Plus, Claude Pro and Stripe bill, on the same day each month (the author
+  asked for this comparison on 2026-12-13). Thirty-day periods were rejected: prices
+  are monthly. Issuing has a scope of its own, `ledger:issue`, and no idempotency key:
+  a repeat meets "nothing to issue", 409.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

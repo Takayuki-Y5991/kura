@@ -62,7 +62,7 @@ clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
 # Hydra draws its secret
 secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
   --id acme-backend --grant-type client_credentials --audience kura \
-  --scope ledger:write --scope ledger:backdate \
+  --scope ledger:write --scope ledger:backdate --scope ledger:issue \
   --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
 # what acme's backend does: trade the client's id and secret for an access token
 token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
@@ -96,6 +96,33 @@ curl -s -H "Authorization: Bearer $writer" -d "{\"fact\":\"plan-change\",\"plan\
 curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
 # {"subtotal":6510,"tax":651,"total":7161,"action":"charge",...}
 
+# the billing cycle: a month from the day the backend chooses, here the sign-up day ten days ago
+issuer=$(token ledger:issue)   # issuing needs ledger:issue, and only it
+start=$(date -u -d "$today -10 days" +%F); end=$(date -u -d "$start +1 month" +%F)
+id2=$(curl -s -H "Authorization: Bearer $backdater" -d "{\"plan\":\"basic\",\"from\":\"$start\"}" \
+  http://localhost:8080/customers | jq -r '."customer-id"')
+owed2="customers/$id2/owed?start=$start&end=$end&known-on=$today"
+issue() { local r; r=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer ${3:-$issuer}" \
+  -d "{\"start\":\"$1\",\"end\":\"$2\"}" "http://localhost:8080/customers/$id2/issued")
+  echo "$(head -n1 <<<"$r" | jq -c '.error // {"recorded-on": ."recorded-on", action: .issued.action, total: .issued.total}') (HTTP $(tail -n1 <<<"$r"))"; }
+issue "$start" "$end"
+# {"recorded-on":"2026-12-13","action":"charge","total":3410} (HTTP 201)
+curl -s -H "Authorization: Bearer $backdater" \
+  -d "{\"fact\":\"plan-change\",\"plan\":\"pro\",\"from\":\"$(date -u -d "$today -5 days" +%F)\"}" \
+  "http://localhost:8080/customers/$id2/facts" > /dev/null   # Pro since five days ago, recorded today
+curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed2" | jq -c '{action, subtotal, total}'
+# {"action":"charge","subtotal":2860,"total":3146}   (Pro at 6510 for 26 of the 31 days; the figures depend on the month)
+issue "$start" "$end"   # the same period again: the adjustment
+# {"recorded-on":"2026-12-13","action":"charge","total":3146} (HTTP 201)
+issue "$start" "$end"
+# "Nothing to issue: cus_...'s period from 2026-12-03 is settled as known on 2026-12-13" (HTTP 409)
+issue "$(date -u -d "$start +5 days" +%F)" "$(date -u -d "$start +5 days +1 month" +%F)"   # overlaps it
+# "Refused the period from 2026-12-08 to 2027-01-08 for cus_...: it overlaps the period from 2026-12-03 already issued" (HTTP 409)
+issue "$start" "$(date -u -d "$start +45 days" +%F)"   # not one month
+# "Refused {:start 2026-12-03, :end 2027-01-17}: a period is {:start :end}, one whole month from any day, ..." (HTTP 400)
+issue "$end" "$(date -u -d "$end +1 month" +%F)" "$backdater"   # without ledger:issue
+# "the caller lacks the scope ledger:issue to issue on 2026-12-13" (HTTP 403)
+
 # a token without ledger:write reads but does not record
 curl -i -H "Authorization: Bearer $reader" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers
 # HTTP/1.1 403 Forbidden
@@ -128,6 +155,15 @@ curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=k
 docker exec kura-hydra wget -q -O- --post-data '{}' http://host.docker.internal:4446/token-hook
 # wget: server returned error: HTTP/1.1 401 Unauthorized
 ```
+
+The billing cycle is a month from the day the backend chooses, normally the sign-up day:
+12 March to 12 April, then 12 April to 12 May. `owed` and issuing take exactly such a
+month, the end the same day of the next month (31 January runs to 28 February), and
+anything else is 400. A month that overlaps one already issued to the customer is 409;
+the same month again issues what is left to settle, after a correction, or is 409 when
+nothing is. Kura does not guard gaps: which day billing starts is the backend's. A
+customer signed up on the 29th to 31st moves to the 28th after a short month (31
+January to 28 February, then 28 February to 28 March) and stays there.
 
 The service's day is UTC: every write is recorded on today in UTC, by the server's
 clock, never a date from the request. Until 09:00 Tokyo time the service's today is a

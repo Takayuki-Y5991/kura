@@ -110,7 +110,7 @@
   (into {} (for [[k v] body :let [k (keyword k)]]
              [k (cond (not (string? v)) v
                       (#{:fact :plan :reason} k) (keyword v)
-                      (#{:from :to :until} k) (try (LocalDate/parse v) (catch DateTimeParseException _ v))
+                      (#{:from :to :until :start :end} k) (try (LocalDate/parse v) (catch DateTimeParseException _ v))
                       :else v)])))
 
 (def ^:private tenant? (m/validator core/Tenant))
@@ -127,15 +127,14 @@
 
 (defn- owed [{:keys [tenants]} {caller ::caller
                                 {{:keys [customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
-  ;; the period first, so a malformed request costs no storage call
-  (if-not (.isAfter ^LocalDate end start)
-    (refuse 400 (str "end " end " should be after start " start))
-    (with-ledger tenants caller
-      (fn [ledger]
-        ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
-        (if (core/on-record? ledger customer-id known-on)
-          (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))
-          (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on)))))))
+  ;; the period first, one month as for issuing (issue 21), so a malformed request costs no storage call
+  (core/check-month! {:start start :end end})
+  (with-ledger tenants caller
+    (fn [ledger]
+      ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
+      (if (core/on-record? ledger customer-id known-on)
+        (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))
+        (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on))))))
 
 (defn- recording
   "Records with `record` (a function of the ledger, today, read from the clock, and the caller's
@@ -167,6 +166,20 @@
                (fn [ledger today _]
                  (core/record-later! ledger today customer-id fact)
                  (respond 200 {:recorded-on today :fact (assoc fact :customer customer-id)})))))
+
+(defn- issue
+  "Issues the customer's adjustment for one month from any day, as known today: 201 with what was
+  issued. The checks run in the order period (400), scope (403), customer (404); the period's
+  rules are the core's, the first asked before the scopes and any storage call."
+  [opts {{{:keys [customer-id]} :path} :parameters :keys [body-params] :as request}]
+  (let [period (fact-of body-params)]
+    (core/check-month! period)
+    (recording opts request :issue nil
+               (fn [ledger today _]
+                 ;; shortcut: asked apart from issue!'s own step; harmless, since a customer never leaves the record
+                 (if (core/on-record? ledger customer-id today)
+                   (respond 201 {:recorded-on today :issued (core/issue! ledger today customer-id period)})
+                   (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " today)))))))
 
 (def ^:private refused-as
   "The status of each kind of refusal from the core."
@@ -208,7 +221,9 @@
       {:get {:parameters {:path path-params :query [:map [:start date] [:end date] [:known-on date]]}
              :handler #(owed opts %)}}]
      ["/customers/:customer-id/facts"
-      {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]]
+      {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]
+     ["/customers/:customer-id/issued"
+      {:post {:parameters {:path path-params} :middleware [json-body] :handler #(issue opts %)}}]]
     {:data {:coercion malli/coercion
             :middleware [errors (authenticated caller-of) query-params coercion/coerce-request-middleware]}})
    (ring/create-default-handler

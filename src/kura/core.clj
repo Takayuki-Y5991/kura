@@ -113,16 +113,46 @@
      (run! #(check-against-record ledger recorded-on %) facts)
      (port/record! ledger recorded-on facts))))
 
+(defn check-month!
+  "Refuses (:invalid) a period {:start :end} that is not one whole month from any day: its end
+  the same day of the next month (`plusMonths`, so 31 January runs to 28 February)."
+  [{:keys [start end] :as period}]
+  (when-not (and (map? period) (= #{:start :end} (set (keys period)))
+                 (instance? LocalDate start) (instance? LocalDate end)
+                 (= end (.plusMonths ^LocalDate start 1)))
+    (refuse (str "Refused " (show period) ": a period is {:start :end}, one whole month from any day,"
+                 " its end the same day of the next month")
+            {:kura/refusal :invalid :period period})))
+
+(defn- check-no-overlap
+  "Refuses (:conflict) a period that overlaps one already issued to the customer, other than the
+  same period: what was issued is kept by its first day, so an overlap would bill its days twice.
+  An issued period's end is its first day plus one month."
+  [ledger recorded-on customer-id {:keys [^LocalDate start ^LocalDate end]}]
+  (when-let [overlapping (seq (sort (filter (fn [^LocalDate issued]
+                                              (and (not= issued start) (.isBefore issued end)
+                                                   (.isBefore start (.plusMonths issued 1))))
+                                            (port/issued-periods ledger customer-id recorded-on))))]
+    (refuse (str "Refused the period from " start " to " end " for " customer-id ": it overlaps the period"
+                 (when (next overlapping) "s") " from " (str/join ", " overlapping) " already issued")
+            {:kura/refusal :conflict :customer-id customer-id :period-start start :overlapping (vec overlapping)})))
+
+
+
 (defn issue!
   "Computes the customer's adjustment for the period {:start :end} as known on recorded-on,
   stores it as issued on that date and returns it, in one step, so a stale adjustment cannot
   be issued. Refuses an adjustment with nothing to settle, except a period with lines and
-  nothing issued yet, such as a free one: that is issued as a record of zero."
+  nothing issued yet, such as a free one: that is issued as a record of zero. Since issue 21
+  the period is one whole month from any day (`check-month!`), and one that overlaps a period
+  already issued to the customer, other than the same period, is refused (`check-no-overlap`)."
   [ledger recorded-on customer-id {:keys [start] :as period}]
+  (check-month! period)
   ;; asking and storing as one step, as in record!
   (port/alone
    ledger
    (fn []
+     (check-no-overlap ledger recorded-on customer-id period)
      (let [{:keys [action] {:keys [invoice issued]} :because :as adjustment}
            (owed-as-known ledger customer-id period recorded-on)]
        (when (and (contains? #{:none nil} action)
@@ -138,24 +168,29 @@
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :discount])
 
 (defn missing-scopes
-  "The scopes a caller holding `scopes` (strings) lacks to record the fact on today, as a sorted
-  set, empty when it may: \"ledger:write\" for any fact, and \"ledger:backdate\" too for one
-  reaching a day before today, its :from or, for a move, its :to. Reads no ledger. With an
+  "The scopes a caller holding `scopes` (strings) lacks for the write on today, as a sorted set,
+  empty when it may. The write is a fact to record, or :issue for issuing. Issuing needs
+  \"ledger:issue\" and only it (issue 21: it fixes an amount for good). A fact needs
+  \"ledger:write\", and \"ledger:backdate\" too for one reaching a day before today, its :from
+  or, for a move, its :to. Reads no ledger. With an
   idempotency key, a sign-up's backdate is left out: one already recorded under the key is
   answered as the first time, whatever its first day, so `sign-up!` asks it once it has read
   the key (author, 2026-12-13)."
   ([scopes fact today] (missing-scopes scopes fact today nil))
-  ([scopes {:keys [from to] :as fact} ^LocalDate today key]
-   (let [backdated (and (not (and key (= :sign-up (:fact fact))))
-                        (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to]))]
-     (into (sorted-set) (remove (set scopes)) (cond-> ["ledger:write"] backdated (conj "ledger:backdate"))))))
+  ([scopes write ^LocalDate today key]
+   (let [{:keys [from to] :as fact} (when (map? write) write)
+         backdated (and (not (and key (= :sign-up (:fact fact))))
+                        (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to]))
+         needs (if (= :issue write) ["ledger:issue"] (cond-> ["ledger:write"] backdated (conj "ledger:backdate")))]
+     (into (sorted-set) (remove (set scopes)) needs))))
 
 (defn check-scopes!
-  "Refuses (:forbidden) a caller holding `scopes` that lacks any of `missing-scopes`."
-  ([scopes fact today] (check-scopes! scopes fact today nil))
-  ([scopes fact today key]
-   (when-let [missing (seq (missing-scopes scopes fact today key))]
-     (refuse (str "the caller lacks the scope " (str/join " and " missing) " to record this fact on " today)
+  "Refuses (:forbidden) a caller holding `scopes` that lacks any of `missing-scopes` for the write."
+  ([scopes write today] (check-scopes! scopes write today nil))
+  ([scopes write today key]
+   (when-let [missing (seq (missing-scopes scopes write today key))]
+     (refuse (str "the caller lacks the scope " (str/join " and " missing)
+                  (if (= :issue write) " to issue on " " to record this fact on ") today)
              {:kura/refusal :forbidden :missing (set missing)}))))
 
 (defn sign-up!

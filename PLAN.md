@@ -1,186 +1,197 @@
-# Issue 20: a sign-up can be sent again safely
+# Issue 21: issuing over HTTP
 
-Status: purpose and goals agreed by the author on 2026-12-13 (the header is optional; the
-same key with other content is 409). The means below were drawn before any
-code, because the schema changes, and accepted by the author in the structure review of
-2026-12-13 (all four proposals as proposed). Done: the result was accepted by the
-author on 2026-12-13, with one follow-up decided the same day and built (a keyed retry
-already recorded needs no `ledger:backdate`; see "Follow-up" under "Result"). Issues 1 to
-19 are done; their conclusions are in ARCHITECTURE.md and PRODUCT.md, and the plan of
-issue 19 with its diagram and evidence is in commit `c13f07b`.
+Status: purpose and goals agreed by the author on 2026-12-13, with the three proposals
+under "Decided before the prototype" as proposed. Structure reviewed by the author on 2026-12-13 (the period rule changed, see Means). Built and checked on 2026-12-13 (see "Result"); done, the result and the thirteenth hypothesis's verdict accepted by the author the same day. Issues 1 to 20 are
+done; their conclusions are in ARCHITECTURE.md and PRODUCT.md, and the plan of issue 20
+with its diagram and evidence is in commit `848fd92`.
 
 ## Purpose
 
-A tenant's backend that sent a sign-up and lost the answer can send it again without
-fear: the customer exists once, and the caller learns the id it missed. Today a second
-`POST /customers` makes a second customer, who would be billed.
+A tenant's backend runs a customer's whole billing cycle through HTTP alone: it signs
+the customer up, asks what is owed for a period, issues it, and when a fact about that
+period is corrected later, asks again and issues the adjustment. What was issued stays
+as issued. Until now the last step exists only for code that holds the ledger.
 
-Decided by the author on 2026-12-13 ("an idempotency key is needed").
+Inferred from PRODUCT.md (stage 2, "Remaining: ... issuing over HTTP") and chosen by the
+author on 2026-12-13 over tenant-wide rules.
+
+## The hypothesis this issue checks (the thirteenth, proposed)
+
+That a second kind of write costs only the edge: a route, a scope and a mapping of the
+core's refusals to statuses. `core/issue!`, `kura.port` and the Datomic adapters do not
+change. If issuing over HTTP needs a rule the core does not have (which periods may be
+issued), that rule was missing from the core all along and is named as such, not counted
+as a cost of HTTP.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`, and by `-M:test:pro`)
 
-1. `POST /customers` with an `Idempotency-Key` header, sent twice with the same body,
-   answers the second time as the first: 201, the same customer id, the same
-   `recorded-on`. One customer is on record.
-2. The same, sent twice at once: one customer.
-3. The same key with another plan or first day is 409, with a message that says the key
-   was used for another sign-up. Nothing is recorded.
-4. A later correction of the customer's plan does not turn a late retry of the
-   original sign-up into a 409: the retry is compared with what was first sent, not
-   with what the ledger says now.
-5. A key belongs to one tenant: the same key under another tenant's token is a new
-   sign-up there.
-6. The header is optional. Without it a sign-up behaves as in issue 19. A key that
-   breaks its rule (proposed: 1 to 255 printable ASCII characters) is 400.
-7. A tenant database made before this issue takes keys too. This is the first schema
-   change since tenants got databases of their own, so the means of reaching every
-   tenant's database is chosen here and written in ARCHITECTURE.md (the open point of
-   the tenth hypothesis in PRODUCT.md).
+1. One route issues a period for a customer: the body names the period, the answer is
+   201 with what was issued (the adjustment, as `owed` shows it) and `recorded-on`,
+   the server's UTC day.
+2. After it, `owed` for that period as known today has nothing to settle and shows
+   what was issued; asked as known on the day of issue at any later time, it gives the
+   same invoice (S7 over HTTP).
+3. The central story end to end over HTTP: sign up, issue a period, record a backdated
+   plan change, `owed` shows an adjustment, issue again and the adjustment is on
+   record. The README walks it.
+4. Issuing needs the scope `ledger:issue` and no other; without it 403 before any
+   storage call. `ledger:write` alone cannot issue, and `ledger:issue` alone cannot
+   record a fact.
+5. Refusals: a period with nothing to settle, which is also what a repeated request
+   meets, 409, and nothing is recorded twice; an overpayment with no policy in force
+   409; a customer not on record 404; a body that names no valid period 400.
+6. Which periods may be issued is a stated rule, checked before anything is recorded
+   (author, 2026-12-13, replacing whole calendar months): a period is one whole month
+   from any day, its end the same day of the next month, else 400; and a period that
+   overlaps one already issued to the customer, other than that same period, is 409.
+   `owed` over HTTP takes the same one-month periods, else 400.
+7. Two requests at once for the same period: one is issued, the other is 409.
 8. The boundary test still holds; `kura.core.owed` and the fact shapes do not change.
-9. ARCHITECTURE.md, README.md and PRODUCT.md describe the key, the schema change and
-   what was learned about its cost.
+9. PRODUCT.md holds the thirteenth hypothesis and its verdict with what weakens it;
+   ARCHITECTURE.md and README.md describe the route, the scope and the period rule.
 
 ## Not in this issue
 
-- Keys for later facts. Sending the same plan change, move, cancellation or discount
-  again corrects the fact with the same values, so nothing doubles.
-- Expiring or deleting keys. A key is kept as long as its customer.
-- Replaying the answer of a refused request. Only a sign-up that was recorded is
-  remembered.
-- A `Location` header (author, 2026-12-13: with the route that reads a customer back).
-- Issuing and tenant-wide rules over HTTP.
+- An idempotency key for issuing. A repeat is refused and nothing doubles; the caller
+  that lost the answer reads what was issued with `owed`.
+- Listing what was issued, or reading one issued invoice back by an id of its own.
+- Voiding or reissuing. A mistake is corrected by a fact and settled by an adjustment.
+- Payment, delivery of an invoice, numbering invoices.
+- Tenant-wide rules over HTTP (price, tax rate, policy, rounding).
 
-## Means (agreed on 2026-12-13)
+## Decided before the prototype (author, 2026-12-13: each as proposed)
 
-Green is new, yellow changed, white untouched.
+Item 2, whole calendar months, was replaced in the structure review: see goal 6 and Means.
+
+1. The scope. Proposed: `ledger:issue`, apart from `ledger:write`. Issuing fixes an
+   amount for good; a caller trusted to record plan changes is not thereby trusted to
+   bill. The alternative is to let `ledger:write` cover it.
+2. The periods. The core takes any `[start, end)` and keeps what was issued by the
+   period's first day (read from `port/record-issued!` and `core/issue!`; to be
+   confirmed in the prototype). So two overlapping periods with different first days,
+   say October and 15 October to 15 November, would each be billed in full. Code that
+   held the ledger was trusted not to do that; a request is not. Proposed: over HTTP
+   only whole calendar months, the rule living in the core. Alternatives: any period,
+   with the limit written down; or refusing a period that overlaps one already issued,
+   which needs the stored end of each issued period and so a look at the schema.
+3. No idempotency key here (see "Not in this issue").
+
+## Means
+
+From the prototype (2026-12-13; `clojure -M:test` passes 131 tests, 1971 assertions; not
+run against Datomic Pro or Hydra). For the structure review; details are rough and are
+fixed after it. Green is new, yellow changed, white untouched.
 
 ```mermaid
 flowchart TD
-  C["caller: POST /customers, Idempotency-Key: K"] --> H["kura.adapter.http sign-up: reads the header, checks the key's rule (changed)"]
-  H --> S["core/sign-up! (ledger, today, new-id, details, key) (changed)"]
-  S --> AL["port/alone: the steps below are one step"]
-  AL --> Q["port/sign-up-under (ledger, key): the id, details and date first recorded under K, or nil (new)"]
-  Q -->|"found, same details"| R1["return the first id and date: 201 again"]
-  Q -->|"found, other details"| R2["refuse :conflict: 409"]
-  Q -->|"none"| W["port/record-sign-up! (ledger, today, fact, key, details): the sign-up and its key in one transaction (new)"]
-  W --> D["kura.adapter.datomic: the customer entity gains :customer/sign-up-key (unique) and :customer/sign-up-request (changed)"]
-  U["at start: every tenant's database is given the current schema (new)"] --> D
+  C["caller: POST /customers/{id}/issued, body start and end"] --> H["kura.adapter.http issue: reads the period, asks the core in order, maps the answer"]
+  H -->|"1"| M["core/check-month!: one whole month from any day, else 400. Pure"]
+  H -->|"2"| S["core/missing-scopes: issuing needs ledger:issue and only it, else 403. Pure"]
+  H -->|"3"| R["core/on-record?: else 404"]
+  H -->|"4"| I["core/issue!: refuses an overlap with an issued period, then computes and records in one step, under port/alone"]
+  I --> P["kura.port, kura.core.owed, Datomic adapters, schema"]
   classDef new fill:#dfd,stroke:#393,color:#000
   classDef chg fill:#ffd,stroke:#993,color:#000
-  class Q,W,U new
-  class H,S,D chg
+  class H,M new
+  class S,I chg
 ```
 
 One purpose per part:
 
-- `kura.adapter.http` sign-up (changed): reads the header and hands the key on. It
-  does not compare or remember anything.
-- `core/sign-up!` (changed): decides what a repeated key means: the first answer
-  again, or a refusal. With no key it is as in issue 19.
-- `port/sign-up-under` (new): what was first recorded under a key, read from the
-  database as it is now, not as known on a date.
-- `port/record-sign-up!` (new): the sign-up and its key together or not at all. If
-  they were two writes, a failure between them would leave a customer no retry finds.
-- `kura.adapter.datomic` schema (changed): two attributes on the customer. The key is
-  `:db.unique/value`, so Datomic itself refuses a second customer under one key, also
-  from a second Kura process, where the in-process lock of issue 19 does not reach.
-- Schema at start (new): every existing tenant's database gets the attributes it lacks.
+- `kura.adapter.http` issue (new): read the period, ask the core, write the answer:
+  201 with `recorded-on` and what was issued.
+- `core/check-month!` (new): which periods a caller that does not hold the ledger may
+  issue. The rule the core lacked.
+- `core/missing-scopes` (changed): one more branch, issuing needs `ledger:issue`.
+- `core/issue!`, `kura.core.owed`, `kura.port`, the Datomic adapters, the schema:
+  unchanged. The thirteenth hypothesis held in the prototype.
 
-Decided in the review (author, 2026-12-13: each as proposed):
+What the prototype showed about periods (Basic at 3,100 yen, tax 10%, run for real):
+October issued, then 15 October to 15 November issued, are 3,410 each, 6,820 for a month
+and a half. A period of one day is priced as a month: the length of a period does not
+enter the price, only the share of it a plan was in force. 
 
-1. How the key reaches storage. Proposed: the two new operations on `port/Ledger`
-   above (seven in all). The alternative is a new kind in `port/Fact` carried by the
-   existing `record!`, with no new write; but a key says something about a request,
-   not about what a customer owes, and `Fact` is what every caller of the ledger must
-   understand.
-2. Where the key is stored. Proposed: on the customer entity, with what was first sent
-   (plan and first day, as a string). The alternative is an entity of its own per
-   request, which is wanted only if keys later cover more than sign-ups.
-3. How the schema change reaches databases that exist. Proposed: at start, once per
-   tenant, Kura transacts the schema; adding attributes that exist changes nothing.
-   Two things to know. The adapter stamps every transaction with a recorded date that
-   may not go back, and today the schema is stamped 2026-01-01, so the upgrade is
-   stamped with the UTC day of the start instead. And a tenant made by another process
-   after this one started is made with the current schema already. Alternatives: on
-   every `open` (a transaction per request), or a command run by hand (one more thing
-   to forget).
-4. The answer to a retry is 201 again, not 200: the caller cannot tell which of its
-   attempts was first, and should not need to.
+Decided in the structure review (author, 2026-12-13):
 
-## Result (2026-12-13; accepted by the author on 2026-12-13)
+1. Whole calendar months are dropped: the author's picture of a subscription is a month
+   from the day of sign-up, which is also how ChatGPT Plus, Claude Pro and Stripe's
+   default bill (same day each month; looked up on 2026-12-13). The rule is goal 6: one
+   whole month from any day, and no overlap with an issued period. An issued period's
+   end is its first day plus one month, so the schema and the port do not change, but
+   `core/issue!` now reads the issued periods: the thirteenth hypothesis's verdict says
+   so. Not guarded: a gap between periods (which day billing starts is the caller's).
+   Known limit: a customer signed up on the 29th to 31st drifts to the 28th after a
+   short month (31 January to 28 February, then 28 February to 28 March), where Stripe
+   returns to the month's end; fixing it needs the ledger to remember an anchor day,
+   which is another issue. Thirty-day periods are not offered: prices are monthly.
+2. `GET .../owed` takes one-month periods only, 400 otherwise (narrowing issue 16's
+   route).
+3. The checks run in the order period (400), scope (403), customer (404).
+4. A period with lines and nothing issued yet that comes to zero is issued as a
+   record of zero, 201.
+5. Smaller, fixed after the review unless objected to: `missing-scopes` is handed
+   `{:fact :issue}` though issuing is not a fact (it becomes an operation); the 403
+   message says "to record this fact" for issuing; the dev clients need
+   `--scope ledger:issue` in README.
 
-`clojure -M:test`: 124 tests, 1914 assertions, 0 failures, exit 0. `clojure -M:test:pro`
-(transactor in Docker): 124 tests, 1918 assertions, 0 failures, exit 0. The README was
-walked against the dev Hydra and `clojure -M:serve`: a sign-up under a key, 201; the same
-again, 201 with the same id and date; the same key with plan `pro`, 409.
+## Result (2026-12-13; accepted by the author the same day)
 
-1. Met. `a-sign-up-sent-again-under-its-key-is-answered-as-the-first-time`: the same
-   answer, and the id made for the second request is not on record. The next UTC day the
-   retry still answers with the first day's date (since the follow-up, with
-   `ledger:write` alone).
-2. Met. `a-sign-up-sent-twice-at-once-under-one-key-is-one-customer` (core, two ledgers
-   opened apart, the key's question slowed): one customer, one answer. Without
-   `port/alone` it still passes, because Datomic refuses the second customer under the
-   unique key and `record-sign-up!` reads again; without both, it fails with two
-   customers. Without `alone` but with the unique key and no re-read, the loser gets
-   Datomic's unique-conflict error (a 500). `a-key-taken-by-another-writer-is-found-not-doubled`
-   checks the re-read at the port.
-3. Met. `the-same-key-with-another-sign-up-is-409-and-records-nothing`: another plan,
-   and another first day, are 409 with "the idempotency key was used for another
-   sign-up, {:plan :basic, :from 2026-11-20}", and nothing new is on record.
-4. Met. `a-retry-is-compared-with-what-was-first-sent-not-with-the-ledger-now`: the plan
-   corrected to `pro` by a plan change with the sign-up's natural key, then the original
-   sign-up sent again: 201 with the first id, and the correction stands.
-5. Met. `a-key-belongs-to-one-tenant`: the same key under acme's token is a new
-   customer there.
-6. Met. `the-key-is-optional-and-follows-its-rule`: without it two sign-ups are two
-   customers; 1 and 255 characters, a space and every ASCII sign pass; empty, 256
-   characters, Cyrillic, a tab, NUL and `é` are 400 before any storage call.
-7. Met. The means is a schema upgrade when a store starts, in each binding's start
-   (ARCHITECTURE.md, "How a schema change reaches every tenant").
-   `a-tenant-made-before-the-key-takes-keys-once-a-store-starts`, on Local and Pro: a
-   tenant made with the old schema fails a key before, and after a store starts on the
-   same storage has both attributes in one transaction stamped with the day of the
-   start, knows what it knew on five dates before, and takes a key; a second start
-   transacts nothing. `asserting-the-schema-again-changes-nothing` and
-   `an-upgrade-recorded-on-a-day-hides-nothing-recorded-that-day` (a plan change and a
-   sign-up recorded on the day of the upgrade are both known that day). On Pro, the
-   database left by `docker/durability.sh` (`kura-durability-1797072759-restored-default`,
-   made before this issue, kept): 32 questions answered by commit `c13f07b`, and by this
-   code after it upgraded the database, gave identical answers; then a sign-up under a key,
-   sent twice, gave one id, the second id not on record.
-8. Met. The boundary test passes; `kura.core.owed` and `port/Fact` are unchanged. The
-   `Ledger` protocol has seven operations.
-9. Met. ARCHITECTURE.md (port, schema attributes, the HTTP section and status table, the
-   schema change section, critical points), README.md (the header in the sign-up
-   example) and PRODUCT.md (the tenth hypothesis's open point, the issue candidates, the
-   decision record).
+`clojure -M:test`: 134 tests, 2005 assertions, 0 failures, exit 0. `clojure -M:test:pro`
+(transactor in Docker): 134 tests, 2009 assertions, 0 failures, exit 0. The README was
+walked against the dev Hydra and `clojure -M:serve` on 2026-12-13: a customer signed up
+from 3 December; its month 3 December to 3 January issued, 201, 3,410; Pro from 8
+December recorded with `ledger:backdate`; `owed` showed a charge of 2,860 + 286 = 3,146;
+the same month issued again, 201, 3,146; once more, 409 "Nothing to issue"; 8 December
+to 8 January, 409, overlapping; 3 December to 17 January (45 days), 400; issuing with
+`ledger:write ledger:backdate` but not `ledger:issue`, 403.
 
-Left open: the re-read after Datomic's refusal was tried with two writers in one
-process only (`shortcut:` comment in `kura.adapter.datomic`); a Pro peer in another
-JVM might not see the winner yet and answer 500.
+Where the rules live: no test and no demo issued through `core/issue!` a period other
+than one month or one overlapping an issued period (checked by putting both rules in
+`issue!` and running the suite: only the prototype's own test of whole calendar months
+failed). So both rules are in `core/issue!`, for every caller: `check-month!`
+(public, pure) before the step, and the overlap check inside the same `port/alone` step.
+The HTTP adapter asks `check-month!` first, for the order period, scope, customer, and
+holds no rule. `owed` over HTTP asks the same `check-month!`; one earlier test changed
+(`a-request-it-cannot-read-is-refused-with-the-parameter-named`: end equal to start was
+"end ... should be after start ...", now the one-month message).
 
-### Follow-up (author, 2026-12-13): a keyed retry needs no `ledger:backdate`
-
-A sign-up already recorded under its key is answered as the first time even when its
-first day is now before today. Order for `POST /customers` with a key: token (401); body
-and key rule (400); `ledger:write` (403, before any storage call); the key looked up
-under `port/alone`: same details 201 with the first id and date, other details 409,
-neither asking `ledger:backdate`; not recorded, the full check (403) and the sign-up.
-
-Shape: `core/missing-scopes` stays pure and gains a key argument: with a key it leaves a
-sign-up's backdate out. `core/check-scopes!` turns what is missing into a `:forbidden`
-refusal (403) with the message the HTTP adapter used to build, so the message and the
-rule are in the core and the adapter maps one more refusal. `core/sign-up!` takes the
-caller's scopes and asks the full check once the key is found unused (also after a
-race's re-read), before it records. The port keeps seven operations; no change to fact
-shapes, the schema or `kura.core.owed`.
-
-`clojure -M:test`: 125 tests, 1926 assertions, 0 failures, exit 0. `clojure -M:test:pro`:
-125 tests, 1930 assertions, 0 failures, exit 0.
-`a-key-spares-the-backdate-scope-only-for-a-sign-up-already-recorded`: on the next UTC
-day a caller with only `ledger:write` retrying gets 201 with the first id and date; its
-new backdated sign-up under an unused key is 403 and records nothing (the key stays
-unused); other details under the used key are 409 (another plan, another first day);
-without `ledger:write`, 403 with no storage call, with a used key, an unused one or none;
-a tenant that does not exist is 403. The concurrent test still runs under `port/alone`.
+1. Met. `issuing-a-month-answers-what-was-issued-and-owed-then-shows-it`: 201,
+   `recorded-on` today, `issued` equal to what `owed` showed (charge, 5,280).
+2. Met. The same test: afterwards `owed` has nothing to settle and lists the issued
+   5,280; asked as known on the day of issue after a later correction (on 25 November),
+   the same invoice, while as known on 25 November it differs.
+3. Met. `the-central-story-over-http` (Ring handler, November: sign-up from the 1st,
+   issued 3,410 on the 11th, Pro from the 15th recorded on the 20th, `owed` charge
+   1,654 + tax = 1,820, issued, nothing left, issued totals 3,410 and 1,820) and
+   `the-central-story-on-a-socket` (the server's own clock, this month). The README walks it.
+4. Met. `issuing-needs-ledger-issue-and-no-other`: no scope, `ledger:write`, or
+   `ledger:write ledger:backdate` is 403 "the caller lacks the scope ledger:issue to
+   issue on ...", with no storage call; `ledger:issue` alone cannot sign up or record a
+   fact (403).
+5. Met. `issuing-refusals`: a repeat 409 "Nothing to issue" and nothing recorded twice;
+   a customer not on record 404, after the scope (403 first); a body naming no
+   one-month period 400. `issuing-refusals-of-the-core`: an overpayment with no policy
+   409, nothing recorded. `a-period-with-lines-that-comes-to-zero-is-issued-as-a-record-of-zero`:
+   October fully discounted is 201 with a total of 0, on record, then 409.
+6. Met. `issuing-refusals`: 400 for no period, a missing end, 45 days, 30 days, two
+   months, 31 January to 3 March, a date that is not one, an extra key and a non-object,
+   all before any storage call; 15 October to 15 November is issued; 1 October to 1
+   November, 1 to 30 November and 14 November to 14 December then overlap it (409, the
+   message names 15 October); 15 September and 15 November next to it are issued; the
+   same period again is "Nothing to issue". `owed`: five periods that are not one month
+   are 400 with no storage call; 15 October to 15 November and 31 January to 28
+   February are 200. The month-end drift is pinned in `kura.core-test`
+   (`a-month-from-the-31st-drifts-to-the-28th-after-a-short-month`: 31 January to 28
+   February, then 28 February to 28 March; 28 February to 31 March 400; 15 March to 15
+   April 409 against 28 February; a gap, 31 March to 30 April, is issued).
+7. Met. `a-month-issued-twice-at-once-is-issued-once` (each request's ledger answers
+   200 ms late): 201 and 409, one issued period. Without `port/alone` in `issue!`: 201
+   and 201, two issued records for one period.
+8. Met. The boundary test passes; `kura.core.owed`, `kura.port`, the fact shapes, the
+   schema and the Datomic adapters are unchanged. `missing-scopes` takes the write, a
+   fact or `:issue`.
+9. Met. PRODUCT.md (the thirteenth hypothesis and its proposed verdict, the issue
+   candidates, the decision record), ARCHITECTURE.md (the route, status table, check
+   order, scopes, a section on periods with the overlap figures and the limits, the
+   billing cycle sentence), README.md (the billing cycle in plain words, the walk,
+   `--scope ledger:issue`).
