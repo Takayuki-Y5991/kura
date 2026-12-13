@@ -1,7 +1,7 @@
 (ns kura.core.owed
   "Pure billing arithmetic: facts and rules in, an invoice out. No database, no clock, and
   nothing of the service but one convention: an invoice that needs a rule the
-  ledger lacks is refused with an ex-info marked `:kura/refusal :conflict` (issue 22), since
+  ledger lacks is refused with an ex-info marked `:kura/refusal :conflict`, since
   only the invoice knows which plans get a line."
   (:import (java.math RoundingMode)
            (java.time.temporal ChronoUnit)))
@@ -38,7 +38,7 @@
 
 (defn- missing
   "Refuses an invoice that needs a rule none of which is in force on the period's first day:
-  the ledger lacks it, which the caller can mend by recording it (issue 22)."
+  the ledger lacks it, which the caller can mend by recording it."
   [what date data]
   (throw (ex-info (str "No " what " is in force on " date "; record one taking effect on or before it first")
                   (assoc data :kura/refusal :conflict :missing-on date))))

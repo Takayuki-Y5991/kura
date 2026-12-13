@@ -124,14 +124,14 @@
    ;; The discount behind an issued amount, when one applied.
    {:db/ident :issued/discount :db/valueType :db.type/ref
     :db/cardinality :db.cardinality/one}
-   ;; issue 20: the idempotency key a customer was signed up under, if any, unique so that Datomic
+   ;; The idempotency key a customer was signed up under, if any, unique so that Datomic
    ;; itself refuses a second customer under it, and what that sign-up sent, to compare a retry
    ;; with: `request-string` of its plan and first day. Written once, with the sign-up.
    {:db/ident :customer/sign-up-key :db/valueType :db.type/string
     :db/cardinality :db.cardinality/one :db/unique :db.unique/value}
    {:db/ident :customer/sign-up-request :db/valueType :db.type/string
     :db/cardinality :db.cardinality/one}
-   ;; issue 24: who made a write, on its transaction beside the recorded time, when the ledger that
+   ;; Who made a write, on its transaction beside the recorded time, when the ledger that
    ;; wrote acts as someone (`port/acting-as`). A transaction without it was made by no one named.
    {:db/ident :tx/by :db/valueType :db.type/string
     :db/cardinality :db.cardinality/one}])
@@ -222,13 +222,13 @@
 (defn- stamped
   "Entries read with :txs, the transactions that asserted their values as they stand in db, with
   :recorded, the date of the last of them, and :recorded-by, who made it when it was made by
-  someone (issue 24), instead of :txs. The last is the one with the greatest t: transactions of
+  someone, instead of :txs. The last is the one with the greatest t: transactions of
   one date all carry its midnight, so among those the log is asked (`t-of`), entity ids being
   opaque."
   [conn db entries]
   (let [txs (distinct (mapcat :txs entries))
         ;; the attribute found by its ident, not named in the clause: a database as known before the
-        ;; start that gave it :tx/by (issue 20's `up-to-date!`) refuses a clause or `get-else` naming it
+        ;; start that gave it :tx/by (`up-to-date!`) refuses a clause or `get-else` naming it
         by (into {} (q '[:find ?tx ?by :in $ [?tx ...] :where [?a :db/ident :tx/by] [?tx ?a ?by]] db txs))
         stamps (into {} (map (fn [[tx at]] [tx {:at at :by (by tx)}]))
                      (q '[:find ?tx ?at :in $ [?tx ...] :where [?tx :db/txInstant ?at]] db txs))

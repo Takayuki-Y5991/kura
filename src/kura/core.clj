@@ -48,8 +48,8 @@
 
 (defn- check-priced
   "Refuses (:conflict) the fact when its plan has no price in force on the day, among the
-  prices given (issue 23). Asked of the invoice itself, for one day from that day, so the
-  rule and its message are the ones `owed` and issuing refuse with (issue 22)."
+  prices given. Asked of the invoice itself, for one day from that day, so the
+  rule and its message are the ones `owed` and issuing refuse with."
   [prices plan ^LocalDate day f]
   (try (owed/invoice {:start day :end (.plusDays day 1) :changes [{:plan plan :from day}] :prices prices})
        (catch clojure.lang.ExceptionInfo e
@@ -166,8 +166,8 @@
   "Computes the customer's adjustment for the period {:start :end} as known on recorded-on,
   stores it as issued on that date and returns it, in one step, so a stale adjustment cannot
   be issued. Refuses an adjustment with nothing to settle, except a period with lines and
-  nothing issued yet, such as a free one: that is issued as a record of zero. Since issue 21
-  the period is one whole month from any day (`check-month!`), and one that overlaps a period
+  nothing issued yet, such as a free one: that is issued as a record of zero. The
+  period is one whole month from any day (`check-month!`), and one that overlaps a period
   already issued to the customer, other than the same period, is refused (`check-no-overlap`)."
   [ledger recorded-on customer-id {:keys [start] :as period}]
   (check-month! period)
@@ -190,14 +190,14 @@
 
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :discount])
 (def ^:private rule-kinds
-  "The tenant-wide rules: no customer, they bind every customer of the tenant (issue 22)."
+  "The tenant-wide rules: no customer, they bind every customer of the tenant."
   [:price :tax-rate :policy :rounding])
 
 (defn missing-scopes
   "The scopes a caller holding `scopes` (strings) lacks for the write on today, as a sorted set,
   empty when it may. The write is a fact to record, or :issue for issuing. Issuing needs
-  \"ledger:issue\" and only it (issue 21: it fixes an amount for good). A tenant-wide rule
-  needs \"ledger:rules\" (issue 22: it changes what every customer owes), a customer's fact
+  \"ledger:issue\" and only it (it fixes an amount for good). A tenant-wide rule
+  needs \"ledger:rules\" (it changes what every customer owes), a customer's fact
   \"ledger:write\"; either needs \"ledger:backdate\" too for one reaching a day before today, its :from
   or, for a move, its :to. Reads no ledger. With an
   idempotency key, a sign-up's backdate is left out: one already recorded under the key is
@@ -338,7 +338,7 @@
   (when (contains? (port/tenant-names tenants) tenant) (port/open tenants tenant)))
 
 (defn acting-as
-  "The ledger, its writes on record as made by who (issue 24): over HTTP, the caller the access
+  "The ledger, its writes on record as made by who: over HTTP, the caller the access
   token names. A ledger held by code, as in the tests and the demo, need not act as anyone."
   [ledger who]
   (port/acting-as ledger who))

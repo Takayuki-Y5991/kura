@@ -131,7 +131,7 @@
 
 (defn- owed [{:keys [tenants]} {caller ::caller
                                 {{:keys [customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
-  ;; the period first, one month as for issuing (issue 21), so a malformed request costs no storage call
+  ;; the period first, one month as for issuing, so a malformed request costs no storage call
   (core/check-month! {:start start :end end})
   (with-ledger tenants caller
     (fn [ledger]
@@ -224,7 +224,7 @@
                      (refuse 500 "the service failed to answer; the cause is in its error output")))))))))
 
 (defn- log-line
-  "One request as a line of JSON for the request log (issue 24): when it came (`at`, a UTC instant),
+  "One request as a line of JSON for the request log: when it came (`at`, a UTC instant),
   its method, the route it matched as written here, the path as sent, the tenant and caller of a
   good token, the status, and how long the answer took in milliseconds. Never a header, the query
   string or the body, so neither the token, the Idempotency-Key nor a fact's values."

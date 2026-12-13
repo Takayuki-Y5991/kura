@@ -5,7 +5,7 @@
 {;; the store, kept: a fixed prefix, nothing deleted at halt. KURA_DATOMIC_URI is the storage's whole
  ;; address as Datomic's get-database-names takes it, with * where the database name goes, e.g.
  ;; datomic:sql://*?jdbc:postgresql://<host>:5432/datomic?user=<user>&password=<password>
- ;; with the password percent-encoded once (run on PostgreSQL in issue 27; README.md, "Running Kura")
+ ;; with the password percent-encoded once (run on PostgreSQL; README.md, "Running Kura")
  [:kura/tenants :kura.adapter.datomic-pro/tenants] {:uri #kura/secret-from-env "KURA_DATOMIC_URI"
                                                     :prefix "kura-"}
  ;; the claim that names the tenant, as your issuer writes it; often a namespaced name

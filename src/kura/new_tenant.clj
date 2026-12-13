@@ -1,7 +1,7 @@
 (ns kura.new-tenant
-  "The operator's command that creates a tenant in the store the configuration names (issue 25):
+  "The operator's command that creates a tenant in the store the configuration names:
   `clojure -J-Dkura.config=pro-kept -M:pro:tenant <name>`. Beside `kura.service`, the service's own
-  entry point, in src/ (issue 26)."
+  entry point, in src/, which a production run has alone on its path."
   (:require [kura.core :as core]
             [kura.service :as service]))
 

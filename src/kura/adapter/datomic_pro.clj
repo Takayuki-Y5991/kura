@@ -115,7 +115,7 @@
                               " development: docker compose -f docker/compose.yaml up -d")
                          {:host host :port port} e)))))
 
-;; issue 20: a schema change reaches every tenant's database when a store starts: each is given
+;; A schema change reaches every tenant's database when a store starts: each is given
 ;; the attributes it lacks, recorded on the UTC day of the start, since the recorded date may not
 ;; go back. A tenant created later, here or by another process, is created with the current schema.
 (defn- up-to-date!
@@ -126,7 +126,7 @@
       (datomic/up-to-date! (:conn (port/open tenants tenant)) today)))
   tenants)
 
-;; Characters that pass through Datomic's dev URI unchanged. Tried on 1.0.7745 (issue 26): a raw
+;; Characters that pass through Datomic's dev URI unchanged. Tried on 1.0.7745: a raw
 ;; & or # cuts the password, a raw space or %20 fails the URI's parse, and a percent-encoded
 ;; character reaches storage still encoded, so no form of such a password connects.
 (def ^:private dev-password #"[A-Za-z0-9._~-]+")
@@ -143,7 +143,7 @@
     (throw (ex-info ":uri should be read with #kura/secret or #kura/secret-from-env" {}))
     (and uri (not (str/includes? (String. ^chars uri) "*")))
     (throw (ex-info ":uri should have * where the database name goes, as Datomic's get-database-names takes it" {}))
-    ;; tried on 1.0.7745 (issue 27): a raw # cuts the address, on dev storage and on PostgreSQL alike
+    ;; tried on 1.0.7745: a raw # cuts the address, on dev storage and on PostgreSQL alike
     (and uri (str/includes? (String. ^chars uri) "#"))
     (throw (ex-info ":uri holds a #, which cuts the address: percent-encode the password once (# as %23)" {}))
     uri uri
@@ -158,13 +158,13 @@
 
 ;; :uri, any storage Datomic's peer can reach, written as Datomic's get-database-names takes it, with
 ;; '*' for the database name: datomic:sql://*?jdbc:postgresql://host:5432/datomic?user=u&password=p.
-;; On PostgreSQL (issue 27, driver 42.7.11) the password is percent-encoded once: raw, & cuts it, %
+;; On PostgreSQL (driver 42.7.11) the password is percent-encoded once: raw, & cuts it, %
 ;; and + are decoded, # cuts the address; encoded twice, it arrives encoded. Only # can be told here.
 ;; Or :host, :port and :password, the dev transactor's. Either secret is a char array (kura.service's
 ;; #kura/secret and #kura/secret-from-env), never a string, so it is never printed.
 ;; :prefix starts the name of every tenant's database; :fresh makes a new one, kura-<uuid>-, whose
 ;; databases are deleted when the system halts.
-;; shortcut: a :uri store's reachability is the peer's own first error: on PostgreSQL (issue 27) after
+;; shortcut: a :uri store's reachability is the peer's own first error: on PostgreSQL after
 ;; about 10 s of retries (refused, unknown host, wrong password), each logged by Tomcat's JDBC pool on
 ;; stderr with no secret; 50 s for a host that never answers, 11 s with the driver's connectTimeout=2
 ;; in the :uri. Check ahead, with a bound of Kura's own, if a start must fail faster
@@ -187,7 +187,7 @@
       (up-to-date!
        (-> (->Tenants address (if fresh? (str "kura-" (random-uuid) "-") prefix))
            ;; :kura/kept, a store whose databases outlast this process, is read only by the operator's
-           ;; command (kura.new-tenant, issue 25), which refuses any other; the core and port never see it
+           ;; command (kura.new-tenant), which refuses any other; the core and port never see it
            (assoc (if fresh? ::delete-on-halt :kura/kept) true))))))
 
 (defmethod ig/halt-key! ::tenants [_ {:keys [prefix] :as tenants}]

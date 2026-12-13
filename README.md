@@ -7,328 +7,46 @@ can ask what a customer should have been charged for any period, as the ledger k
 on any date, and get the reasons with the answer.
 
 It is a pure core (`kura.core.owed`, `kura.core`), a port (`kura.port`), a Datomic
-adapter (`kura.adapter.datomic`), three HTTP routes that read and record a tenant's
-ledger (`kura.adapter.http`) behind an access-token check (`kura.adapter.jwt`), their
-tests and a demo, built to show what
-Clojure and Datomic do well. It is not for real billing.
+adapter (`kura.adapter.datomic`), an HTTP service, a command that creates a tenant, their
+tests and a demo, built to show what Clojure and Datomic do well. It is not for real
+billing.
 
-## Run it
+Each tenant has a ledger of its own, a database. The service (`kura.adapter.http`) has
+five routes: a tenant's backend signs a customer up (`POST /customers`), records later
+facts about a customer (`POST /customers/:customer-id/facts`), records the tenant's
+terms (`POST /rules`), reads what a customer owes for a month
+(`GET /customers/:customer-id/owed`) and issues it
+(`POST /customers/:customer-id/issued`). Each request carries an OAuth 2.0 access token
+that names the tenant and what the caller may do (`kura.adapter.jwt`). Kura runs on
+Datomic Local, in memory, for the tests, the demo and development, and on Datomic Pro,
+on dev storage or PostgreSQL.
 
-Requires a JDK and the Clojure CLI; developed with JDK 21 and CLI 1.12. Datomic Local
-runs in-process, in memory. Trying the service with a token, below, also needs Docker,
-curl and jq.
+## The central idea
 
-```sh
-clojure -M:test    # all tests, about 30 seconds; it ends with:
-                   # Ran 164 tests containing 2240 assertions.
-                   # 0 failures, 0 errors.
-clojure -M:demo    # one customer's story, about 80 lines
+If you do not know Datomic: its database is an accumulating set of facts, each
+setting one attribute of one entity (a column of a row) and stamped with the
+transaction that added it. `as-of` returns a snapshot: the whole database as it was at
+a past moment, as an ordinary value.
+
+Kura keeps facts (what customers did) and rules (prices, tax rates, rounding, policies)
+in the same database. So one database value, taken as of a date, holds everything known
+on that date, and an old invoice is reproduced by running the same pure function on it.
+
+No Datalog query filters facts or rules by recorded time. The past is reached only by
+taking a database value as of a date or a transaction.
+
+Each invoice line, and the invoice, carries under `:because` the facts and rules that
+produced it.
+
+```mermaid
+flowchart LR
+  W["record! and issue!<br/>(each transaction stamped<br/>with its recorded date)"] --> D[("Datomic: facts and rules,<br/>each with an effective date")]
+  D -->|"as-known: the database value<br/>as of date Y"| R["kura.adapter.datomic readers<br/>(plain maps)"]
+  R --> O["kura.core.owed<br/>invoice, adjustment<br/>(pure functions)"]
+  O --> A["the invoice as known on Y,<br/>each line with :because"]
 ```
 
-The same tests on Datomic Pro, the storage chosen for stage 2, need Docker:
-
-```sh
-docker compose -f docker/compose.yaml up -d --build   # the transactor; the first build downloads Datomic
-clojure -M:test:pro    # the same tests, each tenant in a new database, deleted at the end
-docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
-docker compose -f docker/compose.yaml stop
-```
-
-`config/pro.edn` holds the dev-only password of the transactor. A real deployment reads
-its secrets from the environment; see "Running Kura" below.
-
-The service keeps the ledger over HTTP for two dev tenants, each a database of its own
-with a customer and a story recorded at start (add `:pro` to run it on the transactor).
-`acme` has the demo's story; `birch` has a shorter one. A tenant's backend reads what a
-customer owes, signs a customer up, and records later facts: a plan change, a moved plan
-change, a cancellation or a discount. A request must carry an OAuth 2.0 access token, a
-JWT whose `tenant` claim names one tenant and whose `scope` claim says what it may do;
-Kura checks it and answers for that tenant only. No path names a tenant. In development
-the tokens come from Ory Hydra in Docker, which keeps everything in memory, so its
-clients are gone when it restarts. Hydra writes the tenant claim through a token hook
-that `clojure -M:serve` starts beside the service (`demo/kura/token_hook.clj`, dev
-tooling): it reads the tenant from the client's metadata, which only Hydra's admin sets.
-Hydra calls the hook with a shared key that you draw for the session; it is never
-written down. Tried on Linux with Docker Engine (2026-12-13) and, for issue 18's read
-route, with Docker Desktop for Linux; macOS and Windows are untested.
-
-```sh
-export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)   # the hook's key, for both below
-docker compose -f docker/hydra.yaml up -d   # the dev token issuer, on localhost:4444
-clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
-
-# the admin registers acme's backend: its tenant in the metadata, the scopes it may have;
-# Hydra draws its secret. One client here, to read clearly: each step below asks for a token
-# with only the scopes it needs. A tenant would rather give the terms (ledger:rules) to the
-# people who set prices, and issuing (ledger:issue) to its billing run, each a client of its own.
-secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
-  --id acme-backend --grant-type client_credentials --audience kura \
-  --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
-  --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
-# what acme's backend does: trade the client's id and secret for an access token
-token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
-  ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
-writer=$(token ledger:write); backdater=$(token "ledger:write ledger:backdate"); reader=$(token)
-claims='split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson'   # a JWT's payload
-echo "$writer" | jq -cR "$claims | {tenant, sub, scope, aud, iss}"
-# {"tenant":"acme","sub":"acme-backend","scope":"ledger:write","aud":["kura"],"iss":"http://localhost:4444/"}
-
-today=$(date -u +%F); next=$(date -u -d "$today +1 month" +%F)   # the service's today is UTC's
-# a sign-up under an Idempotency-Key, the backend's own name for this sign-up, so that it can
-# be sent again when the answer is lost
-key="signup-$(date +%s)"
-signup() { curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $writer" -H "Idempotency-Key: $key" \
-  -d "$1" http://localhost:8080/customers; }
-signup "{\"plan\":\"basic\",\"from\":\"$today\"}"
-# {"customer-id":"cus_01M9PGC4NVKN45Q93FKBZVD578","recorded-on":"2026-12-13"} (HTTP 201)
-signup "{\"plan\":\"basic\",\"from\":\"$today\"}"   # sent again: the same customer
-# {"customer-id":"cus_01M9PGC4NVKN45Q93FKBZVD578","recorded-on":"2026-12-13"} (HTTP 201)
-signup "{\"plan\":\"pro\",\"from\":\"$today\"}"     # the same key for another sign-up
-# {"error":"Refused {:plan :pro, :from 2026-12-13}: the idempotency key was used for another sign-up, {:plan :basic, :from 2026-12-13}; send a new key for a new sign-up"} (HTTP 409)
-id=$(curl -s -H "Authorization: Bearer $writer" -H "Idempotency-Key: $key" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" \
-  http://localhost:8080/customers | jq -r '."customer-id"'); echo "$id"   # once more, to keep the id
-# cus_01M9PGC4NVKN45Q93FKBZVD578
-owed="customers/$id/owed?start=$today&end=$next&known-on=$today"
-curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
-# {"subtotal":3100,"tax":310,"total":3410,"action":"charge",...}
-curl -s -H "Authorization: Bearer $writer" -d "{\"fact\":\"plan-change\",\"plan\":\"pro\",\"from\":\"$today\"}" \
-  "http://localhost:8080/customers/$id/facts"
-# {"recorded-on":"2026-12-13","fact":{"fact":"plan-change","plan":"pro",...}}   (HTTP 200)
-curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
-# {"subtotal":6510,"tax":651,"total":7161,"action":"charge",...}
-# who recorded what owed used: the token's sub, here the client's id; the plan change from today
-# corrected the sign-up's plan. The dev data's price was recorded by code, so by no one (null)
-curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed" \
-  | jq -c '.because.invoice.lines[0].because | map_values({recorded, "recorded-by"})'
-# {"plan-change":{"recorded":"2026-12-13","recorded-by":"acme-backend"},"price":{"recorded":"2026-08-20","recorded-by":null}}
-
-# the billing cycle: a month from the day the backend chooses, here the sign-up day ten days ago
-issuer=$(token ledger:issue)   # issuing needs ledger:issue, and only it
-start=$(date -u -d "$today -10 days" +%F); end=$(date -u -d "$start +1 month" +%F)
-id2=$(curl -s -H "Authorization: Bearer $backdater" -d "{\"plan\":\"basic\",\"from\":\"$start\"}" \
-  http://localhost:8080/customers | jq -r '."customer-id"')
-owed2="customers/$id2/owed?start=$start&end=$end&known-on=$today"
-issue() { local r; r=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer ${3:-$issuer}" \
-  -d "{\"start\":\"$1\",\"end\":\"$2\"}" "http://localhost:8080/customers/$id2/issued")
-  echo "$(head -n1 <<<"$r" | jq -c '.error // {"recorded-on": ."recorded-on", action: .issued.action, total: .issued.total}') (HTTP $(tail -n1 <<<"$r"))"; }
-issue "$start" "$end"
-# {"recorded-on":"2026-12-13","action":"charge","total":3410} (HTTP 201)
-curl -s -H "Authorization: Bearer $backdater" \
-  -d "{\"fact\":\"plan-change\",\"plan\":\"pro\",\"from\":\"$(date -u -d "$today -5 days" +%F)\"}" \
-  "http://localhost:8080/customers/$id2/facts" > /dev/null   # Pro since five days ago, recorded today
-curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed2" | jq -c '{action, subtotal, total}'
-# {"action":"charge","subtotal":2860,"total":3146}   (Pro at 6510 for 26 of the 31 days; the figures depend on the month)
-issue "$start" "$end"   # the same period again: the adjustment
-# {"recorded-on":"2026-12-13","action":"charge","total":3146} (HTTP 201)
-issue "$start" "$end"
-# "Nothing to issue: cus_...'s period from 2026-12-03 is settled as known on 2026-12-13" (HTTP 409)
-issue "$(date -u -d "$start +5 days" +%F)" "$(date -u -d "$start +5 days +1 month" +%F)"   # overlaps it
-# "Refused the period from 2026-12-08 to 2027-01-08 for cus_...: it overlaps the period from 2026-12-03 already issued" (HTTP 409)
-issue "$start" "$(date -u -d "$start +45 days" +%F)"   # not one month
-# "Refused {:start 2026-12-03, :end 2027-01-17}: a period is {:start :end}, one whole month from any day, ..." (HTTP 400)
-issue "$end" "$(date -u -d "$end +1 month" +%F)" "$backdater"   # without ledger:issue
-# "the caller lacks the scope ledger:issue to issue on 2026-12-13" (HTTP 403)
-
-# terms: a new plan, priced over HTTP; a rule needs ledger:rules, and ledger:backdate when it
-# takes effect before today. The dev tenants start with rules, so this prices a plan of its own
-ruler=$(token "ledger:rules ledger:backdate")
-rule() { local r; r=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer ${2:-$ruler}" -d "$1" http://localhost:8080/rules)
-  echo "$(head -n1 <<<"$r" | jq -c '.error // .rule') (HTTP $(tail -n1 <<<"$r"))"; }
-team() { echo "{\"fact\":\"price\",\"plan\":\"team\",\"yen\":$1,\"from\":\"$2\",\"tax-treatment\":\"exclusive\"}"; }
-rule "$(team 9000 "$start")"
-# {"fact":"price","plan":"team","yen":9000,"from":"2026-12-03","tax-treatment":"exclusive"} (HTTP 200)
-id3=$(curl -s -H "Authorization: Bearer $backdater" -d "{\"plan\":\"team\",\"from\":\"$start\"}" \
-  http://localhost:8080/customers | jq -r '."customer-id"')
-owed3() { curl -s -H "Authorization: Bearer $reader" \
-  "http://localhost:8080/customers/$id3/owed?start=$1&end=$2&known-on=$today" | jq -c '.error // {action, total}'; }
-owed3 "$start" "$end"
-# {"action":"charge","total":9900}
-curl -s -H "Authorization: Bearer $issuer" -d "{\"start\":\"$start\",\"end\":\"$end\"}" \
-  "http://localhost:8080/customers/$id3/issued" | jq -c '{action: .issued.action, total: .issued.total}'
-# {"action":"charge","total":9900}
-rule "$(team 9500 "$end")" > /dev/null   # a rise from the next period
-owed3 "$start" "$end"; owed3 "$end" "$(date -u -d "$end +1 month" +%F)"
-# {"action":"none","total":0}      the period issued stays as it was
-# {"action":"charge","total":10450}
-rule "$(team 9200 "$start")" > /dev/null   # mis-entered: corrected from the same day, so it corrects 9000
-owed3 "$start" "$end"
-# {"action":"charge","total":220}  an adjustment on the period already issued, which can be issued
-rule "$(team 9200 "$start")" "$writer"
-# "the caller lacks the scope ledger:backdate and ledger:rules to record this rule on 2026-12-13" (HTTP 403)
-rule "$(team -1 "$today")"
-# "Refused {:fact :price, ...}: {:yen [\"should be a whole number of yen from 0 to 1,000,000,000\"]}; ..." (HTTP 400)
-curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $writer" \
-  -d "{\"plan\":\"unpriced\",\"from\":\"$today\"}" http://localhost:8080/customers   # a plan with no price
-# {"error":"Refused {:plan :unpriced, ...}: No price for plan :unpriced is in force on 2026-12-13; record one taking effect on or before it first"} (HTTP 409)
-early=$(date -u -d "$start -5 days" +%F)   # a period that starts before team's price does
-curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" \
-  "http://localhost:8080/customers/$id3/owed?start=$early&end=$(date -u -d "$early +1 month" +%F)&known-on=$today"
-# {"error":"No price for plan :team is in force on 2026-11-28; record one taking effect on or before it first"} (HTTP 409)
-
-# a token without ledger:write reads but does not record
-curl -i -H "Authorization: Bearer $reader" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers
-# HTTP/1.1 403 Forbidden
-# {"error":"the caller lacks the scope ledger:write to record this fact on 2026-12-13"}
-# a fact reaching before today needs ledger:backdate as well
-yesterday=$(date -u -d yesterday +%F)
-curl -i -H "Authorization: Bearer $writer" -d "{\"fact\":\"cancellation\",\"from\":\"$yesterday\",\"reason\":\"customer-request\"}" \
-  "http://localhost:8080/customers/$id/facts"
-# HTTP/1.1 403 Forbidden
-# {"error":"the caller lacks the scope ledger:backdate to record this fact on 2026-12-13"}
-# a fact that contradicts the record: acme's demo customer has July to October issued
-curl -i -H "Authorization: Bearer $backdater" \
-  -d '{"fact":"cancellation","from":"2026-07-01","reason":"customer-request"}' \
-  http://localhost:8080/customers/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y/facts
-# HTTP/1.1 409 Conflict
-# {"error":"Refused {:fact :cancellation, ...}: periods from (2026-07-01 2026-08-01 ...) are already issued to ..."}
-curl -i "http://localhost:8080/$owed"
-# HTTP/1.1 401 Unauthorized, WWW-Authenticate: Bearer
-# {"error":"a Bearer access token is required"}
-
-# acme's client cannot get a token for birch, however it asks, nor a scope it was not given
-curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
-  -d tenant=birch http://localhost:4444/oauth2/token | jq -r .access_token | jq -cR "$claims | {tenant}"
-# {"tenant":"acme"}
-curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
-  -d scope=tenant:birch http://localhost:4444/oauth2/token | jq -r .error
-# invalid_scope
-
-# the hook answers only Hydra, which sends the key
-docker exec kura-hydra wget -q -O- --post-data '{}' http://host.docker.internal:4446/token-hook
-# wget: server returned error: HTTP/1.1 401 Unauthorized
-```
-
-A tenant's terms are rules posted to `/rules`, each with the day it takes effect: a price
-per plan (0 to 1,000,000,000 whole yen a month), a tax rate (0 to 100 percent), an
-overpayment policy per plan and a rounding rule. A rule with the same plan and day, or
-the same day for a tax rate or rounding rule, corrects the one on record; one corrected
-for a day already billed shows as an adjustment to issue. A plan name is 1 to 32
-lowercase letters, digits and hyphens, starting with a letter, wherever it appears. A
-customer is signed up on a plan, or changed or moved onto one, only from a day its price
-is in force (409 otherwise, naming the plan and the day). A period whose first day has
-no price in force for a plan it bills, such as one starting before the customer's first
-day, or a ledger with no tax rate, is 409 on `owed` and issuing, the message naming
-what to record. Rules are not read back; `owed`
-shows under `because` the ones it used.
-
-Every write keeps who made it: the token's `sub` claim, which for a client credentials
-token is the client's id (`acme-backend` above). `owed` shows it as `recorded-by` beside
-`recorded` on each fact and rule under `because`, and on each issued entry; a
-correction shows who corrected, and what was issued keeps who issued it. The dev data,
-recorded by code at start, shows no `recorded-by`. A token without a `sub` of 1 to 255
-printable ASCII characters is 401. The service prints one line of JSON per request on
-standard output, beside "Serving on port 8080", never with the token, the body or the
-`Idempotency-Key`:
-
-```
-{"at":"2026-12-13T08:01:02.345Z","method":"POST","route":"/customers","path":"/customers","tenant":"acme","caller":"acme-backend","status":201,"ms":12}
-```
-
-The billing cycle is a month from the day the backend chooses, normally the sign-up day:
-12 March to 12 April, then 12 April to 12 May. `owed` and issuing take exactly such a
-month, the end the same day of the next month (31 January runs to 28 February), and
-anything else is 400. A month that overlaps one already issued to the customer is 409;
-the same month again issues what is left to settle, after a correction, or is 409 when
-nothing is. Kura does not guard gaps: which day billing starts is the backend's. A
-customer signed up on the 29th to 31st moves to the 28th after a short month (31
-January to 28 February, then 28 February to 28 March) and stays there.
-
-The service's day is UTC: every write is recorded on today in UTC, by the server's
-clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
-Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged in
-UTC. A move needs it when either its `from` or its `to` is before today. A sign-up sent again
-under its `Idempotency-Key` needs only `ledger:write`, even once its first day is before
-today. A body is a JSON
-object of at most 16,384 bytes, whatever its content type (`curl -d` sends it as a form;
-that is fine). The token opens acme only, and a token whose tenant this service does not
-have is 403. A token that is malformed, expired, signed by another key, from another
-issuer or for another audience is 401, and so is one without a `tenant` claim that is
-one non-empty string. A client whose metadata names no tenant gets no token from Hydra
-(`access_denied`), and neither does any client while the hook is not running or Hydra
-and the hook have different keys. To work on birch, create a client with the metadata
-`{"tenant":"birch"}` the same way; its customer is `cus_01JF3QA5K9D7G2H4B6C8E0S1TZ`,
-with Basic for 14 days and Pro for 17 in October
-(`start=2026-10-01&end=2026-11-01&known-on=2026-11-10`, 5,280). A customer id that is
-not `cus_` and a ULID is 400; a customer not on record is 404. The routes, their JSON
-form and every status are in `ARCHITECTURE.md` under "HTTP"; the scopes, the choice of
-means, the options not taken and what a real deployment must supply, under
-"Authentication".
-
-What the service trusts, the issuer, its key set URL and the audience `kura`, is in
-each file under `config/` under `:kura.adapter.jwt/verifier`, and the
-claim's name `tenant` under `:kura.adapter.jwt/tenant-claim`; the dev Hydra names the
-claim once more in `docker/hydra.yaml`, where it is also told to write the granted
-scopes as one `scope` string (`STRATEGIES_JWT_SCOPE_CLAIM`; its default is a list under
-`scp`, which Kura does not read). No secret is in the repository: Hydra draws its
-own system secret on each start and each client's secret when the client is created, and
-the hook's key is the one you drew. Hydra has a compose file of its own, so the
-transactor's commands above need no key. The hook listens on the address Hydra's
-container reaches the host by: on Linux the `docker0` bridge (172.17.0.1 here), not the
-local network or loopback; where there is no `docker0`, loopback. Docker Desktop forwards
-`host.docker.internal` to the host's loopback, so on a Linux host that has both and
-runs Hydra on Docker Desktop, run `clojure -M:serve` with `KURA_HOOK_HOST=127.0.0.1`; with
-Docker Engine, as here, leave it unset. Stop Hydra with `docker compose -f docker/hydra.yaml stop`.
-
-### A new tenant, on a store that lasts
-
-The two dev tenants exist because code records them at start. An operator takes on a
-tenant with a command, `clojure -M:tenant <name>`, which creates it in the store the
-configuration names, empty, and says so in one line. Both stores above are gone when
-their process stops, so the command refuses them. `config/pro-kept.edn` names one that
-lasts: the databases under the prefix `kura-kept-` on the dev transactor, kept in its
-Docker volume until deleted by hand. It has no dev data, so the service starts on it
-with only the tenants created so far, and as often as you like. The system property
-`kura.config` chooses the file. Walked on 2026-12-13, Linux, Docker Engine:
-
-```sh
-docker compose -f docker/compose.yaml up -d   # the transactor
-export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)
-docker compose -f docker/hydra.yaml up -d
-clojure -J-Dkura.config=pro-kept -M:pro:serve   # Serving on port 8080; in another shell:
-
-# 1. the operator creates the tenant: one line, exit 0, and the running service answers for it
-clojure -J-Dkura.config=pro-kept -M:pro:tenant fern
-# Created tenant fern
-clojure -J-Dkura.config=pro-kept -M:pro:tenant fern    # again: nothing changes, exit 0
-# Tenant fern already exists
-clojure -J-Dkura.config=pro-kept -M:pro:tenant Fern    # on stderr, exit 1, nothing created
-# Refused tenant "Fern": a tenant's name should be 2 to 32 lowercase letters, digits or hyphens, ...
-clojure -M:tenant fern                                  # the in-memory store: on stderr, exit 1
-# Refused: the configured store does not outlast this command (it is in memory, or deleted at exit), ...
-
-# 2. the issuer's admin registers fern's backend, the tenant in the client's metadata
-secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
-  --id fern-backend --grant-type client_credentials --audience kura \
-  --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
-  --metadata '{"tenant":"fern"}' --format json | jq -r .client_secret)
-token() { curl -s -u "fern-backend:$secret" -d grant_type=client_credentials -d audience=kura \
-  ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
-
-# 3. its first rules: a price and a tax rate from the first of this month, so backdated
-today=$(date -u +%F); next=$(date -u -d "$today +1 month" +%F); first=$(date -u +%Y-%m-01)
-ruler=$(token "ledger:rules ledger:backdate")
-rule() { curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $ruler" -d "$1" http://localhost:8080/rules; }
-rule "{\"fact\":\"price\",\"plan\":\"basic\",\"yen\":3100,\"from\":\"$first\",\"tax-treatment\":\"exclusive\"}"
-# {"recorded-on":"2026-12-13","rule":{"fact":"price","plan":"basic","yen":3100,"from":"2026-12-01",...}} (HTTP 200)
-rule "{\"fact\":\"tax-rate\",\"percent\":10,\"from\":\"$first\"}"
-# {"recorded-on":"2026-12-13","rule":{"fact":"tax-rate","percent":10,"from":"2026-12-01"}} (HTTP 200)
-
-# 4. its first customer, and what it owes
-id=$(curl -s -H "Authorization: Bearer $(token ledger:write)" -H "Idempotency-Key: fern-first" \
-  -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers | jq -r '."customer-id"')
-curl -s -H "Authorization: Bearer $(token)" "http://localhost:8080/customers/$id/owed?start=$today&end=$next&known-on=$today" \
-  | jq -c '{subtotal, tax, total, action}'
-# {"subtotal":3100,"tax":310,"total":3410,"action":"charge"}
-```
-
-Stop the service and start it again on the same file: fern and its customer are still
-there. Run the command with the same version of Kura as the running service. Starting a
-store gives every tenant's database the schema attributes it lacks (see "How a schema
-change reaches every tenant" in `ARCHITECTURE.md`), and the command starts the store too,
-so a newer command would change the databases of an older service while it runs. The
-command writes nothing else to an existing tenant. To start the kept store afresh,
-delete its `kura-kept-` databases; `docker/durability.sh` deletes every database on the
-transactor.
+## The demo
 
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To
@@ -354,6 +72,127 @@ for later invoices. An excerpt:
 Every printed figure is read from the ledger at run time;
 `the-demo-story-keeps-its-figures` checks the figures `story` returns against
 hand-computed ones.
+
+## Try it
+
+Requires a JDK and the Clojure CLI; developed with JDK 21 and CLI 1.12. Datomic Local
+runs in-process, in memory. Trying the service with a token, below, also needs Docker,
+curl and jq.
+
+```sh
+clojure -M:test    # all tests, about 30 seconds; it ends with:
+                   # Ran 164 tests containing 2240 assertions.
+                   # 0 failures, 0 errors.
+clojure -M:demo    # one customer's story, about 80 lines
+```
+
+The same tests on Datomic Pro, the storage a deployment uses, need Docker:
+
+```sh
+docker compose -f docker/compose.yaml up -d --build   # the transactor; the first build downloads Datomic
+clojure -M:test:pro    # the same tests, each tenant in a new database, deleted at the end
+docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
+docker compose -f docker/compose.yaml stop
+```
+
+`config/pro.edn` holds the dev-only password of the transactor. A real deployment reads
+its secrets from the environment; see "Running Kura" below.
+
+Every request to the service needs an access token, so even one answer needs a token
+issuer: in development, Ory Hydra in Docker. On Linux with Docker Engine, this signs a
+customer up with `acme`, a dev tenant, and reads what it owes for its first month:
+
+```sh
+export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)   # the hook's key, for both below
+docker compose -f docker/hydra.yaml up -d   # the dev token issuer, on localhost:4444
+clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
+
+secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
+  --id acme-backend --grant-type client_credentials --audience kura \
+  --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
+  --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
+token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
+  ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
+writer=$(token ledger:write); backdater=$(token "ledger:write ledger:backdate"); reader=$(token)
+today=$(date -u +%F); next=$(date -u -d "$today +1 month" +%F)   # the service's today is UTC's
+key="signup-$(date +%s)"
+id=$(curl -s -H "Authorization: Bearer $writer" -H "Idempotency-Key: $key" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" \
+  http://localhost:8080/customers | jq -r '."customer-id"'); echo "$id"   # the new customer
+owed="customers/$id/owed?start=$today&end=$next&known-on=$today"
+curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
+# {"subtotal":3100,"tax":310,"total":3410,"action":"charge",...}
+```
+
+Stop Hydra with `docker compose -f docker/hydra.yaml stop`. The whole walk, from these
+steps through issuing, terms, what is refused and a new tenant on a store that lasts, and
+what to change on Docker Desktop, is in [docs/walkthrough.md](docs/walkthrough.md).
+
+## The service's rules
+
+What a caller of the service needs, one topic to an item. The routes, their JSON form
+and every status are in [ARCHITECTURE.md](ARCHITECTURE.md) under "HTTP"; the scopes, the
+choice of means, the options not taken and what a real deployment must supply, under
+"Authentication".
+
+- **Tenant and token.** A request must carry an OAuth 2.0 access token, a JWT whose
+  `tenant` claim names one tenant and whose `scope` claim says what it may do; Kura
+  checks it and answers for that tenant only. No path names a tenant. A token whose
+  tenant this service does not have is 403.
+- **A token refused.** A token that is malformed, expired, signed by another key, from
+  another issuer or for another audience is 401, and so is one without a `tenant` claim
+  that is one non-empty string. A token without a `sub` of 1 to 255 printable ASCII
+  characters is 401.
+- **Terms.** A tenant's terms are rules posted to `/rules`, each with the day it takes
+  effect: a price per plan (0 to 1,000,000,000 whole yen a month), a tax rate (0 to 100
+  percent), an overpayment policy per plan and a rounding rule.
+  - A rule with the same plan and day, or the same day for a tax rate or rounding rule,
+    corrects the one on record; one corrected for a day already billed shows as an
+    adjustment to issue.
+  - A plan name is 1 to 32 lowercase letters, digits and hyphens, starting with a
+    letter, wherever it appears.
+  - A customer is signed up on a plan, or changed or moved onto one, only from a day its
+    price is in force (409 otherwise, naming the plan and the day).
+  - A period whose first day has no price in force for a plan it bills, such as one
+    starting before the customer's first day, or a ledger with no tax rate, is 409 on
+    `owed` and issuing, the message naming what to record.
+  - Rules are not read back; `owed` shows under `because` the ones it used.
+- **Who recorded.** Every write keeps who made it: the token's `sub` claim, which for a
+  client credentials token is the client's id (`acme-backend` in the walkthrough). `owed`
+  shows it as `recorded-by` beside `recorded` on each fact and rule under `because`, and
+  on each issued entry; a correction shows who corrected, and what was issued keeps who
+  issued it. The dev data, recorded by code at start, shows no `recorded-by`.
+- **The request log.** The service prints one line of JSON per request on standard
+  output, beside "Serving on port 8080", never with the token, the body or the
+  `Idempotency-Key`:
+
+  ```
+  {"at":"2026-12-13T08:01:02.345Z","method":"POST","route":"/customers","path":"/customers","tenant":"acme","caller":"acme-backend","status":201,"ms":12}
+  ```
+- **The billing cycle.** A month from the day the backend chooses, normally the sign-up
+  day: 12 March to 12 April, then 12 April to 12 May. `owed` and issuing take exactly
+  such a month, the end the same day of the next month (31 January runs to 28 February),
+  and anything else is 400. A month that overlaps one already issued to the customer is
+  409; the same month again issues what is left to settle, after a correction, or is 409
+  when nothing is. Kura does not guard gaps: which day billing starts is the backend's. A
+  customer signed up on the 29th to 31st moves to the 28th after a short month (31
+  January to 28 February, then 28 February to 28 March) and stays there.
+- **The service's day is UTC.** Every write is recorded on today in UTC, by the server's
+  clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
+  Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged
+  in UTC. A move needs it when either its `from` or its `to` is before today. A sign-up
+  sent again under its `Idempotency-Key` needs only `ledger:write`, even once its first
+  day is before today.
+- **A body.** A JSON object of at most 16,384 bytes, whatever its content type (`curl -d`
+  sends it as a form; that is fine).
+- **A customer id.** One that is not `cus_` and a ULID is 400; a customer not on record
+  is 404.
+- **What the service trusts.** The issuer, its key set URL and the audience `kura` are in
+  each file under `config/` but `pro-sql.edn` (the store alone) under
+  `:kura.adapter.jwt/verifier`, and the claim's name `tenant` under
+  `:kura.adapter.jwt/tenant-claim` (`production.sample.edn` has placeholders for yours);
+  the dev Hydra names the claim once more in `docker/hydra.yaml`, where it is also told
+  to write the granted scopes as one `scope` string (`STRATEGIES_JWT_SCOPE_CLAIM`; its
+  default is a list under `scp`, which Kura does not read).
 
 ## Running Kura
 
@@ -396,8 +235,8 @@ older service's databases under it.
 
 **Storage.** Datomic Pro through the peer API, a database per tenant, named by the
 configured `:prefix` and the tenant's name (`kura-acme` for the prefix `kura-`). The
-production storage named for Kura is PostgreSQL, and Kura has run on it (issue 27,
-2026-12-13, Linux, Docker Engine): Datomic Pro 1.0.7745, PostgreSQL 18.7 (the official
+production storage named for Kura is PostgreSQL, and Kura has run on it (2026-12-13,
+Linux, Docker Engine): Datomic Pro 1.0.7745, PostgreSQL 18.7 (the official
 image `postgres:18.7-trixie`), and the PostgreSQL JDBC driver 42.7.11 on the `:pro`
 classpath, the version the transactor ships. `docker/sql.yaml` starts PostgreSQL and a
 second transactor that stores in it, beside the dev transactor and without changing it:
@@ -485,7 +324,7 @@ lowercase letters, digits and hyphens, starting with a letter. One line and exit
 created or already there; one line on stderr and exit 1 for a refused name or a store
 it cannot reach. Then register the tenant's backend with your issuer, with the tenant in
 the claim the configuration names, and record its first rules over HTTP (see "A new
-tenant, on a store that lasts" above).
+tenant, on a store that lasts" in [docs/walkthrough.md](docs/walkthrough.md)).
 
 **Not tried.**
 
@@ -500,31 +339,6 @@ tenant, on a store that lasts" above).
   stopped, the transactor stopped, an unknown host), a cut-off piece of a secret printed without `password=`
   before it, and a very short secret, which is hidden wherever its characters appear.
 - An issuer other than the dev Hydra, a proxy, scheduled backups, monitoring.
-
-## The central idea
-
-If you do not know Datomic: its database is an accumulating set of facts, each
-setting one attribute of one entity (a column of a row) and stamped with the
-transaction that added it. `as-of` returns a snapshot: the whole database as it was at
-a past moment, as an ordinary value.
-
-Kura keeps facts (what customers did) and rules (prices, tax rates, rounding, policies)
-in the same database. So one database value, taken as of a date, holds everything known
-on that date, and an old invoice is reproduced by running the same pure function on it.
-
-No Datalog query filters facts or rules by recorded time. The past is reached only by
-taking a database value as of a date or a transaction.
-
-Each invoice line, and the invoice, carries under `:because` the facts and rules that
-produced it.
-
-```mermaid
-flowchart LR
-  W["record! and issue!<br/>(each transaction stamped<br/>with its recorded date)"] --> D[("Datomic: facts and rules,<br/>each with an effective date")]
-  D -->|"as-known: the database value<br/>as of date Y"| R["kura.adapter.datomic readers<br/>(plain maps)"]
-  R --> O["kura.core.owed<br/>invoice, adjustment<br/>(pure functions)"]
-  O --> A["the invoice as known on Y,<br/>each line with :because"]
-```
 
 ## How you ask
 
@@ -670,18 +484,22 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   `test/integration/kura/tax_change_test.clj`).
 - Synthetic data, in memory by default. Over HTTP, a database per tenant, opened by an
   access token that names the tenant and grants scopes: reading what is owed, signing a
-  customer up, and recording later facts about a customer. Not over HTTP: tenant-wide
-  rules (prices, tax rates), issuing, creating a tenant, TLS or payments. No idempotency
-  keys: a sign-up retried after a lost answer makes a second customer. One Kura process
-  per store: two writers are kept apart by a lock inside the process. Kura only checks
-  tokens; running the identity provider and registering callers is the provider's work.
+  customer up, recording later facts about a customer, recording tenant-wide rules
+  (prices, tax rates) and issuing. Not over HTTP: creating a tenant (a command,
+  `clojure -M:tenant`), TLS or payments. Only a sign-up takes an `Idempotency-Key`: sent
+  again under it, it is answered as the first time; without one, a sign-up retried after
+  a lost answer makes a second customer. No other write takes a key; an issue sent again
+  finds nothing left to settle (409). One Kura process per store: two writers are kept
+  apart by a lock inside the process. Kura only checks tokens; running the identity
+  provider and registering callers is the provider's work.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
-  customer or plan change not on record; a cancellation that would empty a period already
-  issued; a discount outside 1 to 100 percent, ending on or before its first day, or
-  changing the discount of a period already issued; a recorded date out of order or in
-  the future. Not checked: that a plan has a
-  price, or that a moved plan change stays on its side of a cancellation.
+  customer or plan change not on record; a sign-up or plan change to a plan with no price
+  in force on its first day, or a move of a plan change to a day its plan has none; a
+  cancellation that would empty a period already issued; a discount outside 1 to 100
+  percent, ending on or before its first day, or changing the discount of a period already
+  issued; a recorded date out of order or in the future. Not checked: that a moved plan
+  change stays on its side of a cancellation.
 
 ## Where to read next
 
@@ -689,7 +507,8 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 `src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`,
 `demo/kura/demo.clj` and `src/kura/adapter/http.clj`; for tenants,
 `src/kura/adapter/datomic_local.clj` and `datomic_pro.clj`; for access tokens,
-`src/kura/adapter/jwt.clj`.
+`src/kura/adapter/jwt.clj`; for the HTTP service walked by hand with curl, the whole cycle
+and a new tenant, `docs/walkthrough.md`.
 
 "Kura" is a working title.
 

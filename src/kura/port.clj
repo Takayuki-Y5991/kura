@@ -18,12 +18,12 @@
   ;; `knowledge` names only one
   (issued-periods [ledger customer-id known-on]
     "The first day of every period issued to the customer, as known on the date, as a set.")
-  ;; issue 19: the core checks a fact against the record and then writes it; two writers at once
+  ;; the core checks a fact against the record and then writes it; two writers at once
   ;; could both pass a check only one should pass
   (alone [ledger f]
     "Calls f, a function of no arguments, while no other `alone` call on the same ledger runs,
     and returns what it returns. Two ledgers of the same tenant opened apart are the same ledger.")
-  ;; issue 20: a sign-up sent again under the same idempotency key finds the first
+  ;; a sign-up sent again under the same idempotency key finds the first
   (sign-up-under [ledger key]
     "What was first recorded under the idempotency key, read from the ledger as it is now, not
     as known on a date: {:customer the id, :details {:plan :from} as first sent, :recorded-on},
@@ -32,7 +32,7 @@
     "Stores the :sign-up fact as recorded on the date, with the key and what was sent (`details`,
     {:plan :from}), in one write. Returns nil, or, when the key turns out to be taken already, as
     by another process, what was recorded under it (as `sign-up-under`), storing nothing.")
-  ;; issue 24: who made each write, kept with it; on the ledger value, so no write changes its arguments
+  ;; who made each write, kept with it; on the ledger value, so no write changes its arguments
   (acting-as [ledger who]
     "The same ledger, whose writes are on record as made by who, a string, in the same write: read
     back as :recorded-by on each fact, rule and issued entry it made. A ledger not acting as anyone
@@ -59,7 +59,7 @@
    #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z"])
 
 (def Plan
-  "A plan's name (issue 22): a keyword without a namespace whose name is 1 to 32 lowercase ASCII
+  "A plan's name: a keyword without a namespace whose name is 1 to 32 lowercase ASCII
   letters, digits and hyphens, starting with a letter, as a tenant's name is. It is a rule of
   every fact that names a plan, so a request cannot make a plan of any string."
   [:fn {:error/message "should be a plan name: 1 to 32 lowercase letters, digits or hyphens, starting with a letter"}

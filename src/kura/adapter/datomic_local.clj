@@ -38,7 +38,7 @@
         (datomic/transact! (:conn (port/open this tenant)) (LocalDate/of 2026 1 1) datomic/schema))
       (port/open this tenant))))
 
-;; issue 20: a schema change reaches every tenant's database when a store starts: each is given
+;; A schema change reaches every tenant's database when a store starts: each is given
 ;; the attributes it lacks, recorded on the UTC day of the start, since the recorded date may not
 ;; go back. A tenant created later, here or by another process, is created with the current schema.
 (defn- up-to-date!

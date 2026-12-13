@@ -19,7 +19,7 @@
            (java.text ParseException)))
 
 (def ^:private who?
-  "A `sub` claim's rule (issue 24): 1 to 255 printable ASCII characters, the space included, as for
+  "A `sub` claim's rule: 1 to 255 printable ASCII characters, the space included, as for
   an Idempotency-Key; it is stored with each write and printed in the request log."
   (partial re-matches #"[\x20-\x7E]{1,255}"))
 

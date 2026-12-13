@@ -66,7 +66,7 @@
   [_ {:keys [key-env] :as opts}]
   (let [key (or (System/getenv key-env)
                 (throw (ex-info (str "The environment variable " key-env " is not set; the dev token hook reads"
-                                     " its shared key from it, as Hydra does (README, \"Run it\")")
+                                     " its shared key from it, as Hydra does (README, \"Try it\"; docs/walkthrough.md)")
                                 {})))]
     ;; KURA_HOOK_HOST overrides the guess: Docker Desktop on a Linux host that also has docker0
     ;; forwards host.docker.internal to the host's loopback, not to the bridge
