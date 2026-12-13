@@ -987,6 +987,12 @@ author's decision.
   be (its prices still count wherever they stand); a fact naming the natural key of an
   earlier fact in the list, unless equal, is refused (409) to be sent as a separate write
   (2026-12-13, awaiting the author's acceptance).
+- Data on the dev transactor is disposable (author, 2026-12-14). Its storage growth is
+  bounded by emptying the volume (README), not by `gc-deleted-dbs` (it halves growth at
+  11–28 s a run, measured) or by a cleanup command (names cannot tell a live service's
+  databases from a test run's). The two generated-story tests share each loaded story,
+  about 250 fewer databases a run. Halting each test's stores as it ends is deferred until
+  cut-short runs recur.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

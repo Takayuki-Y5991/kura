@@ -231,7 +231,8 @@ used to each line and to the tax, under `:because`.
   issuer, Docker or network is needed; the dev token hook is tested against a fake
   admin API in the same JVM.
   `clojure -M:test:pro` runs the same tests on the transactor, each store under a new
-  prefix whose databases are deleted when the run ends.
+  prefix whose databases are deleted when the run ends. Their storage is not given back:
+  the dev volume grows with each run until emptied (README, "Try it").
 - Seeded story generator with an answer key (`kura.stories`, test/unit):
   `java.util.Random`, no new dependency.
   The answer key is a second implementation of the billing rules (a day-by-day

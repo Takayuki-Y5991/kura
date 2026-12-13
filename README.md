@@ -82,7 +82,7 @@ curl and jq.
 
 ```sh
 clojure -M:test    # all tests, about 30 seconds; it ends with:
-                   # Ran 164 tests containing 2240 assertions.
+                   # Ran 192 tests containing 2624 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -91,10 +91,28 @@ The same tests on Datomic Pro, the storage a deployment uses, need Docker:
 
 ```sh
 docker compose -f docker/compose.yaml up -d --build   # the transactor; the first build downloads Datomic
-clojure -M:test:pro    # the same tests, each tenant in a new database, deleted at the end
+clojure -M:test:pro    # the same tests, each tenant in a new database, deleted as the JVM exits
 docker/durability.sh   # restart and backup/restore check; deletes every database on the transactor
 docker compose -f docker/compose.yaml stop
 ```
+
+Deleting a database does not give its storage back: each Pro test run grows the dev
+storage file by about 0.25 GB (about 430 databases), and it never shrinks. See its size
+with `docker system df -v | grep kura_kura-datomic-data`. When it has grown, wait until
+every Kura JVM using the transactor has exited, then empty the volume:
+
+```sh
+docker compose -f docker/compose.yaml down
+docker volume rm kura_kura-datomic-data
+docker compose -f docker/compose.yaml up -d
+```
+
+This deletes every database on the dev transactor, the kept store (`kura-kept-…`) of the
+walkthrough and anything `docker/durability.sh` left included. The dev transactor holds
+nothing to keep. The backup volume (`kura_kura-datomic-backup`) and the PostgreSQL storage
+of `docker/sql.yaml` are untouched. A test JVM deletes its databases after the summary
+line (4–17 s measured); stopping the transactor before it has exited leaves its
+`kura-<uuid>-…` databases behind, removed the same way.
 
 `config/pro.edn` holds the dev-only password of the transactor. A real deployment reads
 its secrets from the environment; see "Running Kura" below.
@@ -279,9 +297,10 @@ docker/durability.sh sql                           # restart, backup and restore
 docker compose -f docker/sql.yaml stop
 ```
 
-On it the whole suite passed (164 tests, 104 s, where dev storage took 339 s), a kept
-store gave the same answers after PostgreSQL, the transactor and the service were each
-restarted, and a tenant's database restored into emptied storage gave the same answers.
+On it the whole suite passed (164 tests, 104 s; on dev storage 192 tests take 70–85 s),
+a kept store gave the same answers after PostgreSQL, the transactor and the service were
+each restarted, and a tenant's database restored into emptied storage gave the same
+answers.
 `docker/postgres-datomic.sql` is Datomic's own set-up (`bin/sql/postgres-*.sql` of the
 distribution) in one file, which the image runs on an empty volume. The transactor exits
 when PostgreSQL goes away ("Heartbeat failed"), leaving its restart to a supervisor;

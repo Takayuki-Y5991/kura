@@ -16,17 +16,19 @@
 
 (defn- without-reasons [lines] (mapv #(dissoc % :because) lines))
 
-(defn load!
+(def load!
   "A fresh ledger with the story recorded. An issue, always recorded alone, issues what the
-  code computes for its month; its expected figures are checked on read-back."
-  [story]
-  (let [ledger (system/ledger)]
-    (doseq [{:keys [on facts]} (:recordings story)
-            :let [{:keys [fact ^LocalDate start]} (first facts)]]
-      (if (= :issue fact)
-        (core/issue! ledger on customer {:start start :end (.plusMonths start 1)})
-        (core/record! ledger on facts)))
-    ledger))
+  code computes for its month; its expected figures are checked on read-back. Loaded once per
+  story and shared with kura.ledger-properties-test, so a caller must only read it."
+  (memoize
+   (fn [story]
+     (let [ledger (system/ledger)]
+       (doseq [{:keys [on facts]} (:recordings story)
+               :let [{:keys [fact ^LocalDate start]} (first facts)]]
+         (if (= :issue fact)
+           (core/issue! ledger on customer {:start start :end (.plusMonths start 1)})
+           (core/record! ledger on facts)))
+       ledger))))
 
 (defn- actual
   "What today's code answers for one answer-key entry, in the answer key's shape."

@@ -1,142 +1,153 @@
-# One list records what its facts sent one by one would
+# Pro test runs without an ever-growing dev volume
 
-Status: converged, awaiting the author's acceptance (2026-12-13). Not committed.
-Evidence: `clojure -M:test` ran 192 tests, 2624 assertions, 0 failures, exit 0 (committed
-baseline 188/2536). `clojure -M:test:pro` on the dev transactor ran 192 tests, 2663
-assertions, 0 failures, exit 0. Every check below went red under its mutation. `clojure
--M:demo` prints byte for byte what HEAD prints.
-Follow-up (2026-12-13): `/customers//issued` (empty id) is now 400 with the id rule's
-message, as `/owed`, `/facts` and `/history` are, for any method (it was 404); one word in
-the not-found handler's pattern. `clojure -M:test` 192 tests, 2624 assertions, 0 failures,
-exit 0; without the word, the empty-id check went red.
+Status: (b) and (d) done, measured, awaiting the author's acceptance (2026-12-14). Not
+committed. See "Choice and result" at the end.
 
 ## Purpose
 
-A list recorded at the core can never put on record what the same facts sent one by one
-would have refused, and the record's natural keys stay unique. HTTP sends one fact per
-request; the demo, the dev data, the tests and any future import call the core directly.
+A developer can run the Pro tests (`clojure -M:test:pro`) as often as they like without the
+dev transactor's volume (`kura_kura-datomic-data`) growing without bound or collecting
+leftover databases.
 
-## Goals
+## Where the databases come from and go
 
-1. `[cancellation from 20 Oct, plan change from 25 Oct]` is refused (409) with the
-   refusal the plan change gets as a second write ("a cancellation is final").
-   `[move 15→18 Oct, plan change from 18 Oct]` is refused (409); sent one by one it is
-   recorded (the plan change corrects the moved one), so its refusal is the one of goal 5.
-2. A list accepted by `record!` leaves the record its facts sent one by one, in order, on
-   the same recorded date, would; a list is refused whenever that sequence refuses at some
-   fact. Exception kept from before: the list's prices count wherever they stand.
-3. All or nothing, one transaction per list; a refused list records nothing.
-4. Lists valid today stay valid: listed prices count for the price check, `clojure -M:demo`
-   prints the same as at HEAD, the dev data records as before.
-5. A list whose facts the checks accept in sequence but which one transaction cannot hold
-   as the sequence would is refused as a marked 409 telling the caller to send them as
-   separate writes; never an unmarked error, never a different record.
+- `config/pro.edn` asks for `:prefix :fresh`. Every `kura.system/tenants` (demo/) starts a new
+  Integrant system through `kura.service/tenants`; the adapter's `ig/init-key ::tenants`
+  (`src/kura/adapter/datomic_pro.clj`) makes a new prefix `kura-<uuid>-` for it. A database
+  is made per tenant by `Tenants/create!` (`creating-…` then renamed into the prefix);
+  `kura.system/ledger` makes one, tenant `default`.
+- They are deleted only by `ig/halt-key! ::tenants`: every database whose name holds the
+  prefix, one `delete-database` after another. Halt is called only by the shutdown hook in
+  `kura.service` (over every system started in the JVM), or after a failed start.
+- No test halts what it started: there is no `use-fixtures` in `test/`. So every store lives
+  until JVM exit, and the whole run's databases are deleted after the summary line.
+- Where the ~680 come from (database count from a read-only watcher, by namespace):
+  `answer-key-test` 258 and `ledger-properties-test` ~236, one ledger per seed (250 random +
+  3 scripted) each, and both load the same story per seed; `core-test` ~80;
+  `adapter.http-test` ~56; `adapter.datomic-test` ~20; the rest ~30. Peak 680–688 per run.
 
-## Not doing
+## Measurements
 
-Lists over HTTP; storing the order of a list; a transaction per fact; any port, adapter,
-schema or HTTP change.
+Dev transactor from an empty volume, 2026-12-13. `h2` is `data/db/datomic.mv.db` in the
+container; `dbs` are names listed through the peer after the run. Every run: 192 tests,
+2663 assertions, 0 failures, exit 0. gc is `bin/datomic gc-deleted-dbs
+datomic:dev://localhost:4334/?password=…` (exit 0, 26–28 s for ~1380 deleted databases,
+~11 s for ~690).
 
-## Means
+| Step | h2 | Δ | dbs left |
+|---|---|---|---|
+| transactor started, empty volume | 32 KB | | 0 |
+| run 1 | 207 MB | +207 MB | 0 |
+| run 2 | 625 MB | +419 MB | 0 |
+| gc (runs 1–2, 1379 dbs), settled | 1033 MB | +408 MB | 0 |
+| run 3 | 1043 MB | +10 MB | 0 |
+| run 4, no gc before | 1448 MB | +406 MB | 0 |
+| gc (runs 3–4), settled | 1834 MB | +386 MB | 0 |
+| run 5, then gc | 1905 → 2052 MB | +71, +146 | 0 |
+| run 6, then gc | 2170 → 2304 MB | +118, +135 | 0 |
+| run 7, then gc | 2411 → 2550 MB | +106, +139 | 0 |
+| transactor stopped (H2 closed) | 2550 MB | 0 | |
 
-`record!` folds over the list. For each fact it reads the customer's knowledge once (the
-first fact of that customer) and then keeps it as the list's earlier facts leave it
-(`after`: a sign-up or plan change put by day, a move changes the day, a cancellation put
-by day, a withdrawal removed, a discount put by day); `check-against-record` takes that
-knowledge instead of reading it. Then the store's limit: the adapter writes every fact of
-the list against the record before the list (`tx-data`, `entity`), so a fact naming a
-natural key that an earlier fact of the list names (`natural-keys`: a move names both its
-days) is refused unless the two facts are equal. Equal facts are one datom set, which the
-store takes. This replaces the old one-case check (a withdrawal listed with a cancellation
-of its day). Pure, in the core: +44 −18 lines in `src/kura/core.clj`.
+- Without gc the file grows ~410 MB per run, linearly (55 GB is ~130 runs).
+- gc removes the deleted databases' storage, but writing that removal grows the file
+  too; the next run reuses part of what it frees. With gc after every run the file still
+  grows ~250 MB per run. gc halves the growth; it does not bound it.
+- H2 never gave space back: not idle, not after gc, not when the transactor stopped.
+  Shrinking would need H2's own compaction (`SHUTDOWN COMPACT`, offline), not applied.
+  Datomic's documentation recommends deleting the underlying storage in development and
+  testing, and `gc-deleted-dbs` for production, where that cannot be done.
+- A clean run leaves zero databases. The end-of-run deletion (summary line to JVM exit)
+  took 9.8, 12.7, 10.1, 13.6, 11.1, 14.0, 17.3 s, about 55 databases a second; whole runs
+  88–122 s. Stopping the transactor inside that window is what left today's 809 behind.
 
-```mermaid
-flowchart LR
-  subgraph before["before"]
-    B1["check-shape each"] --> B2["withdrawal + cancellation of one day? 409"]
-    B2 --> B3["each fact: check-against-record vs record before the list"]
-    B3 --> B4["port/record! one transaction"]
-  end
-  subgraph after["after"]
-    A1["check-shape each"] --> A2["fold over the list, in order"]
-    A2 --> A3["check-against-record vs known as earlier facts leave it"]
-    A3 --> A4["natural key named earlier, other fact? 409 send separately"]
-    A4 --> A5["known := after(known, fact)"]
-    A5 --> A2
-    A2 --> A6["port/record! one transaction"]
-  end
-```
+## Options
 
-Alternatives rejected:
+(a) Halt each test's stores when the test ends (an `:each` fixture in the 13 integration
+namespaces that call `kura.system`, and in `ledger-properties-test`, which starts stores
+through answer-key's `load!`, plus a way to halt "the systems started since": a few lines
+in `kura.system`, demo/, reading `kura.service`'s systems, or a public function there in
+src/). Protects against leftovers from a cut-short run (at most one test's databases) and
+removes the 10–17 s exit window. Does not reduce growth: the same databases are made and
+deleted. Peak alive drops to ~253, since answer-key and ledger-properties each make theirs
+in one test. Risks: every namespace must carry the fixture; a test that keeps a store past
+its own end (`core-test`'s `shared` delay, used by one property) must not be halted early.
 
-- One transaction per fact: loses all or nothing (a list could stop halfway) and changes
-  the history (each fact its own write, with its own t).
-- At most one fact per customer in a list: simpler, but refuses lists that are fine
-  today. Measured by logging every core call with two facts of one customer over the
-  suite: 8 such lists before this change (core tests 4, adapter tests 3, HTTP test 1;
-  the demo and the dev data none). 4 of them are recorded today and would be refused
-  (two discounts of different days, twice; a cancellation corrected beside one of another
-  day; a withdrawal and a cancellation of another day), and a fifth is recorded after
-  this change (a sign-up and a plan change).
-- Folding prices too (a price counts only after it in the list): breaks a list valid
-  today (`a-price-in-the-same-list-counts-wherever-it-stands`) and does not shorten the
-  code.
-- Telling the store's limit by case (a move of what the list created, a correction of a
-  correction, ...): the natural key covers every case found and any new kind of fact.
+(b) Fewer databases. Store sharing does not help: a database is per tenant, and each test
+needs its own tenant-wide rules. The one real saving: `answer-key-test` and
+`ledger-properties-test` load the same 253 stories; memoizing `load!` (tests only, ~2 lines)
+makes 253 fewer databases a run (~37%, so ~37% less growth and exit deletion, and ~15 s
+less run time, estimated, not measured). After loading, both only read. Risk: the two
+namespaces share ledgers; nothing writes after load today.
 
-## Lists refused as separate writes, found against the store
+(c) A cleanup command for leftovers plus gc. Names cannot tell a stale `kura-<uuid>-`
+database from a live one: `-M:serve:pro` also uses `config/pro.edn`, so a running service's
+databases have the same form, as does a test run beside it. Only safe by hand when no other
+Kura JVM uses the transactor. `kura-kept-…` and `kura-durability-…` do not match the form.
+gc then only halves growth (above). Never at start, automatically.
 
-Found with a throwaway probe that sent each list one by one through the core, as one list
-straight to the port, and as one list through the core; kept as `separate-writes` in
-`kura.core-test`, where each case is also sent straight to the port so the test says why.
-c1 on record (Basic from 1 Oct, Pro from 15 Oct, cancelled from 20 Oct), c2 not.
+(d) Empty the dev volume now and then, documented in the README: after every test JVM has
+exited, `docker compose -f docker/compose.yaml down`, `docker volume rm
+kura_kura-datomic-data`, `up -d`. Reclaims everything, leftovers included, in seconds; what
+`docker/durability.sh` already does. Deletes the kept store (`kura-kept-…`) and durability
+databases on the dev transactor; the backup volume is separate and stays. Docs only.
 
-| List | Before (core, one list) | Store alone |
+(e) README only: Pro test runs grow the dev volume ~400 MB each and it never shrinks; wait
+for the test JVM to exit before stopping the transactor.
+
+## Recommendation
+
+(d) + (e), with (b). README only for (d) and (e) (~6 lines beside the Pro test commands);
+(b) is ~2 lines in `kura.answer-key-test`. Growth is bounded by how often the volume is
+emptied (~410 MB a run without, ~260 MB with (b)), leftovers go with it, and no code can
+delete another process's databases. gc-deleted-dbs is not recommended: 11–28 s a time for
+half the growth. (a) only if cut-short runs keep happening after the README warning: it
+fixes leftovers, not size.
+
+## Open questions for the author
+
+1. (d) deletes `kura-kept-…` on the dev transactor. Is anything kept there worth a
+   `backup-db` first, or is the dev volume disposable?
+2. Take (b)? It couples two test namespaces through one memoized function.
+3. PostgreSQL storage (`docker/sql.yaml`, `-J-Dkura.config=pro-sql`) makes the same
+   databases; not measured here. Same treatment (empty its volume), or measure it first?
+4. A threshold for (d) in the README ("when the volume passes N GB", checked with
+   `docker system df -v`), or "every so often"?
+
+## Choice and result
+
+The author (2026-12-14): (b) and (d); not (a), not (c), no gc. Everything on the dev
+transactor is disposable, `kura-kept-…` included, and the README says so.
+
+Done:
+
+- (b) `kura.answer-key-test/load!` is memoized: one ledger per story, shared with
+  `kura.ledger-properties-test` (+12 −10 lines, mostly the body re-indented under
+  `memoize`; tests only, nothing under `src/`). After loading, both only read: `adjustment` (`core/owed-as-known`, `port/knowledge`) and
+  `read-back`, which calls it. Each seed is still its own assertion with its own message.
+- (d) README, "Try it": growth per run, how to see the volume's size, the three commands
+  to empty it, what that deletes (everything on the dev transactor, `kura-kept-…` and
+  `docker/durability.sh`'s leftovers included) and keeps (backup volume, PostgreSQL), and
+  the stop-before-exit warning. Fixed: "deleted at the end" → "deleted as the JVM exits",
+  and the stale 339 s → 70–85 s. One clause in `docs/walkthrough.md` (the kept store goes
+  with the volume), one sentence in ARCHITECTURE.md (storage not given back), a Decision
+  record line in PRODUCT.md.
+
+Measured 2026-12-14 on the existing dev volume (2.55 GB, not emptied), with (b):
+
+| | before (2026-12-13) | after |
 |---|---|---|
-| plan change corrected, then moved | unmarked `datoms-conflict` | same |
-| moved 15→18, then a plan change from 15 | unmarked `datoms-conflict` | same |
-| moved 15→18, then a plan change from 18 | recorded: two plan changes from 18 | same |
-| moved 15→18, then moved 18→19 | 409, "no plan change from 18 to move" | `not-an-entity` |
-| a plan change of one day corrected twice | unmarked `datoms-conflict` | same |
-| sign-up, then its plan corrected | 404, "no customer" | `datoms-conflict` |
-| sign-up, then moved | 404, "no customer" | `not-an-entity` |
-| cancellation, then withdrawn | 409, the old one-case check | `not-an-entity` |
-| cancellation corrected, then withdrawn | 409, the old check | `datoms-conflict` |
-| withdrawn, then cancelled again on its day | 409, the old check | `datoms-conflict` |
-| cancellation corrected twice | unmarked `datoms-conflict` | same |
-| discount corrected twice | unmarked `datoms-conflict` | same |
-| price, policy, tax rate, rounding rule corrected twice | unmarked `datoms-conflict` | same |
+| `clojure -M:test` | 192 tests, 2624 assertions, 0 failures | same, 33 s |
+| each namespace alone (`-n`) | | 1 test, 253 assertions, 0 failures, each |
+| `clojure -M:test:pro` | 192 tests, 2663 assertions, 0 failures | same, 3 runs |
+| databases at peak | 680–688 | 435, 435, 435 |
+| h2 growth per run | ~410 MB | +5, +124, +255 MB |
+| whole run | 88–122 s | 69, 76, 83 s |
+| summary line to JVM exit | 9.8–17.3 s | 4.0, 7.1, 7.9 s |
 
-Two equal facts in one list (a plan change sent twice, a price sent twice) are recorded,
-as before, and leave the record one by one would. Not refused but storable, and refused
-anyway: a sign-up and a plan change equal in plan and day (two facts, one datom set).
-
-## Tests that relied on the hole, or on its message
-
-- `a-price-in-the-same-list-counts-wherever-it-stands`: "a sign-up and a plan change in one
-  list" expected 404 (the plan change found no customer); now recorded.
-- `a-withdrawal-listed-with-a-cancellation-of-its-day-is-refused`: the refusal now names
-  the later fact (the cancellation) and the general message; still 409, still nothing
-  recorded.
-- `a-plan-change-corrected-and-moved-in-one-write-is-two-entries` (adapter): unchanged
-  assertions (`thrown?`), its label said the store refuses; now the core does.
-
-## Checks: test, and the mutation that made it red
-
-Each mutation applied to `src/kura/core.clj`, `kura.core-test` and `kura.adapter.http-test`
-run, the file restored; `git diff -- src` byte-identical before and after the round.
-
-| Check | Test | Mutation → red |
-|---|---|---|
-| Goal 1 | `a-list-is-checked-as-its-facts-sent-one-by-one` | no fold (known stays as recorded): it, the price test, the property, the table, the equal-facts test |
-| Goals 2, 3 | `a-list-records-what-its-facts-sent-one-by-one-would` (property, 500 runs, short lists of c1/c2 facts of the six kinds) | no fold; separate-writes check off; move not folded |
-| Goal 5 | `a-list-one-write-cannot-hold-is-refused-as-separate-writes` | separate-writes check off (with goal 1, the property, the withdrawal test); a move's `to` dropped from its keys (with goal 1); move not folded |
-| Equal facts stay one write | `equal-facts-twice-in-one-list-are-one-write` | equality exemption off |
-| Withdrawal folded | `a-list-is-checked-as-its-facts-sent-one-by-one` | withdrawal not folded |
-| Goal 4 | the suite; `clojure -M:demo` against HEAD's output | (byte comparison) |
-
-## Found on the way, not changed
-
-- The Pro run's JVM halts its system at exit, deleting the test databases; the transactor
-  was stopped before that finished once (delete timed out after the summary), so that
-  run's test databases may remain in the dev transactor's storage.
+- Runs 1 and 2 reused space freed by the gc of 2026-12-13 (as run 3 did then, +10 MB);
+  run 3, with none left, is the figure: ~255 MB a run, ~37% less, as estimated. A third
+  run was added to get it. h2 2549583872 → 2933399552 bytes; the volume 2.948 GB.
+- The transactor was stopped after each test JVM had exited. `kura-transactor-sql`
+  (`docker/sql.yaml`) was found restarting on its own (`restart: on-failure`, PostgreSQL
+  stopped); not touched.
+- Not measured: PostgreSQL storage (open question 3).

@@ -264,9 +264,9 @@ tenant with a command, `clojure -M:tenant <name>`, which creates it in the store
 configuration names, empty, and says so in one line. Both stores above are gone when
 their process stops, so the command refuses them. `config/pro-kept.edn` names one that
 lasts: the databases under the prefix `kura-kept-` on the dev transactor, kept in its
-Docker volume until deleted by hand. It has no dev data, so the service starts on it
-with only the tenants created so far, and as often as you like. The system property
-`kura.config` chooses the file. Walked on 2026-12-13, Linux, Docker Engine:
+Docker volume until deleted by hand or until the volume is emptied (README, "Try it").
+It has no dev data, so the service starts on it with only the tenants created so far,
+and as often as you like. The system property `kura.config` chooses the file. Walked on 2026-12-13, Linux, Docker Engine:
 
 ```sh
 docker compose -f docker/compose.yaml up -d   # the transactor
