@@ -115,7 +115,7 @@
     (is (= [400 "start: missing required key"] (refused c1 "end=2026-11-01&known-on=2026-11-10")))
     (is (= [400 "known-on: should be a date like 2026-10-01"]
            (refused c1 "start=2026-10-01&end=2026-11-01&known-on=2026-13-01")))
-    (testing "a period that is not one whole month from any day (issue 21), before any storage call"
+    (testing "a period that is not one whole month from any day, before any storage call"
       (let [asked (atom 0)
             counted (handler-of (counting (story) asked))]
         (doseq [[start end] [["2026-10-01" "2026-10-01"] ["2026-10-01" "2026-10-31"] ["2026-10-01" "2026-11-15"]
@@ -303,7 +303,7 @@
     (is (= 400 (:status (ask (handler-of counting) c1 "start=2026-10-01&end=2026-10-01&known-on=2026-11-10"))))
     (is (zero? @asked))))
 
-;; issue 18: who sent the request
+;; who sent the request
 
 (deftest a-request-without-a-token-is-401-and-costs-no-storage-call
   (let [asked (atom 0)
@@ -376,7 +376,7 @@
       (is (= 5280 (:total (:body (answer handler (assoc (request (jwt-test/token "birch") c1 october-on-10-nov)
                                                         ::http/caller {:tenant "acme" :scopes #{}})))))))))
 
-;; issue 19: writes
+;; writes
 
 (defn- post-request
   "A POST of the body (a map, written as JSON, or a string as it is) to the path, with a token for
@@ -526,7 +526,7 @@
         (is (= 409 status))
         (is (re-find #"already has a plan change from 2026-10-01" message))))))
 
-;; issue 20: a sign-up sent again under an Idempotency-Key
+;; a sign-up sent again under an Idempotency-Key
 
 (defn- sign-up-with
   "The answer to a sign-up of the body with the Idempotency-Key, if any, as the tenant's caller with
@@ -595,7 +595,7 @@
   (let [tenants (story)
         handler (handler-of tenants {:new-id (counted-ids)})
         basic {:plan "basic" :from today}]
-    (testing "without it, each sign-up is a new customer, as in issue 19"
+    (testing "without it, each sign-up is a new customer"
       (is (= [(nth-id 1) (nth-id 2)] (map #(get-in (sign-up-with handler {} %) [:body :customer-id]) [basic basic]))))
     (testing "1 to 255 printable ASCII characters, a space too"
       (doseq [key ["a" "order 42" "~!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}" (apply str (repeat 255 "k"))]]
@@ -636,7 +636,7 @@
     (testing "a tenant that does not exist is 403, key or not"
       (is (= 403 (:status (sign-up-with tomorrow {:tenant "nowhere" :key "order-42"} {:plan "basic" :from "2026-11-21"})))))))
 
-;; issue 21: issuing over HTTP
+;; issuing over HTTP
 
 (def ^:private issuer "ledger:issue")
 (defn- issued-of [customer] (str "/customers/" customer "/issued"))
@@ -830,7 +830,7 @@
     (is (= [201 409] (sort (map :status answers))))
     (is (= #{(date "2026-10-01")} (port/issued-periods (core/ledger-of tenants "birch") c1 (date today))))))
 
-;; issue 22: tenant-wide rules over HTTP
+;; tenant-wide rules over HTTP
 
 (def ^:private ruler "ledger:rules")
 (def ^:private back-ruler "ledger:rules ledger:backdate")
@@ -949,7 +949,7 @@
               plan))))))
 
 (deftest a-ledger-that-lacks-a-rule-answers-plainly
-  ;; since issue 23 a customer cannot be on a plan with no price on its first day, so a missing
+  ;; a customer cannot be on a plan with no price on its first day, so a missing
   ;; price is met by a period that starts before both, and a missing tax rate as before
   (let [tenants (empty-store)
         handler (on-day tenants today)
@@ -979,7 +979,7 @@
         (is (= [400 true] (update (status+error (post handler both "/rules" fact)) 1 #(boolean (re-find #"a rule is a map whose :fact is one of" %))))
             (:fact fact))))))
 
-;; issue 23: no customer on a plan without a price
+;; no customer on a plan without a price
 
 (deftest a-plan-without-a-price-takes-no-customer-over-http
   (let [tenants (story)
@@ -1005,7 +1005,7 @@
       (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :plan "team" :yen 9000)))))
       (is (= 201 (:status (post handler writer "/customers" {:plan "team" :from today})))))))
 
-;; issue 24: who made each write, and a request log
+;; who made each write, and a request log
 
 (defn- as
   "A request with a token for birch naming the caller who, with the scope given: a POST of the

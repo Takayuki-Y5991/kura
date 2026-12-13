@@ -75,7 +75,7 @@
                                                             (JWTClaimsSet/parse ^java.util.Map good))
                                             (.sign (RSASSASigner. the-key))))
      "the tenant as a list of one" (signed (assoc good "tenant" [tenant]))
-     ;; issue 24: the caller is the sub claim, kept with each write and printed in the request log
+     ;; the caller is the sub claim, kept with each write and printed in the request log
      "without a sub" (signed (dissoc good "sub"))
      "an empty sub" (signed (assoc good "sub" ""))
      "a sub of 256 characters" (signed (assoc good "sub" (apply str (repeat 256 "a"))))

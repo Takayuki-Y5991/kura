@@ -24,7 +24,7 @@
 (defn- store-options [] (val (ig/find-derived-1 (service/config) :kura/tenants)))
 
 (defn- address-with-password
-  "The configured :uri with this password written in it (issue 27, PostgreSQL storage), or the dev
+  "The configured :uri with this password written in it (PostgreSQL storage), or the dev
   transactor's address."
   [written]
   (if-let [uri (:uri (store-options))]
@@ -34,7 +34,7 @@
 (deftest an-issued-fact-from-before-still-reads-back
   (let [ledger (ledger-with-rules)]
     (sign-up! ledger "c3" :basic)
-    ;; the shape before issue 8, written by hand on purpose: amounts only
+    ;; an older shape, written by hand on purpose: amounts only
     (datomic/transact! (:conn ledger) (date "2026-10-02")
                        [{:issued/customer [:customer/id "c3"] :issued/period-start (inst "2026-10-01")
                          :issued/subtotal 3100 :issued/tax 310 :issued/total 3410}])
@@ -55,7 +55,7 @@
 
 (deftest a-price-from-before-the-tax-treatment-is-exclusive
   (let [ledger (system/ledger)]
-    ;; the shape before issue 6, written by hand on purpose: no tax treatment
+    ;; an older shape, written by hand on purpose: no tax treatment
     (datomic/transact! (:conn ledger) (date "2026-09-01")
                        [{:price/plan :basic :price/monthly-yen 3100 :price/effective-from (inst "2026-01-01")}
                         {:tax/percent 10 :tax/effective-from (inst "2026-01-01")}])
@@ -182,7 +182,7 @@
           (is (str/includes? (ex-message e) (if (:uri (store-options)) "-not a name in catalog" "-not a name<hidden>"))
               "the rest of the message is kept"))))))
 
-;; issue 26: the store's whole address from the configuration, a password the dev address cannot
+;; the store's whole address from the configuration, a password the dev address cannot
 ;; carry, and a secret hidden in whatever form it is printed. Pro only: Local has no address or secret
 
 (defn- pro-start
@@ -250,18 +250,18 @@
           (is (identical? thrown (first (caught-with-stderr #((requiring-resolve 'kura.adapter.datomic-pro/hiding-password)
                                                                (fn [] (throw thrown))))))))))))
 
-;; issue 20: the schema change, and the key's own refusal
+;; the sign-up key's schema change, and the key's own refusal
 
 (def ^:private key-attributes #{:customer/sign-up-key :customer/sign-up-request})
-(def ^:private schema-before-issue-20 (vec (remove (comp key-attributes :db/ident) datomic/schema)))
+(def ^:private schema-without-key-attributes (vec (remove (comp key-attributes :db/ident) datomic/schema)))
 
 (defn- ident-ids [conn idents]
   (set (map first (datomic/q* (datomic/db-of conn) '[:find ?e :in $ [?i ...] :where [?e :db/ident ?i]] [idents]))))
 
 (defn- old-tenant
-  "A tenant of the store made with the schema of before issue 20, holding S1 of `kura.slice-test` for c1."
+  "A tenant of the store made with `schema-without-key-attributes`, holding S1 of `kura.slice-test` for c1."
   [tenants]
-  (doto (with-redefs [datomic/schema schema-before-issue-20] (core/create-tenant! tenants "old"))
+  (doto (with-redefs [datomic/schema schema-without-key-attributes] (core/create-tenant! tenants "old"))
     (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
                                        {:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}
                                        {:fact :tax-rate :percent 10 :from (date "2026-01-01")}])
@@ -313,7 +313,7 @@
   (let [ledger (old-tenant (system/tenants))
         knew (what-it-knew ledger)
         conn (:conn ledger)
-        old-ids (ident-ids conn (map :db/ident schema-before-issue-20))
+        old-ids (ident-ids conn (map :db/ident schema-without-key-attributes))
         result (datomic/up-to-date! conn (date "2026-11-15"))]
     (testing "the upgrade asserts nothing about the attributes that were there"
       (is (seq (:tx-data result)))
@@ -342,7 +342,7 @@
     (is (= (port/sign-up-under ledger "k1")
            {:customer "cus_01JF3R00000000000000000001" :details {:plan :basic :from today} :recorded-on today}))))
 
-;; issue 24: who made each write
+;; who made each write
 
 (defn- by-of
   "Who recorded each thing the ledger knows of c1's October as known on the date, by where it shows."
@@ -392,7 +392,7 @@
       (is (= #{[:basic "rules-desk"] [:pro nil]} (:prices (by-of ledger "2026-10-01")))))))
 
 (deftest writes-by-anyone-and-no-one-share-one-lock
-  ;; issue 19's lock is keyed by the connection: acting as someone must not open a second lock
+  ;; the write lock is keyed by the connection: acting as someone must not open a second lock
   (let [tenants (doto (system/tenants) (core/create-tenant! "ab"))
         opened #(core/ledger-of tenants "ab")]
     (doseq [[label a b] [["unsigned, then signed" (opened) (core/acting-as (opened) "x")]
@@ -407,11 +407,11 @@
           @first-writer @second-writer
           (is (= [:released :first :second] @order) label))))))
 
-(def ^:private schema-before-issue-24 (vec (remove #(= :tx/by (:db/ident %)) datomic/schema)))
+(def ^:private schema-without-tx-by (vec (remove #(= :tx/by (:db/ident %)) datomic/schema)))
 
 (deftest a-tenant-made-before-callers-takes-them-once-a-store-starts
   (let [store (system/tenants)
-        before (doto (with-redefs [datomic/schema schema-before-issue-24] (core/create-tenant! store "old"))
+        before (doto (with-redefs [datomic/schema schema-without-tx-by] (core/create-tenant! store "old"))
                  (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
                                                     {:fact :tax-rate :percent 10 :from (date "2026-01-01")}])
                  (core/record! (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan :basic :from (date "2026-10-01")}]))

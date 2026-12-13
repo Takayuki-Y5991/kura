@@ -1,5 +1,5 @@
 (ns kura.new-tenant-test
-  "The operator's command (issue 25), through the function behind its -main: created, already
+  "The operator's command, through the function behind its -main: created, already
   there, a refused name, a store that does not last, a store lost after start, and a running
   service that answers for a tenant the command created."
   (:require [clojure.string :as str]

@@ -67,7 +67,7 @@
     (is (not (re-find #"(?i)hydra|token.hook" (slurp file))) (str file))))
 
 (deftest the-service-starts-from-src-alone
-  ;; issue 26: a production run has src/ alone on its path; the dev data and the dev token hook
+  ;; a production run has src/ alone on its path; the dev data and the dev token hook
   ;; are reached only through a configuration that names them, with demo/ on the path
   (let [src (set (namespaces-in "src"))]
     (is (every? src '[kura.service kura.new-tenant]) "both entry points are under src/")

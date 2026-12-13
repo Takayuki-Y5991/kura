@@ -135,7 +135,7 @@
     (= (days-in-force in) (reduce + (map :days (:lines (owed/invoice in)))))))
 
 (defspec ^{:doc "Every line amount is less than one yen from yen x days / period-days x (100 - the
-  discount's percent) / 100, exact (restated in issue 14: the discount is taken off before rounding)."}
+  discount's percent) / 100, exact (the discount is taken off before rounding)."}
   line-amounts-are-within-a-yen-of-exact runs
   (prop/for-all [{:keys [start end] :as in} invoice-input]
     (let [period-days (.between ChronoUnit/DAYS start end)

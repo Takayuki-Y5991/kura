@@ -1,4 +1,4 @@
-# PostgreSQL and a second Datomic Pro transactor that stores in it (issue 27), beside the dev
+# PostgreSQL and a second Datomic Pro transactor that stores in it, beside the dev
 # transactor of compose.yaml, which this file leaves alone. Local development only.
 #   docker compose -f docker/sql.yaml up -d --build
 # Peers reach PostgreSQL at localhost:5433 and the transactor at localhost:4337 (config/pro-sql.edn).

@@ -171,7 +171,7 @@
     (record! ledger "2026-10-05" {:fact :cancellation :customer "c1" :from (date "2026-10-05") :reason :customer-request})
     (is (true? (core/on-record? ledger "c1" (date "2026-10-05"))) "a cancelled customer stays on record")))
 
-;; issue 19
+;; writes
 
 (deftest which-scopes-a-fact-needs-is-decided-without-the-ledger
   (let [today (date "2026-11-20")
@@ -217,7 +217,7 @@
   ;; each writer opens the tenant apart, as two requests do, so they share the lock only if the
   ;; binding gives both the same ledger
   (let [tenants (system/tenants)
-        ;; prices first: since issue 23 a plan needs one in force to sign up or change to
+        ;; prices first: a plan needs one in force to sign up or change to
         base (doto (core/create-tenant! tenants "ab")
                (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
                                                   {:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}])
@@ -236,7 +236,7 @@
 (deftest a-sign-up-sent-twice-at-once-under-one-key-is-one-customer
   ;; each request opens the tenant apart; the question for the key is slow, so both ask before either writes
   (let [tenants (doto (system/tenants) (core/create-tenant! "ab"))
-        ;; a price first: since issue 23 a plan needs one in force to sign up
+        ;; a price first: a plan needs one in force to sign up
         _ (core/record! (core/ledger-of tenants "ab") (date "2026-09-01")
                         [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}])
         today (date "2026-10-01")
@@ -250,7 +250,7 @@
         "one customer of the two ids made")))
 
 (deftest a-month-from-the-31st-drifts-to-the-28th-after-a-short-month
-  ;; a known limit (issue 21), pinned: plusMonths keeps no anchor day, so after February the
+  ;; a known limit, pinned: plusMonths keeps no anchor day, so after February the
   ;; periods start on the 28th; Stripe would return to the month's end
   (let [ledger (ledger-with-rules)
         on (date "2026-09-01")]
@@ -268,7 +268,7 @@
     (is (= #{(date "2026-01-31") (date "2026-02-28") (date "2026-03-31")} (port/issued-periods ledger "m" on)))))
 
 (deftest the-largest-price-stays-exact-and-inside-a-long
-  ;; issue 22: a price is at most 1,000,000,000 yen a month. The worst case of one period: two
+  ;; a price is at most 1,000,000,000 yen a month. The worst case of one period: two
   ;; plans at the bound split by a change, tax at 100%, every line rounded; the exact amounts
   ;; are ratios until one rounding step, and a period's total is at most about 2,000,000,000
   (let [ledger (system/ledger)
@@ -300,7 +300,7 @@
                                                            (core/record! ledger (date "2026-10-02")
                                                                          [{:fact :price :plan :max :yen -1 :from (date "2026-12-01") :tax-treatment :exclusive}]))))))))))
 
-;; issue 23: no customer on a plan without a price
+;; no customer on a plan without a price
 
 (defn- refusal
   "The refusal's kind and message when recording the facts on the date, or :recorded."
@@ -370,3 +370,18 @@
         "the retry is answered as the first time, though no price is known now")
     (is (= :conflict (:kura/refusal (ex-data (is (thrown? ExceptionInfo (core/sign-up! (priceless ledger) on new-id {:plan :basic :from on} "k2" scopes))))))
         "a new sign-up under another key is checked")))
+
+(deftest a-move-sent-again-is-refused-unless-a-plan-change-is-back-on-its-day
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (change-plan! "2026-10-02" "c1" :pro "2026-10-15"))
+        move {:fact :plan-change-moved :customer "c1" :from (date "2026-10-15") :to (date "2026-10-20")}
+        days #(set (map :from (customer-facts ledger "c1")))]
+    (is (= :recorded (refusal ledger "2026-10-02" [move])))
+    (testing "sent again: no plan change is on its :from any more, so nothing moves"
+      (let [[kind message] (refusal ledger "2026-10-02" [move])]
+        (is (= :conflict kind))
+        (is (re-find #"c1 has no plan change from 2026-10-15 to move" message)))
+      (is (= #{(date "2026-10-01") (date "2026-10-20")} (days))))
+    (testing "sent again after the plan change was moved back: it is moved again"
+      (is (= :recorded (refusal ledger "2026-10-03" [{:fact :plan-change-moved :customer "c1" :from (date "2026-10-20") :to (date "2026-10-15")}])))
+      (is (= :recorded (refusal ledger "2026-10-03" [move])))
+      (is (= #{(date "2026-10-01") (date "2026-10-20")} (days))))))

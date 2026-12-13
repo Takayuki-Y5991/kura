@@ -1108,7 +1108,9 @@ start and shows its earlier writes as made by no one
 - Not handled over HTTP yet: reading the rules back; idempotency keys for later facts,
   for issuing and for rules; listing what was issued; voiding or
   reissuing (a later fact sent again is
-  recorded again, harmless for its natural key but not for a move); roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
+  recorded again, harmless for its natural key; a move sent again is refused, 409, as no
+  plan change is on its `:from` any more, unless one is there again by then, moved back or
+  newly recorded, with its `:to` free: that one is moved again); roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
   document; listing customers or reading a customer's facts back; listing writes by
   caller or by day.
 - Who made a write (issue 24) is what the issuer wrote in `sub`, trusted as the tenant

@@ -1,4 +1,4 @@
-# Ory Hydra, the dev token issuer for `clojure -M:serve` (issue 18). Local development only:
+# Ory Hydra, the dev token issuer for `clojure -M:serve`. Local development only:
 # in memory, plain HTTP (--dev), so every client and key is lost on restart. A file of its own,
 # apart from compose.yaml: it needs KURA_HOOK_KEY, and the transactor's commands should not.
 #   export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)   # the same shell as -M:serve
