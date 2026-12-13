@@ -396,6 +396,21 @@ What weakens it:
 - The cost of a schema change per tenant was not exercised, because the schema did not
   change. How a change reaches every tenant's database is not chosen.
 
+Result on that open point (issue 20, 2026-12-13; accepted by the author on 2026-12-13). The
+first schema change, two attributes for a sign-up's idempotency key, reaches every
+tenant's database when a store starts: each database lacking an attribute gets the whole
+schema in one transaction recorded on the UTC day of the start, and one that has them
+all gets none. What it cost: one function in `kura.adapter.datomic` (`up-to-date!`), a
+call in each binding's start, and one query per tenant at every start. `kura.core.owed`,
+`port/Fact` and the existing attributes did not change; the `Ledger` protocol gained two
+operations for the key itself, not for the schema change. Checked on Local and Pro that
+asserting the schema again changes nothing and that what was known before the day of
+the upgrade reads the same, and on Pro with a database made by `docker/durability.sh`
+before the change: same answers to 32 questions, then a sign-up under a key, sent twice,
+one customer. What weakens it: only additions are covered; a tenant created by an older
+process after a newer one started waits for the next start; one query per tenant at
+start was not measured for hundreds.
+
 The eleventh one [hypothesis, agreed as the thing to check on 2026-12-12]: that
 authentication costs the core nothing, that is, `kura.core` changes at most by a function
 that says whether a caller may read a tenant. If checking who calls had to reach the
@@ -499,6 +514,13 @@ What weakens it:
   an issuer that can write only a list (`scp`) grants nothing to Kura today.
 - The service's day is UTC, so "before today" is judged in UTC, not in the caller's
   zone.
+- [issue 20 follow-up; accepted by the author on 2026-12-13] For a
+  sign-up under an `Idempotency-Key`, the backdate decision now waits for one read of the
+  ledger: a sign-up already recorded under the key is answered as the first time without
+  `ledger:backdate`, so whether the caller needs it depends on what is on record. The scope
+  decision itself is still a pure function (`missing-scopes`, which leaves a keyed
+  sign-up's backdate out, then `sign-up!` asks the full check once it has read the key);
+  `ledger:write` is still decided before any storage call.
 
 ## Scenarios
 
@@ -535,8 +557,9 @@ author's decision.
    (2026-12-13; accepted by the author): writes of customer facts over HTTP (a
    sign-up under a `cus_` + ULID the server makes, plan changes, moves, cancellations,
    discounts and their corrections), the tenant from the token alone, the scopes
-   `ledger:write` and `ledger:backdate`. Remaining: tenant-wide rules over HTTP (price,
-   tax rate, policy, rounding); issuing over HTTP (`core/issue!`); idempotency keys.
+   `ledger:write` and `ledger:backdate`. Done in issue 20 (2026-12-13; accepted by the author on 2026-12-13):
+   an idempotency key for the sign-up. Remaining: tenant-wide rules over HTTP (price,
+   tax rate, policy, rounding); issuing over HTTP (`core/issue!`).
 2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
@@ -684,6 +707,15 @@ author's decision.
   machine callers only), and a tenant's own account.
   Stripe and Chargebee say customer; Recurly and Zuora say account because they have
   hierarchies of billing accounts, which Kura does not.
+- A sign-up's idempotency key (issue 20, structure accepted by the author on
+  2026-12-13): an optional `Idempotency-Key` header, 1 to 255 printable ASCII
+  characters (400 otherwise). Sent again with the same plan and first day, the answer is
+  the first one, 201 with the same id and recorded date; with other details, 409 and
+  nothing recorded, compared with what was first sent, so a later plan correction does
+  not make a late retry a 409. The key is stored on the customer entity, unique, so a
+  key belongs to one tenant and Datomic itself refuses a second customer under it. The
+  schema reaches every tenant's database at start. A retry already recorded needs no
+  `ledger:backdate` (author, 2026-12-13). Keys for later facts and expiry are not done.
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

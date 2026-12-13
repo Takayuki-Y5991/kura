@@ -2,9 +2,10 @@
   "The use cases: ask what is owed as known on a date and whether a customer is on record,
   record facts, sign a customer up under a new id, issue an adjustment; create a tenant and find
   its ledger; say which scopes a caller lacks to record a fact today. A refusal is an ex-info
-  whose data has :kura/refusal, one of :invalid, :not-found or :conflict.
+  whose data has :kura/refusal, one of :invalid, :forbidden, :not-found or :conflict.
   Storage is reached only through `kura.port`."
-  (:require [clojure.walk :as walk]
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [kura.core.owed :as owed]
             [kura.port :as port]
             [malli.core :as m]
@@ -136,18 +137,64 @@
 
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :discount])
 
+(defn missing-scopes
+  "The scopes a caller holding `scopes` (strings) lacks to record the fact on today, as a sorted
+  set, empty when it may: \"ledger:write\" for any fact, and \"ledger:backdate\" too for one
+  reaching a day before today, its :from or, for a move, its :to. Reads no ledger. With an
+  idempotency key, a sign-up's backdate is left out: one already recorded under the key is
+  answered as the first time, whatever its first day, so `sign-up!` asks it once it has read
+  the key (author, 2026-12-13)."
+  ([scopes fact today] (missing-scopes scopes fact today nil))
+  ([scopes {:keys [from to] :as fact} ^LocalDate today key]
+   (let [backdated (and (not (and key (= :sign-up (:fact fact))))
+                        (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to]))]
+     (into (sorted-set) (remove (set scopes)) (cond-> ["ledger:write"] backdated (conj "ledger:backdate"))))))
+
+(defn check-scopes!
+  "Refuses (:forbidden) a caller holding `scopes` that lacks any of `missing-scopes`."
+  ([scopes fact today] (check-scopes! scopes fact today nil))
+  ([scopes fact today key]
+   (when-let [missing (seq (missing-scopes scopes fact today key))]
+     (refuse (str "the caller lacks the scope " (str/join " and " missing) " to record this fact on " today)
+             {:kura/refusal :forbidden :missing (set missing)}))))
+
 (defn sign-up!
   "Signs a new customer up as recorded on today, under an id from `new-id` (a function of no
-  arguments, such as `new-customer-id` closed over a clock), and returns the id. `details` is the
-  rest of the sign-up, {:plan :from}: the id and the kind of fact are not the caller's to give."
-  [ledger today new-id details]
+  arguments, such as `new-customer-id` closed over a clock), and returns {:customer-id
+  :recorded-on}. `details` is the rest of the sign-up, {:plan :from}: the id and the kind of fact
+  are not the caller's to give. With an idempotency key (a string, or nil for none), a sign-up
+  already recorded under that key is answered as it was the first time, with its id and date,
+  if it sent the same details, and refused as a conflict if it sent others; nothing new is
+  recorded either way. A new customer is recorded only for a caller holding the `scopes` it
+  needs (`check-scopes!`); one already recorded under the key needs no more than ledger:write."
+  [ledger today new-id details key scopes]
   (when (or (not (map? details)) (contains? details :fact) (contains? details :customer))
     (refuse (str "Refused " (show details) ": a sign-up is a map of exactly the keys [:plan :from];"
                  " the customer's id is made here")
             {:kura/refusal :invalid :details details}))
-  (let [id (new-id)]
-    (record! ledger today [(assoc details :fact :sign-up :customer id)])
-    id))
+  (let [fact (assoc details :fact :sign-up :customer (new-id))
+        recorded {:customer-id (:customer fact) :recorded-on today}]
+    (if-not key
+      (do (check-scopes! scopes fact today) (record! ledger today [fact]) recorded)
+      (do
+        (check-shape fact)
+        (check-scopes! scopes fact today key)
+        (port/alone
+         ledger
+         (fn []
+           ;; what was first recorded under the key: found now, or found by the write, when another
+           ;; process recorded it between the question and the write
+           (if-let [{:keys [customer] :as first-time}
+                    (or (port/sign-up-under ledger key)
+                        (do (check-scopes! scopes fact today)
+                            (check-against-record ledger today fact)
+                            (port/record-sign-up! ledger today fact key details)))]
+             (if (= details (:details first-time))
+               {:customer-id customer :recorded-on (:recorded-on first-time)}
+               (refuse (str "Refused " (show details) ": the idempotency key was used for another sign-up, "
+                            (show (:details first-time)) "; send a new key for a new sign-up")
+                       {:kura/refusal :conflict :details details}))
+             recorded)))))))
 
 (defn record-later!
   "Records one later fact about the customer, as recorded on today: a plan change, a move of
@@ -159,14 +206,6 @@
                  ", without :customer")
             {:kura/refusal :invalid :fact fact}))
   (record! ledger today [(assoc fact :customer customer)]))
-
-(defn missing-scopes
-  "The scopes a caller holding `scopes` (strings) lacks to record the fact on today, as a sorted
-  set, empty when it may: \"ledger:write\" for any fact, and \"ledger:backdate\" too for one
-  reaching a day before today, its :from or, for a move, its :to. Reads no ledger."
-  [scopes {:keys [from to]} ^LocalDate today]
-  (let [backdated (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to])]
-    (into (sorted-set) (remove (set scopes)) (cond-> ["ledger:write"] backdated (conj "ledger:backdate")))))
 
 (def CustomerId
   "A customer id as the service makes it and as HTTP takes it: cus_ and a ULID, 26 characters

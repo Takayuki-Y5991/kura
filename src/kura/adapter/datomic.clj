@@ -3,7 +3,8 @@
   the ledger record. Reaches Datomic only through the `Api` protocol, which
   `kura.adapter.datomic-local` and `kura.adapter.datomic-pro` extend. A ledger is one connection
   to one database; which database is the bindings' business, never a query's."
-  (:require [clojure.set :as set]
+  (:require [clojure.edn]
+            [clojure.set :as set]
             [kura.port :as port])
   (:import (java.time LocalDate ZoneOffset)
            (java.util Date)
@@ -122,7 +123,15 @@
     :db/cardinality :db.cardinality/one}
    ;; The discount behind an issued amount, when one applied.
    {:db/ident :issued/discount :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   ;; issue 20: the idempotency key a customer was signed up under, if any, unique so that Datomic
+   ;; itself refuses a second customer under it, and what that sign-up sent, to compare a retry
+   ;; with: `request-string` of its plan and first day. Written once, with the sign-up.
+   {:db/ident :customer/sign-up-key :db/valueType :db.type/string
+    :db/cardinality :db.cardinality/one :db/unique :db.unique/value}
+   {:db/ident :customer/sign-up-request :db/valueType :db.type/string
     :db/cardinality :db.cardinality/one}])
+
 
 ;; shortcut: calendar dates are stored as UTC midnight, revisit when time zones matter
 (defn ->inst [^LocalDate date]
@@ -152,6 +161,15 @@
                            " the ledger records in date order, so record it on " last-on " or later")
                       {:recorded-on recorded-on :last-recorded last-on}))))
   (transact-data conn (conj (vec tx-data) {:db/id "datomic.tx" :db/txInstant (->inst recorded-on)})))
+
+(defn up-to-date!
+  "Gives the database the attributes of `schema` it lacks, by transacting the whole schema as
+  recorded on the date; asserting an attribute as it is changes nothing. A database that has
+  them all is left as it is, with no transaction. Returns the transaction's result, or nil."
+  [conn recorded-on]
+  (let [has (set (map first (q '[:find ?i :where [_ :db/ident ?i]] (db-of conn))))]
+    (when-not (every? (comp has :db/ident) schema)
+      (transact! conn recorded-on schema))))
 
 (defn- transact-issued!
   "Records a result of `owed/adjustment` as issued to the customer for the period starting
@@ -448,6 +466,25 @@
 (defonce ^:private locks (ConcurrentHashMap.))
 (defn- lock-of [conn] (.computeIfAbsent ^ConcurrentHashMap locks conn (reify Function (apply [_ _] (Object.)))))
 
+(defn- request-string
+  "What a sign-up sent, plan and first day, as stored: an edn vector of two strings, so any plan
+  name reads back as the same keyword."
+  [{:keys [plan from]}]
+  (pr-str [(subs (str plan) 1) (str from)]))
+
+(defn- request-of [s]
+  (let [[plan from] (clojure.edn/read-string s)] {:plan (keyword plan) :from (LocalDate/parse from)}))
+
+(defn- sign-up-under
+  "What was first recorded under the key, in the database as it is now: {:customer :details
+  :recorded-on}, or nil."
+  [conn k]
+  (when-let [[id request inst] (first (q '[:find ?id ?request ?inst :in $ ?k
+                                           :where [?c :customer/sign-up-key ?k ?tx] [?c :customer/id ?id]
+                                           [?c :customer/sign-up-request ?request] [?tx :db/txInstant ?inst]]
+                                         (db-of conn) k))]
+    {:customer id :details (request-of request) :recorded-on (->date inst)}))
+
 (defrecord DatomicLedger [conn]
   port/Ledger
   (knowledge [_ customer-id period-start known-on]
@@ -471,4 +508,15 @@
                  (as-known conn known-on) customer-id))))
   ;; both bindings hand out one connection per database (Local's client and Pro's peer cache it),
   ;; so every ledger of one database in this process shares the lock
-  (alone [_ f] (locking (lock-of conn) (f))))
+  (alone [_ f] (locking (lock-of conn) (f)))
+  (sign-up-under [_ k] (sign-up-under conn k))
+  (record-sign-up! [_ recorded-on {:keys [customer] :as fact} k details]
+    (try (transact! conn recorded-on (conj (vec (tx-data (db-of conn) fact))
+                                           {:db/id (str "customer " customer) :customer/sign-up-key k
+                                            :customer/sign-up-request (request-string details)}))
+         nil
+         ;; Datomic refuses a second customer under the key, as when another process recorded it
+         ;; first: what that one recorded is the answer, and the caller goes on as for a retry.
+         ;; shortcut: tried with two writers in one process only; a Pro peer in another process might
+         ;; not see the winner yet when it reads again, and the refusal would be a 500: sync first then
+         (catch Exception e (or (sign-up-under conn k) (throw e))))))

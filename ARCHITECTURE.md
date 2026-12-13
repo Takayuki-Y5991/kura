@@ -21,7 +21,7 @@ flowchart LR
   J -.JWKS, fetched on the first token and cached.-> I[OAuth 2.0 authorization server]
   W -->|client credentials grant| I
   A -->|plain maps| O[kura.core.owed]
-  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone| P{{kura.port}}
+  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!| P{{kura.port}}
   A -->|Tenants: tenant-names, open, create!| P
   P -.Ledger implemented by.-> M[kura.adapter.datomic: schema, readers, writes, Api, a lock per connection]
   P -.Tenants implemented by.-> L[kura.adapter.datomic-local]
@@ -79,12 +79,16 @@ old value. No query mentions recorded time.
   protocol, the fact shapes with the customer id rule (`Customer`), and the `Tenants` protocol (`tenant-names`, `open`,
   `create!`), which gives each tenant its ledger. `Ledger/alone` (issue 19) runs a
   function while no other `alone` call on the same ledger runs: how the core makes a
-  check against the record and the write that follows it one step.
+  check against the record and the write that follows it one step. `sign-up-under` and
+  `record-sign-up!` (issue 20) read and write a sign-up's idempotency key: the first reads
+  the ledger as it is now, not as known on a date; the second stores the sign-up, its key
+  and what was sent in one write.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
   on a date, common to both bindings: the ledger record, the schema, the readers, the
   writes and the `Api` protocol of five calls. Requires no Datomic library; it reaches
   Datomic only through `Api`. Knows nothing of tenants. Answers `alone` for both
-  bindings with a lock per connection, inside this process.
+  bindings with a lock per connection, inside this process. `up-to-date!` gives one
+  database the attributes of the schema it lacks (issue 20).
 - `kura.adapter.datomic-local`: the `Api` calls on Datomic Local's client API, and
   `Tenants` on an in-memory Local system. May require the client API.
 - `kura.adapter.datomic-pro`: the `Api` calls on Datomic Pro's peer API, and `Tenants`
@@ -297,7 +301,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: the `Ledger`
-  protocol of five operations (`alone` since issue 19), the shapes of the facts as closed maps, and since
+  protocol of seven operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20), the shapes of the facts as closed maps, and since
   issue 17 the `Tenants` protocol of three. Callers use `kura.core` only. Only the two
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
@@ -329,11 +333,11 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - No web interface and no payment processing. The one network service is the three
   routes of issues 16 to 19, opened by an access token that names one tenant and grants
   scopes: a read, a sign-up and a later fact about a customer. No TLS, no tenant-wide
-  rules or issuing over HTTP, no roles as named sets of scopes, no idempotency keys, no
-  tenant settings or catalogue.
+  rules or issuing over HTTP, no roles as named sets of scopes, no idempotency keys but
+  the sign-up's, no tenant settings or catalogue.
 - Not a tax-compliant billing system.
 
-## HTTP (issues 16 to 19)
+## HTTP (issues 16 to 20)
 
 Three routes, each answered from the ledger of the one tenant the caller's access token
 names; no path names a tenant (issue 19, under "Authentication" below):
@@ -353,7 +357,21 @@ JSON; an error is `{"error": "<plain message>"}`.
 - `POST /customers` signs a customer up (`core/sign-up!`). The body has the plan and
   the first day, nothing else: the server makes the id, `cus_` + ULID, and answers 201
   with `{"customer-id": "cus_...", "recorded-on": "YYYY-MM-DD"}`. No `Location` header:
-  no route reads a customer back as a whole.
+  no route reads a customer back as a whole. An optional `Idempotency-Key` header
+  (issue 20) names the sign-up, so a backend that lost the answer can send it again:
+  1 to 255 printable ASCII characters, the space included (400 otherwise). The adapter
+  checks that rule and hands the key to the core; it compares and remembers nothing. The
+  core, under `port/alone`, asks for what was first recorded under the key: nothing, and
+  it signs up as without a key and stores the key with the customer; the same plan and
+  first day as were first sent, and it answers 201 again with the first id and recorded
+  date, recording nothing; other details, and it refuses (409). The comparison is with
+  what was first sent, not with the ledger now, so a later correction of the plan does
+  not turn a late retry into a 409. A key belongs to one tenant: it is stored in the
+  tenant's database. Keys never expire. A retry needs `ledger:write` only: one sent
+  again after UTC midnight, whose first day is now before today, is still answered as the
+  first time (author, 2026-12-13); see "Scopes" for the order of the checks. The
+  header is a draft standard (IETF httpapi, "The Idempotency-Key HTTP Header Field"); its
+  other parts (422 for a missing key, 409 for a request in progress) are not followed.
 - `POST /customers/{customer-id}/facts` records one later fact about a customer on
   record (`core/record-later!`): a plan change `{"fact": "plan-change", "plan", "from"}`,
   a move `{"fact": "plan-change-moved", "from", "to"}`, a cancellation
@@ -387,13 +405,13 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 | Status | When |
 |---|---|
 | 200 | `GET .../owed`: the customer is on record as known on `known-on`. `POST .../facts`: the fact is recorded. |
-| 201 | `POST /customers`: the customer is signed up; the body names its new id. |
-| 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), `end` not after `start`, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a discount ending on or before its first day. |
+| 201 | `POST /customers`: the customer is signed up; the body names its new id. The same sign-up sent again under its `Idempotency-Key`: the same body, the first id and recorded date. |
+| 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), `end` not after `start`, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a discount ending on or before its first day. An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
 | 401 | No Bearer token, or one that is not good: malformed, unsigned or signed with another algorithm or key, from another issuer, for another audience, expired, or without a tenant claim that is one non-empty string. One message for a missing token and one for a bad one, which does not say which check failed; `WWW-Authenticate: Bearer`. |
-| 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today; the message names the missing scope and today. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
+| 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today; the message names the missing scope and today. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
 | 404 | The customer not on record: as known on `known-on` for a read, today for a later fact. An unknown path. |
 | 405 | A method the path does not answer. |
-| 409 | A fact that contradicts the record, with the core's message: a sign-up on a day the customer already has a plan change, a move of a plan change that is not on record or onto a day already taken, a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP the first cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. |
+| 409 | A fact that contradicts the record, with the core's message: a sign-up on a day the customer already has a plan change, a move of a plan change that is not on record or onto a day already taken, a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP the first cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. |
 | 413 | A body longer than 16384 bytes. |
 | 414 | A URI longer than Jetty takes. |
 | 500 | Anything thrown after start, an `Error` too, such as the storage going away, and an `ex-info` that is not one of the core's refusals. The message says only that the service failed; the exception and its stack trace go to stderr. |
@@ -622,8 +640,19 @@ missing, or not a string, grants nothing: such a token may still read. Two scope
 
 Reading needs no scope: any good token of the tenant reads, as in issue 18. The decision
 is `core/missing-scopes`, a pure function of the caller's scopes, the fact and today,
-which reads no ledger; the HTTP adapter asks it before it looks the tenant up, and
-answers 403 with the missing scope and today. `ledger:backdate` does not open issued
+which reads no ledger; the HTTP adapter asks it, through `core/check-scopes!`, before it
+looks the tenant up, and answers 403 with the missing scope and today. One exception
+(issue 20 follow-up, author, 2026-12-13): a sign-up under an `Idempotency-Key` that was
+already recorded is answered as the first time even when its first day is now before
+today, or a retry across UTC midnight would be 403. So for `POST /customers` with a key
+the order is: the token (401); the body and the key's rule (400); `ledger:write` (403),
+still before any storage call; the key looked up, under `port/alone`: recorded with the
+same details, 201 with the first id and date, with other details, 409, neither asking
+`ledger:backdate`; not recorded, the full check (`ledger:backdate` for a first day before
+today, 403) and then the sign-up. `missing-scopes` stays pure: given a key, it leaves a
+sign-up's backdate out, and `core/sign-up!`, which reads the key, asks the full check
+before it records a new customer. A tenant that does not exist is 403 after the scope
+check, as before. Without a key nothing changes. `ledger:backdate` does not open issued
 periods: a fact that would change one is still 409, whatever the scopes, because that
 rule reads the record and lives with the billing rules. A fact whose date does not read
 as one is judged not backdated and is then refused as malformed (400).
@@ -638,6 +667,47 @@ scopes as a list under `scp`; `STRATEGIES_JWT_SCOPE_CLAIM: string` in
 configuration schema inside the v26.2.0 binary and tried on 2026-12-13: the token
 carried `"scope": "ledger:write ledger:backdate"` and no `scp`). The token hook does
 not change for scopes.
+
+## How a schema change reaches every tenant (issue 20)
+
+When a store starts (`ig/init-key` of `kura.adapter.datomic-local/tenants` and
+`kura.adapter.datomic-pro/tenants`), it lists its tenants and gives each database the
+attributes of the current schema it lacks: `datomic/up-to-date!` transacts the whole
+schema, recorded on the UTC day of the start, once per database that lacks an
+attribute. A database that has them all gets no transaction, so a restart costs a query
+per tenant. A tenant created later is created with the current schema.
+
+The first change is issue 20's: two attributes on the customer entity, written once,
+with the sign-up. `:customer/sign-up-key`, a string, `:db.unique/value`, the key the
+customer was signed up under; and `:customer/sign-up-request`, a string, what that
+sign-up sent: its plan and first day as an edn vector of two strings, such as
+`["basic" "2026-12-13"]`. A retry is compared with this, not with the customer's plan
+now. `port/Fact` and `kura.core.owed` did not change.
+
+- Why at start, and why in the bindings: the change must be in before a request could
+  use it, and the start is the one moment every process passes. It lives where the
+  tenants are known: `kura.adapter.datomic` may not know tenants, and the bindings'
+  start is the store's start, so the tests, which start only the store, get it too. A
+  separate Integrant key would be a second part with the store's purpose.
+- Why the date of the start: a recorded date may not go back, and the first schema is
+  recorded on 2026-01-01; a database's latest date is at most today.
+- Asserting an attribute as it is changes nothing: tried on Local and Pro
+  (`asserting-the-schema-again-changes-nothing`: the transaction holds only its own
+  instant). The upgrade asserts nothing about the attributes that were there
+  (`an-upgrade-recorded-on-a-day-hides-nothing-recorded-that-day`).
+- The upgrade is stamped with a day's midnight, like every fact recorded that day. As
+  of any earlier day it is not there, so what was known before is unchanged. As of that
+  day, Datomic keeps every transaction stamped with the instant: a fact recorded the
+  same day after the upgrade, and a sign-up under a key, are both known that day, and
+  so is everything recorded that day before it. Checked on Local and Pro by the same
+  test and by `a-tenant-made-before-the-key-takes-keys-once-a-store-starts`, and on
+  Pro against a database made by `docker/durability.sh` before the change (2026-12-13).
+- Limits. Only additions: an attribute removed, renamed or with another type needs its
+  own means. Two processes starting at once may both transact the schema, harmless
+  since it changes nothing. A tenant created by an older process after a newer one
+  started gets the older schema until the next start. Starting takes one query per
+  tenant, and the first start after a change one transaction per tenant; fine for tens
+  of tenants, to revisit for thousands.
 
 ## Critical points
 
@@ -723,8 +793,8 @@ not change for scopes.
 - Entity ids are not exposed over HTTP. If a route ever takes one, a public
   identifier is needed first, not Datomic's.
 - Not handled over HTTP yet: tenant-wide rules (price, tax rate, policy, rounding);
-  issuing (`issue!`); idempotency keys, so a sign-up retried after a lost answer makes
-  a second customer; roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
+  issuing (`issue!`); idempotency keys for later facts (a later fact sent again is
+  recorded again, harmless for its natural key but not for a move); roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
   document; a request log; listing customers or reading a customer's facts back.
 - The verifier decides who reads and writes which ledger. What it accepts: RS256 signatures by a
   key in the configured issuer's JWKS, that exact issuer, the configured audience among
@@ -770,9 +840,18 @@ not change for scopes.
   `create-database` answers true whether or not the database existed, so the lock is
   also what keeps a second creator from recording the schema again. Checked on both by
   `a-tenant-is-never-listed-before-its-schema-is-in`.
-- A schema change must be applied to every tenant's database. The means (at start, on
-  first use, or by a command) is not chosen; the schema has not changed since tenants
-  were built.
+- A schema change reaches every tenant's database when a store starts (issue 20; see
+  "How a schema change reaches every tenant"). An upgrade that removes or changes an
+  attribute is not covered: only additions are.
+- A sign-up's idempotency key is unique in Datomic (`:db.unique/value`), so two
+  customers under one key cannot both be stored, whatever the lock. Within one process
+  the lock keeps a retry from reaching the write; a writer that the lock does not hold
+  back, another process, gets Datomic's refusal, and `record-sign-up!` reads again and
+  answers with what the other recorded, so the caller goes on as for a retry. Checked by
+  `a-sign-up-sent-twice-at-once-under-one-key-is-one-customer` (fails without both the
+  lock and the unique key: two customers) and `a-key-taken-by-another-writer-is-found-not-doubled`.
+  Not tried with two JVMs: a Pro peer in another process might not see the winner yet
+  when it reads again, and its refusal would then be a 500.
 - A JVM that calls `shutdown-agents` before it exits would refuse the futures the Pro
   peer deletes through; the shutdown hook in `kura.system` gives Clojure a new pool
   first, so fresh databases are still deleted.

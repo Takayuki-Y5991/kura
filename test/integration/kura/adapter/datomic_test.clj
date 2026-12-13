@@ -167,3 +167,95 @@
         (is (not (str/includes? (str (printed e) err) password)))
         (when pro?
           (is (str/includes? (ex-message e) "not a name?password=<hidden>") "the rest of the message is kept"))))))
+
+;; issue 20: the schema change, and the key's own refusal
+
+(def ^:private key-attributes #{:customer/sign-up-key :customer/sign-up-request})
+(def ^:private schema-before-issue-20 (vec (remove (comp key-attributes :db/ident) datomic/schema)))
+
+(defn- ident-ids [conn idents]
+  (set (map first (datomic/q* (datomic/db-of conn) '[:find ?e :in $ [?i ...] :where [?e :db/ident ?i]] [idents]))))
+
+(defn- old-tenant
+  "A tenant of the store made with the schema of before issue 20, holding S1 of `kura.slice-test` for c1."
+  [tenants]
+  (doto (with-redefs [datomic/schema schema-before-issue-20] (core/create-tenant! tenants "old"))
+    (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                                       {:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}
+                                       {:fact :tax-rate :percent 10 :from (date "2026-01-01")}])
+    (core/record! (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan :basic :from (date "2026-10-01")}])
+    (core/record! (date "2026-11-10") [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-15")}])))
+
+(def ^:private known-on ["2026-09-30" "2026-10-01" "2026-11-09" "2026-11-10" "2026-11-14"])
+(defn- what-it-knew [ledger] (mapv #(port/knowledge ledger "c1" (date "2026-10-01") (date %)) known-on))
+
+(defn- counter [] (let [n (atom 0)] #(format "cus_01JF3R%020d" (swap! n inc))))
+
+(deftest asserting-the-schema-again-changes-nothing
+  (let [conn (:conn (system/ledger))
+        result (datomic/transact! conn (date "2026-02-01") datomic/schema)]
+    (is (= 1 (count (:tx-data result))) "only the transaction's own instant")
+    (is (nil? (datomic/up-to-date! conn (date "2026-02-02"))) "and a database that has it all is left alone")))
+
+(deftest a-tenant-made-before-the-key-takes-keys-once-a-store-starts
+  (let [store (system/tenants)
+        before (old-tenant store)
+        knew (what-it-knew before)
+        today (java.time.LocalDate/now java.time.ZoneOffset/UTC)]
+    (testing "before the start, its database has no key attributes, and a sign-up under a key fails"
+      (is (empty? (ident-ids (:conn before) key-attributes)))
+      (is (thrown? Exception (core/sign-up! before today (counter) {:plan :basic :from today} "k1" #{"ledger:write" "ledger:backdate"}))))
+    ;; a store started on the same storage, as the service is after an upgrade
+    (let [started (system/tenants {:prefix (:prefix store)})
+          ledger (core/ledger-of started "old")]
+      (testing "the start gave it the attributes, in one transaction recorded on the UTC day of the start"
+        (is (= 2 (count (ident-ids (:conn ledger) key-attributes))))
+        (is (= [[1]] (datomic/q* (datomic/db-of (:conn ledger)) '[:find (count ?t) :in $ ?i :where [?t :db/txInstant ?i]]
+                                 [(datomic/->inst today)]))))
+      (testing "what it knew on every date before is the same"
+        (is (= knew (what-it-knew ledger))))
+      (testing "it takes a key: the same sign-up sent again is the same customer"
+        (let [new-id (counter)
+              first-time (core/sign-up! ledger today new-id {:plan :basic :from today} "k1" #{"ledger:write" "ledger:backdate"})]
+          (is (= first-time (core/sign-up! ledger today new-id {:plan :basic :from today} "k1" #{"ledger:write" "ledger:backdate"})))
+          (is (core/on-record? ledger (:customer-id first-time) today) "a sign-up recorded on the day of the upgrade is known that day")))
+      (testing "another start transacts nothing more"
+        (system/tenants {:prefix (:prefix store)})
+        (is (= [[2]] (datomic/q* (datomic/db-of (:conn ledger)) '[:find (count ?t) :in $ ?i :where [?t :db/txInstant ?i]]
+                                 [(datomic/->inst today)]))
+            "the upgrade and the sign-up")))))
+
+(deftest an-upgrade-recorded-on-a-day-hides-nothing-recorded-that-day
+  ;; Datomic, asked as of an instant, keeps only the first transaction stamped with it; the
+  ;; upgrade is stamped with a day's midnight, like the facts recorded that day after it
+  (let [ledger (old-tenant (system/tenants))
+        knew (what-it-knew ledger)
+        conn (:conn ledger)
+        old-ids (ident-ids conn (map :db/ident schema-before-issue-20))
+        result (datomic/up-to-date! conn (date "2026-11-15"))]
+    (testing "the upgrade asserts nothing about the attributes that were there"
+      (is (seq (:tx-data result)))
+      (is (not-any? old-ids (map :e (:tx-data result)))))
+    (core/record! ledger (date "2026-11-15") [{:fact :plan-change :customer "c1" :plan :basic :from (date "2026-11-01")}])
+    (let [{:keys [customer-id]} (core/sign-up! ledger (date "2026-11-15") (counter) {:plan :pro :from (date "2026-11-15")} "k1" #{"ledger:write" "ledger:backdate"})]
+      (core/record! ledger (date "2026-11-16") [{:fact :cancellation :customer "c1" :from (date "2026-12-01") :reason :customer-request}])
+      (testing "as known on the day of the upgrade, once a later day is recorded: both of that day's recordings"
+        (is (= [(date "2026-10-01") (date "2026-10-15") (date "2026-11-01")]
+               (sort (map :from (:changes (port/knowledge ledger "c1" (date "2026-11-01") (date "2026-11-15")))))))
+        (is (core/on-record? ledger customer-id (date "2026-11-15"))))
+      (testing "as known before it, the same as before the upgrade"
+        (is (= knew (what-it-knew ledger)))))))
+
+(deftest a-key-taken-by-another-writer-is-found-not-doubled
+  ;; as when another process records under the key between this one's question and its write:
+  ;; the port's write, asked directly, bypasses the core and its lock
+  (let [ledger (system/ledger)
+        today (date "2026-10-01")
+        sign-up #(hash-map :fact :sign-up :customer % :plan :basic :from today)]
+    (core/record! ledger (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}])
+    (is (nil? (port/record-sign-up! ledger today (sign-up "cus_01JF3R00000000000000000001") "k1" {:plan :basic :from today})))
+    (is (= {:customer "cus_01JF3R00000000000000000001" :details {:plan :basic :from today} :recorded-on today}
+           (port/record-sign-up! ledger today (sign-up "cus_01JF3R00000000000000000002") "k1" {:plan :basic :from today})))
+    (is (not (core/on-record? ledger "cus_01JF3R00000000000000000002" today)) "the second customer is not recorded")
+    (is (= (port/sign-up-under ledger "k1")
+           {:customer "cus_01JF3R00000000000000000001" :details {:plan :basic :from today} :recorded-on today}))))

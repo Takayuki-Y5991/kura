@@ -6,7 +6,7 @@
             [integrant.core :as ig]
             [kura.adapter.datomic :as datomic]
             [kura.port :as port])
-  (:import (java.time LocalDate)))
+  (:import (java.time LocalDate ZoneOffset)))
 
 ;; the client API is the default: its connection and database types are internal to Datomic Local
 (extend-protocol datomic/Api
@@ -38,8 +38,20 @@
         (datomic/transact! (:conn (port/open this tenant)) (LocalDate/of 2026 1 1) datomic/schema))
       (port/open this tenant))))
 
-;; a new prefix for each system, so each test has tenants of its own; no halt-key!: an in-memory
-;; database ends with the JVM
-(defmethod ig/init-key ::tenants [_ _]
-  (->Tenants (d/client {:server-type :datomic-local :system "kura" :storage-dir :mem})
-             (str "kura-" (random-uuid) "-")))
+;; issue 20: a schema change reaches every tenant's database when a store starts: each is given
+;; the attributes it lacks, recorded on the UTC day of the start, since the recorded date may not
+;; go back. A tenant created later, here or by another process, is created with the current schema.
+(defn- up-to-date!
+  "The tenants, every one of whose databases has the current schema."
+  [tenants]
+  (let [today (LocalDate/now ZoneOffset/UTC)]
+    (doseq [tenant (port/tenant-names tenants)]
+      (datomic/up-to-date! (:conn (port/open tenants tenant)) today)))
+  tenants)
+
+;; a new prefix for each system, so each test has tenants of its own, unless :prefix names one, as
+;; a test of a store made earlier in this JVM does; no halt-key!: an in-memory database ends with the JVM
+(defmethod ig/init-key ::tenants [_ {:keys [prefix]}]
+  (up-to-date!
+   (->Tenants (d/client {:server-type :datomic-local :system "kura" :storage-dir :mem})
+              (or prefix (str "kura-" (random-uuid) "-")))))

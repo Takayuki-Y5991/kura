@@ -436,14 +436,14 @@
         refused (fn [scope path body] (status+error (post handler scope path body)))]
     (testing "ledger:write for any fact"
       (doseq [scope ["" "ledger:read" "ledger:backdate" "ledger:writer"]]
-        (is (= [403 (str "the access token lacks the scope ledger:write to record this fact on " today)]
+        (is (= [403 (str "the caller lacks the scope ledger:write to record this fact on " today)]
                (refused scope "/customers" {:plan "basic" :from today}))
             scope)
         (is (= 403 (first (refused scope (facts-of c1) {:fact "cancellation" :from "2026-12-01" :reason "customer-request"}))))))
     (testing "ledger:backdate as well for a fact reaching before today, a move's :to too"
-      (is (= [403 (str "the access token lacks the scope ledger:backdate to record this fact on " today)]
+      (is (= [403 (str "the caller lacks the scope ledger:backdate to record this fact on " today)]
              (refused writer "/customers" {:plan "basic" :from "2026-11-19"})))
-      (is (= [403 (str "the access token lacks the scope ledger:backdate and ledger:write to record this fact on " today)]
+      (is (= [403 (str "the caller lacks the scope ledger:backdate and ledger:write to record this fact on " today)]
              (refused "" (facts-of c1) {:fact "discount" :percent 10 :from "2026-11-01" :until "2026-12-01"})))
       (is (= 403 (first (refused writer (facts-of c1) {:fact "plan-change-moved" :from "2026-12-01" :to "2026-11-01"})))))
     (is (zero? @asked))))
@@ -511,3 +511,115 @@
                                                  {:plan "pro" :from "2026-10-01"}))]
         (is (= 409 status))
         (is (re-find #"already has a plan change from 2026-10-01" message))))))
+
+;; issue 20: a sign-up sent again under an Idempotency-Key
+
+(defn- sign-up-with
+  "The answer to a sign-up of the body with the Idempotency-Key, if any, as the tenant's caller with
+  the scope given."
+  [handler {:keys [tenant scope key] :or {tenant "birch" scope writer}} body]
+  (answer handler (cond-> {:request-method :post :uri "/customers"
+                           :headers {"authorization" (str "Bearer " (jwt-test/token tenant scope))}
+                           :body (body-of body)}
+                    key (assoc-in [:headers "idempotency-key"] key))))
+
+(defn- counted-ids
+  "A generator of ids cus_01JF3R00000000000000000001, ...02 and so on."
+  []
+  (let [n (atom 0)] #(format "cus_01JF3R%020d" (swap! n inc))))
+(defn- nth-id [n] (format "cus_01JF3R%020d" n))
+
+(deftest a-sign-up-sent-again-under-its-key-is-answered-as-the-first-time
+  (let [tenants (story)
+        handler (handler-of tenants {:new-id (counted-ids)})
+        basic {:plan "basic" :from today}
+        first-time (sign-up-with handler {:key "order-42"} basic)
+        ledger (core/ledger-of tenants "birch")]
+    (is (= 201 (:status first-time)))
+    (is (= {:customer-id (nth-id 1) :recorded-on today} (:body first-time)))
+    (testing "201 again, with the same id and recorded date"
+      (is (= first-time (sign-up-with handler {:key "order-42"} basic))))
+    (testing "one customer: the id made for the second is not on record"
+      (is (core/on-record? ledger (nth-id 1) (date today)))
+      (is (not (core/on-record? ledger (nth-id 2) (date today)))))
+    (testing "the next UTC day too, with the first day's date, though its first day is now before today"
+      (let [tomorrow (handler-of tenants {:new-id (counted-ids) :clock (clock-at "2026-11-21T00:00:01Z")})]
+        (is (= first-time (sign-up-with tomorrow {:key "order-42"} basic)) "ledger:write alone")
+        (is (= first-time (sign-up-with tomorrow {:key "order-42" :scope backdater} basic)))))))
+
+(deftest the-same-key-with-another-sign-up-is-409-and-records-nothing
+  (let [tenants (story)
+        handler (handler-of tenants {:new-id (counted-ids)})
+        ledger (core/ledger-of tenants "birch")]
+    (sign-up-with handler {:key "order-42"} {:plan "basic" :from today})
+    (doseq [[n other] [[2 {:plan "pro" :from today}] [3 {:plan "basic" :from "2026-11-21"}]]]
+      (let [{:keys [status body]} (sign-up-with handler {:key "order-42"} other)]
+        (is (= 409 status) (pr-str other))
+        (is (re-find #"the idempotency key was used for another sign-up, \{:plan :basic, :from 2026-11-20\}" (:error body)))
+        (is (not (core/on-record? ledger (nth-id n) (date "2026-11-21"))) "nothing recorded")))))
+
+(deftest a-retry-is-compared-with-what-was-first-sent-not-with-the-ledger-now
+  (let [handler (handler-of (story) {:new-id (counted-ids)})
+        basic {:plan "basic" :from today}
+        first-time (sign-up-with handler {:key "order-42"} basic)
+        id (get-in first-time [:body :customer-id])]
+    ;; the plan of the sign-up corrected: a plan change with its natural key
+    (is (= 200 (:status (post handler writer (facts-of id) {:fact "plan-change" :plan "pro" :from today}))))
+    (is (= [["pro" 30]] (owed-lines handler id today "2026-12-20")))
+    (testing "a late retry of the original sign-up is still the first answer, and the correction stands"
+      (is (= first-time (sign-up-with handler {:key "order-42"} basic)))
+      (is (= [["pro" 30]] (owed-lines handler id today "2026-12-20"))))))
+
+(deftest a-key-belongs-to-one-tenant
+  (let [handler (handler-of (with-acme (story)) {:new-id (counted-ids)})
+        birch (sign-up-with handler {:key "order-42"} {:plan "basic" :from today})
+        acme (sign-up-with handler {:tenant "acme" :key "order-42"} {:plan "pro" :from today})]
+    (is (= [201 201] (map :status [birch acme])))
+    (is (= [(nth-id 1) (nth-id 2)] (map (comp :customer-id :body) [birch acme])) "a new sign-up under acme")))
+
+(deftest the-key-is-optional-and-follows-its-rule
+  (let [tenants (story)
+        handler (handler-of tenants {:new-id (counted-ids)})
+        basic {:plan "basic" :from today}]
+    (testing "without it, each sign-up is a new customer, as in issue 19"
+      (is (= [(nth-id 1) (nth-id 2)] (map #(get-in (sign-up-with handler {} %) [:body :customer-id]) [basic basic]))))
+    (testing "1 to 255 printable ASCII characters, a space too"
+      (doseq [key ["a" "order 42" "~!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}" (apply str (repeat 255 "k"))]]
+        (is (= 201 (:status (sign-up-with handler {:key key} basic))) key)))
+    (testing "anything else is 400, before any storage call"
+      (let [asked (atom 0)
+            counted (handler-of (counting tenants asked))]
+        (doseq [key ["" (apply str (repeat 256 "k")) "ключ" "order\t42" "order\u000042" "café"]]
+          (is (= [400 "the Idempotency-Key header should be 1 to 255 printable ASCII characters"]
+                 (status+error (sign-up-with counted {:key key} basic)))
+              (pr-str key)))
+        (is (zero? @asked))))))
+
+(deftest a-key-spares-the-backdate-scope-only-for-a-sign-up-already-recorded
+  ;; author, 2026-12-13: a retry across UTC midnight is answered as the first time
+  (let [tenants (story)
+        new-id (counted-ids)
+        tomorrow (handler-of tenants {:new-id new-id :clock (clock-at "2026-11-21T00:00:01Z")})
+        ledger (core/ledger-of tenants "birch")
+        first-time (sign-up-with (handler-of tenants {:new-id new-id}) {:key "order-42"} {:plan "basic" :from today})]
+    (testing "a new sign-up reaching before today under an unused key still needs ledger:backdate, and records nothing"
+      (is (= [403 "the caller lacks the scope ledger:backdate to record this fact on 2026-11-21"]
+             (status+error (sign-up-with tomorrow {:key "order-43"} {:plan "basic" :from today}))))
+      (is (= (nth-id 1) (get-in first-time [:body :customer-id])))
+      (is (not (core/on-record? ledger (nth-id 2) (date "2026-11-21"))))
+      (is (nil? (port/sign-up-under ledger "order-43")) "the key stays unused"))
+    (testing "other details under a used key are 409 for a caller without ledger:backdate"
+      (is (= 409 (:status (sign-up-with tomorrow {:key "order-42"} {:plan "pro" :from today}))))
+      (is (= 409 (:status (sign-up-with tomorrow {:key "order-42"} {:plan "basic" :from "2026-11-19"})))))
+    (testing "the retry itself is the first answer"
+      (is (= first-time (sign-up-with tomorrow {:key "order-42"} {:plan "basic" :from today}))))
+    (testing "without ledger:write, 403 before any storage call, key or not"
+      (let [asked (atom 0)
+            counted (handler-of (counting tenants asked) {:clock (clock-at "2026-11-21T00:00:01Z")})]
+        (doseq [key ["order-42" "order-44" nil]]
+          (is (= [403 "the caller lacks the scope ledger:write to record this fact on 2026-11-21"]
+                 (status+error (sign-up-with counted {:key key :scope "ledger:backdate"} {:plan "basic" :from "2026-11-21"})))
+              (pr-str key)))
+        (is (zero? @asked))))
+    (testing "a tenant that does not exist is 403, key or not"
+      (is (= 403 (:status (sign-up-with tomorrow {:tenant "nowhere" :key "order-42"} {:plan "basic" :from "2026-11-21"})))))))

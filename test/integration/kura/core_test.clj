@@ -208,7 +208,9 @@
     (record! [_ on facts] (port/record! ledger on facts))
     (record-issued! [_ on c s a] (port/record-issued! ledger on c s a))
     (issued-periods [_ c k] (port/issued-periods ledger c k))
-    (alone [_ f] (port/alone ledger f))))
+    (alone [_ f] (port/alone ledger f))
+    (sign-up-under [_ k] (Thread/sleep 200) (port/sign-up-under ledger k))
+    (record-sign-up! [_ on fact k details] (port/record-sign-up! ledger on fact k details))))
 
 (deftest two-writers-at-once-cannot-both-pass-a-check-only-one-should-pass
   ;; two moves onto one free day: each alone is taken; together, the second must find the day taken
@@ -226,3 +228,16 @@
     (is (= 2 (count (set (map :from (:changes (port/knowledge base "c1" (date "2026-10-01") (date "2026-10-02"))))))) "no day holds two plan changes")
     (testing "two opens of one tenant are one ledger"
       (is (= (core/ledger-of tenants "ab") (core/ledger-of tenants "ab"))))))
+
+(deftest a-sign-up-sent-twice-at-once-under-one-key-is-one-customer
+  ;; each request opens the tenant apart; the question for the key is slow, so both ask before either writes
+  (let [tenants (doto (system/tenants) (core/create-tenant! "ab"))
+        today (date "2026-10-01")
+        n (atom 0)
+        new-id #(format "cus_01JF3R%020d" (swap! n inc))
+        send #(future (core/sign-up! (slow (core/ledger-of tenants "ab")) today new-id {:plan :basic :from today} "k1" #{"ledger:write" "ledger:backdate"}))
+        answers (mapv deref [(send) (send)])
+        ledger (core/ledger-of tenants "ab")]
+    (is (apply = answers) "the same answer to both")
+    (is (= 1 (count (filter #(core/on-record? ledger % today) ["cus_01JF3R00000000000000000001" "cus_01JF3R00000000000000000002"])))
+        "one customer of the two ids made")))

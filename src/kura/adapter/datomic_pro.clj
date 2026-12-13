@@ -12,7 +12,7 @@
            (datomic Connection Database)
            (java.io IOException PrintWriter StringWriter)
            (java.net InetSocketAddress Socket)
-           (java.time LocalDate)
+           (java.time LocalDate ZoneOffset)
            (java.util.concurrent ExecutionException)))
 
 (def ^:private password-in-uri #"(?<=password=)[^&\s\"]+")
@@ -94,6 +94,17 @@
                               " development: docker compose -f docker/compose.yaml up -d")
                          {:host host :port port} e)))))
 
+;; issue 20: a schema change reaches every tenant's database when a store starts: each is given
+;; the attributes it lacks, recorded on the UTC day of the start, since the recorded date may not
+;; go back. A tenant created later, here or by another process, is created with the current schema.
+(defn- up-to-date!
+  "The tenants, every one of whose databases has the current schema."
+  [tenants]
+  (let [today (LocalDate/now ZoneOffset/UTC)]
+    (doseq [tenant (port/tenant-names tenants)]
+      (datomic/up-to-date! (:conn (port/open tenants tenant)) today)))
+  tenants)
+
 ;; :prefix starts the name of every tenant's database; :fresh makes a new one, kura-<uuid>-, whose
 ;; databases are deleted when the system halts. :password is a char array (kura.system's
 ;; #kura/secret and #kura/secret-from-env), never a string, so it is never printed.
@@ -106,8 +117,9 @@
     (throw (ex-info ":prefix should neither start nor be the start of \"creating-\", which begins a tenant's database name until its schema is in" {})))
   (check-reachable host port)
   (let [fresh? (= :fresh prefix)]
-    (cond-> (->Tenants host port password (if fresh? (str "kura-" (random-uuid) "-") prefix))
-      fresh? (assoc ::delete-on-halt true))))
+    (up-to-date!
+     (cond-> (->Tenants host port password (if fresh? (str "kura-" (random-uuid) "-") prefix))
+       fresh? (assoc ::delete-on-halt true)))))
 
 (defmethod ig/halt-key! ::tenants [_ {:keys [prefix] :as tenants}]
   (when (::delete-on-halt tenants)

@@ -22,7 +22,16 @@
   ;; could both pass a check only one should pass
   (alone [ledger f]
     "Calls f, a function of no arguments, while no other `alone` call on the same ledger runs,
-    and returns what it returns. Two ledgers of the same tenant opened apart are the same ledger."))
+    and returns what it returns. Two ledgers of the same tenant opened apart are the same ledger.")
+  ;; issue 20: a sign-up sent again under the same idempotency key finds the first
+  (sign-up-under [ledger key]
+    "What was first recorded under the idempotency key, read from the ledger as it is now, not
+    as known on a date: {:customer the id, :details {:plan :from} as first sent, :recorded-on},
+    or nil.")
+  (record-sign-up! [ledger recorded-on fact key details]
+    "Stores the :sign-up fact as recorded on the date, with the key and what was sent (`details`,
+    {:plan :from}), in one write. Returns nil, or, when the key turns out to be taken already, as
+    by another process, what was recorded under it (as `sign-up-under`), storing nothing."))
 
 (defprotocol Tenants
   "The tenants of one service, each with a ledger of its own that no other tenant's question

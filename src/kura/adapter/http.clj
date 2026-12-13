@@ -138,30 +138,39 @@
           (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on)))))))
 
 (defn- recording
-  "Records with `record` (a function of the ledger and today) when the caller's scopes allow the
-  fact today, read from the clock; else 403, before any storage call."
-  [{:keys [tenants ^Clock clock]} {{:keys [scopes] :as caller} ::caller} fact record]
+  "Records with `record` (a function of the ledger, today, read from the clock, and the caller's
+  scopes) when the caller's scopes allow the fact today, under the idempotency key if any; else
+  403, before any storage call."
+  [{:keys [tenants ^Clock clock]} {{:keys [scopes] :as caller} ::caller} fact key record]
   (let [today (LocalDate/now clock)]
-    (if-let [missing (seq (core/missing-scopes scopes fact today))]
-      (refuse 403 (str "the access token lacks the scope " (str/join " and " missing) " to record this fact on " today))
-      (with-ledger tenants caller #(record % today)))))
+    (core/check-scopes! scopes fact today key)
+    (with-ledger tenants caller #(record % today scopes))))
 
-(defn- sign-up [{:keys [new-id] :as opts} {:keys [body-params] :as request}]
-  (let [details (fact-of body-params)]
-    (recording opts request (assoc details :fact :sign-up)
-               (fn [ledger today] (respond 201 {:customer-id (core/sign-up! ledger today new-id details)
-                                                :recorded-on today})))))
+(def ^:private idempotency-key?
+  "An Idempotency-Key header's rule: 1 to 255 printable ASCII characters, the space included."
+  (partial re-matches #"[\x20-\x7E]{1,255}"))
+
+(defn- sign-up
+  "A sign-up, with the Idempotency-Key header, if any, handed to the core as it came: the core
+  decides what a key sent again means."
+  [{:keys [new-id] :as opts} {:keys [body-params headers] :as request}]
+  (let [details (fact-of body-params)
+        key (get headers "idempotency-key")]
+    (if (and key (not (idempotency-key? key)))
+      (refuse 400 "the Idempotency-Key header should be 1 to 255 printable ASCII characters")
+      (recording opts request (assoc details :fact :sign-up) key
+                 (fn [ledger today scopes] (respond 201 (core/sign-up! ledger today new-id details key scopes)))))))
 
 (defn- record-fact [opts {{{:keys [customer-id]} :path} :parameters :keys [body-params] :as request}]
   (let [fact (fact-of body-params)]
-    (recording opts request fact
-               (fn [ledger today]
+    (recording opts request fact nil
+               (fn [ledger today _]
                  (core/record-later! ledger today customer-id fact)
                  (respond 200 {:recorded-on today :fact (assoc fact :customer customer-id)})))))
 
 (def ^:private refused-as
   "The status of each kind of refusal from the core."
-  {:invalid 400 :not-found 404 :conflict 409})
+  {:invalid 400 :forbidden 403 :not-found 404 :conflict 409})
 
 (defn- errors
   "A parameter the coercion refused, as 400 with each parameter named; a refusal from the core

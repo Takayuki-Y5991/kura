@@ -73,9 +73,20 @@ echo "$writer" | jq -cR "$claims | {tenant, scope, aud, iss}"
 # {"tenant":"acme","scope":"ledger:write","aud":["kura"],"iss":"http://localhost:4444/"}
 
 today=$(date -u +%F); next=$(date -u -d "$today +1 month" +%F)   # the service's today is UTC's
-id=$(curl -s -H "Authorization: Bearer $writer" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" \
-  http://localhost:8080/customers | jq -r '."customer-id"'); echo "$id"
-# cus_01M9PGC4NVKN45Q93FKBZVD578   (HTTP 201: {"customer-id":"cus_...","recorded-on":"2026-12-13"})
+# a sign-up under an Idempotency-Key, the backend's own name for this sign-up, so that it can
+# be sent again when the answer is lost
+key="signup-$(date +%s)"
+signup() { curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $writer" -H "Idempotency-Key: $key" \
+  -d "$1" http://localhost:8080/customers; }
+signup "{\"plan\":\"basic\",\"from\":\"$today\"}"
+# {"customer-id":"cus_01M9PGC4NVKN45Q93FKBZVD578","recorded-on":"2026-12-13"} (HTTP 201)
+signup "{\"plan\":\"basic\",\"from\":\"$today\"}"   # sent again: the same customer
+# {"customer-id":"cus_01M9PGC4NVKN45Q93FKBZVD578","recorded-on":"2026-12-13"} (HTTP 201)
+signup "{\"plan\":\"pro\",\"from\":\"$today\"}"     # the same key for another sign-up
+# {"error":"Refused {:plan :pro, :from 2026-12-13}: the idempotency key was used for another sign-up, {:plan :basic, :from 2026-12-13}; send a new key for a new sign-up"} (HTTP 409)
+id=$(curl -s -H "Authorization: Bearer $writer" -H "Idempotency-Key: $key" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" \
+  http://localhost:8080/customers | jq -r '."customer-id"'); echo "$id"   # once more, to keep the id
+# cus_01M9PGC4NVKN45Q93FKBZVD578
 owed="customers/$id/owed?start=$today&end=$next&known-on=$today"
 curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
 # {"subtotal":3100,"tax":310,"total":3410,"action":"charge",...}
@@ -88,13 +99,13 @@ curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
 # a token without ledger:write reads but does not record
 curl -i -H "Authorization: Bearer $reader" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers
 # HTTP/1.1 403 Forbidden
-# {"error":"the access token lacks the scope ledger:write to record this fact on 2026-12-13"}
+# {"error":"the caller lacks the scope ledger:write to record this fact on 2026-12-13"}
 # a fact reaching before today needs ledger:backdate as well
 yesterday=$(date -u -d yesterday +%F)
 curl -i -H "Authorization: Bearer $writer" -d "{\"fact\":\"cancellation\",\"from\":\"$yesterday\",\"reason\":\"customer-request\"}" \
   "http://localhost:8080/customers/$id/facts"
 # HTTP/1.1 403 Forbidden
-# {"error":"the access token lacks the scope ledger:backdate to record this fact on 2026-12-13"}
+# {"error":"the caller lacks the scope ledger:backdate to record this fact on 2026-12-13"}
 # a fact that contradicts the record: acme's demo customer has July to October issued
 curl -i -H "Authorization: Bearer $backdater" \
   -d '{"fact":"cancellation","from":"2026-07-01","reason":"customer-request"}' \
@@ -121,7 +132,9 @@ docker exec kura-hydra wget -q -O- --post-data '{}' http://host.docker.internal:
 The service's day is UTC: every write is recorded on today in UTC, by the server's
 clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
 Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged in
-UTC. A move needs it when either its `from` or its `to` is before today. A body is a JSON
+UTC. A move needs it when either its `from` or its `to` is before today. A sign-up sent again
+under its `Idempotency-Key` needs only `ledger:write`, even once its first day is before
+today. A body is a JSON
 object of at most 16,384 bytes, whatever its content type (`curl -d` sends it as a form;
 that is fine). The token opens acme only, and a token whose tenant this service does not
 have is 403. A token that is malformed, expired, signed by another key, from another
