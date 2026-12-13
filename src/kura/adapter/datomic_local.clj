@@ -24,7 +24,7 @@
   (tenant-names [this]
     (locking this
       (set (keep #(when (str/starts-with? % prefix) (subs % (count prefix))) (d/list-databases client {})))))
-  (open [_ tenant] (datomic/->DatomicLedger (d/connect client {:db-name (str prefix tenant)})))
+  (open [_ tenant] (datomic/->DatomicLedger (d/connect client {:db-name (str prefix tenant)}) nil))
   (create! [this tenant]
     ;; one creator at a time: the client's create-database answers true whether or not the database
     ;; existed, so two callers could both see it missing and both record the schema; and no reader

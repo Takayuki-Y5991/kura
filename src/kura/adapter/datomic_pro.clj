@@ -59,7 +59,7 @@
     (hiding-password
      #(set (keep (fn [db-name] (when (str/starts-with? db-name prefix) (subs db-name (count prefix))))
                  (d/get-database-names (uri this "*"))))))
-  (open [this tenant] (hiding-password #(datomic/->DatomicLedger (d/connect (uri this (str prefix tenant))))))
+  (open [this tenant] (hiding-password #(datomic/->DatomicLedger (d/connect (uri this (str prefix tenant))) nil)))
   ;; A tenant is listed only once its schema is in: its database is made and given the schema
   ;; under a name outside the prefix, then renamed into it. Of creators racing for one tenant, in
   ;; any process, one rename wins; the others' fail, and each deletes its own database and opens

@@ -15,13 +15,13 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 ```mermaid
 flowchart LR
   C[tests, demo] -->|create-tenant!, ledger-of, owed-as-known, on-record?, record!, issue!| A[kura.core]
-  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!; today and an id generator as arguments| A
+  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!; today and an id generator as arguments| A
   W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules; Authorization: Bearer| H
-  H -->|the token, to a function given by the config; back come the tenant and the scopes| J[kura.adapter.jwt: Nimbus JOSE+JWT]
+  H -->|the token, to a function given by the config; back come the tenant, the scopes and the caller| J[kura.adapter.jwt: Nimbus JOSE+JWT]
   J -.JWKS, fetched on the first token and cached.-> I[OAuth 2.0 authorization server]
   W -->|client credentials grant| I
   A -->|plain maps| O[kura.core.owed]
-  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!| P{{kura.port}}
+  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as| P{{kura.port}}
   A -->|Tenants: tenant-names, open, create!| P
   P -.Ledger implemented by.-> M[kura.adapter.datomic: schema, readers, writes, Api, a lock per connection]
   P -.Tenants implemented by.-> L[kura.adapter.datomic-local]
@@ -45,8 +45,9 @@ A tenant is a Datomic database. `kura.core` turns a tenant's name into that tena
 ledger once, at the edge; from there on a ledger is one connection to one database, and
 no billing rule or query knows tenants exist. Which tenant a request reads or writes
 comes from its access token alone: `kura.adapter.jwt` checks the token and gives the one
-tenant its tenant claim names, with the scopes its `scope` claim grants, and no path
-names a tenant (issue 19). What the caller may record is decided in `kura.core` from
+tenant its tenant claim names, with the scopes its `scope` claim grants and the caller
+its `sub` claim names, and no path names a tenant (issue 19). Every write over HTTP is
+made by a ledger acting as that caller, so the caller is on record with it (issue 24). What the caller may record is decided in `kura.core` from
 those scopes, the fact and today, before any storage call. Both bindings share one ledger record with
 one schema, one set of readers and one set of writes; they differ only in five calls
 (current database, transact, query, as-of, the t of a transaction), which go through the
@@ -62,7 +63,8 @@ old value. No query mentions recorded time.
 
 - `kura.core`: the use cases. Ask what is owed as known on a date, ask whether a
   customer is on record as known on a date, record facts, issue an adjustment; create a
-  tenant (`create-tenant!`) and find a tenant's ledger (`ledger-of`). Since issue 19: sign
+  tenant (`create-tenant!`) and find a tenant's ledger (`ledger-of`); since issue 24, the
+  same ledger with its writes made by a caller (`acting-as`). Since issue 19: sign
   a customer up under an id it is given a way to make (`sign-up!`), record one later
   fact about a customer (`record-later!`: a plan change, a move, a cancellation or a
   discount), say which scopes a caller lacks to record a fact today (`missing-scopes`,
@@ -82,13 +84,16 @@ old value. No query mentions recorded time.
   check against the record and the write that follows it one step. `sign-up-under` and
   `record-sign-up!` (issue 20) read and write a sign-up's idempotency key: the first reads
   the ledger as it is now, not as known on a date; the second stores the sign-up, its key
-  and what was sent in one write.
+  and what was sent in one write. `acting-as` (issue 24) gives the same ledger, whose
+  writes are on record as made by a caller: eight operations in all.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
   on a date, common to both bindings: the ledger record, the schema, the readers, the
   writes and the `Api` protocol of five calls. Requires no Datomic library; it reaches
   Datomic only through `Api`. Knows nothing of tenants. Answers `alone` for both
   bindings with a lock per connection, inside this process. `up-to-date!` gives one
-  database the attributes of the schema it lacks (issue 20).
+  database the attributes of the schema it lacks (issue 20). Since issue 24 a ledger
+  record holds who its writes are made by, which `transact!` puts on each transaction
+  (`:tx/by`), and the readers return it with each fact, rule and issued entry.
 - `kura.adapter.datomic-local`: the `Api` calls on Datomic Local's client API, and
   `Tenants` on an in-memory Local system. May require the client API.
 - `kura.adapter.datomic-pro`: the `Api` calls on Datomic Pro's peer API, and `Tenants`
@@ -101,11 +106,13 @@ old value. No query mentions recorded time.
   `kura.port`. It owns the clock (UTC) and the random source, and hands the core today
   and an id generator. Its Integrant key `:kura.adapter.http/server` starts Jetty on the
   tenants it is given and the token verifier (`:caller-of`), which it takes as a
-  function from a token to `{:tenant :scopes}` or nil, so it requires neither Nimbus nor
-  `kura.adapter.jwt`.
+  function from a token to `{:tenant :scopes :who}` or nil, so it requires neither Nimbus
+  nor `kura.adapter.jwt`. It opens the tenant's ledger acting as `:who`, and writes the
+  request log (issue 24).
 - `kura.adapter.jwt` (issue 18): who sent a request. Checks a Bearer JWT access token
   (signature against the issuer's JWKS, RS256 only; issuer; audience; expiry) and gives
-  the value of its tenant claim with the words of its `scope` claim, or nil. Knows
+  the value of its tenant claim with the words of its `scope` claim and, since issue
+  24, its `sub` claim as the caller, or nil. Knows
   nothing of a particular issuer. Its
   Integrant keys: `:kura.adapter.jwt/verifier` and `:kura.adapter.jwt/tenant-claim`, the
   claim's name, held once. The only namespace that may use Nimbus.
@@ -128,7 +135,7 @@ old value. No query mentions recorded time.
   grants a client the scopes it was registered with. Under "Authentication" below.
 
 Explanations need no component of their own. The adapter returns each fact and rule
-with the date it was last recorded, and `kura.core.owed` attaches the exact inputs it
+with the date it was last recorded and, since issue 24, who recorded it, and `kura.core.owed` attaches the exact inputs it
 used to each line and to the tax, under `:because`.
 
 ## Tools and frameworks (do not hand-build what these already do)
@@ -304,7 +311,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: the `Ledger`
-  protocol of seven operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20), the shapes of the facts as closed maps, and since
+  protocol of eight operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24), the shapes of the facts as closed maps, and since
   issue 17 the `Tenants` protocol of three. Callers use `kura.core` only. Only the two
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
@@ -440,7 +447,7 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 | 200 | `GET .../owed`: the customer is on record as known on `known-on`. `POST .../facts`: the fact is recorded. `POST /rules`: the rule is recorded. |
 | 201 | `POST .../issued`: the period is issued; the body holds what was issued and `recorded-on`. `POST /customers`: the customer is signed up; the body names its new id. The same sign-up sent again under its `Idempotency-Key`: the same body, the first id and recorded date. |
 | 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), a period (of `owed` or of issuing) that is not one whole month from any day, its end the same day of the next month, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a customer's fact sent as a rule, a discount ending on or before its first day, a rule out of its bounds (a price below 0 or above 1,000,000,000 yen, a tax rate outside 0 to 100, a plan name that breaks its rule, in a rule, a sign-up or a plan change alike). An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
-| 401 | No Bearer token, or one that is not good: malformed, unsigned or signed with another algorithm or key, from another issuer, for another audience, expired, or without a tenant claim that is one non-empty string. One message for a missing token and one for a bad one, which does not say which check failed; `WWW-Authenticate: Bearer`. |
+| 401 | No Bearer token, or one that is not good: malformed, unsigned or signed with another algorithm or key, from another issuer, for another audience, expired, without a tenant claim that is one non-empty string, or (issue 24) without a `sub` claim of 1 to 255 printable ASCII characters. One message for a missing token and one for a bad one, which does not say which check failed; `WWW-Authenticate: Bearer`. |
 | 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`, or a rule whose token lacks `ledger:rules`, or `ledger:backdate` for one taking effect before today; the message names the missing scope and today. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
 | 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue. An unknown path. |
 | 405 | A method the path does not answer. |
@@ -489,7 +496,9 @@ returning the knowledge, or a nil for an unknown customer, which gives absence a
 meaning; two reads are cheaper to explain.
 
 The JSON form: dates as ISO strings, keywords as their names (`"pro"`, `"charge"`),
-`because` nested in full. Entity `:id` keys are dropped: they are opaque, no route
+`because` nested in full. Each fact, rule and issued entry under `because` carries
+`recorded`, the day it was last recorded, and, beside it since issue 24, `recorded-by`,
+who recorded it, absent when no one is on record (see "Who made each write" below). Entity `:id` keys are dropped: they are opaque, no route
 takes one, and Datomic's can exceed what a JavaScript number holds exactly. A ratio
 reaching the writer fails the request with 500: money leaves the core in whole yen, and
 Cheshire would write a ratio as a decimal without a word.
@@ -821,6 +830,62 @@ Limits, written down and not fixed:
   caller may issue 31 March to 30 April, and 28 to 30 March are never billed.
 - Thirty-day periods are not offered: prices are monthly.
 
+## Who made each write, and the request log (issue 24)
+
+The caller is the access token's `sub` claim: with the client credentials grant, the
+client's id (RFC 9068), so in dev `acme-backend`. The verifier requires it, 1 to 255
+printable ASCII characters, the space included, as for an `Idempotency-Key`; a token
+without a good one is 401, like one without a tenant claim. It is whatever the issuer
+writes for the client, not a person's name.
+
+The caller travels on the ledger value (author, 2026-12-13): the HTTP adapter opens the
+tenant's ledger and asks `core/acting-as` for the same ledger acting as the caller, one
+more operation on `port/Ledger`. No write changes its arguments, so the hundred or so
+call sites in the tests, the demo and the dev data stay as they are and record no one
+(allowed below HTTP, by decision). The alternative, one more argument on every write as
+the recorded date is, was plainer and about a hundred edits, each passing "nobody".
+A ledger acting as someone shares the lock of issue 19 with every other ledger of the
+same tenant, signed or not, since the lock is keyed by the connection
+(`writes-by-anyone-and-no-one-share-one-lock`).
+
+Storage: one attribute on the transaction entity, `:tx/by`, a string, added by
+`transact!` in the same transaction as the write, beside Datomic's `:db/txInstant`: a
+write cannot be on record without it, and it cannot be changed apart from the write.
+Every write path carries it: `record!`, `record-issued!` and `record-sign-up!`. A
+sign-up answered again under its key records nothing, so it shows the first caller.
+
+Reading: each reader already took the transactions of an entity's current values for
+their time; it now also returns who made the last of them, as `:recorded-by`, and none
+when that transaction has no `:tx/by`. The last is the one with the greatest t; every
+transaction of one date carries that date's midnight, so among several of the same date
+the log is asked (`t-of`), as for the order of issued entries. So a correction shows who
+corrected, even the same day; what was issued keeps who issued it, and the facts and
+rules it was issued from as they stood then. The attribute is found by its ident, not
+named in the query: as known on a day before the start that gave a database
+`:tx/by`, Datomic refuses a clause or `get-else` naming it ("Unable to resolve entity",
+seen on Local, 2026-12-13). Checked on Local and Pro. `kura.core.owed` did not change: it
+passes each fact and rule through under `because` whole.
+
+The request log: one line of JSON per request on standard output, written with
+Cheshire, no log library (author, 2026-12-13). A process manager or a container collects
+standard output; shipping, rotating and searching are theirs. Fields: `at` (when the
+request came, a UTC instant), `method`, `route` (the route as written here, such as
+`/customers/:customer-id/owed`, absent when none matches), `path` (as sent), `tenant`
+and `caller` (only when the token was good), `status`, `ms` (how long the answer took).
+Never a header, the query string or the body, so never the token, the
+`Idempotency-Key`, a fact's values or any secret; a test sends a token and a body and
+finds neither (`every-request-leaves-one-line-with-no-token-and-no-body`). A path no
+route matches and a method no route answers are logged, since the log wraps the
+router. A request Jetty refuses itself (an encoded slash, a URI too long) is logged by
+the JSON error handler without its path, which Jetty found malformed; one Jetty cannot
+parse at all leaves no line. The sink is an option (`:log`, a function of one string)
+of the handler and the server key, standard output by default for the server and none
+for the handler, so tests collect lines without printing them.
+
+```
+{"at":"2026-12-13T08:01:02.345Z","method":"POST","route":"/customers","path":"/customers","tenant":"acme","caller":"acme-backend","status":201,"ms":12}
+```
+
 ## How a schema change reaches every tenant (issue 20)
 
 When a store starts (`ig/init-key` of `kura.adapter.datomic-local/tenants` and
@@ -835,7 +900,10 @@ with the sign-up. `:customer/sign-up-key`, a string, `:db.unique/value`, the key
 customer was signed up under; and `:customer/sign-up-request`, a string, what that
 sign-up sent: its plan and first day as an edn vector of two strings, such as
 `["basic" "2026-12-13"]`. A retry is compared with this, not with the customer's plan
-now. `port/Fact` and `kura.core.owed` did not change.
+now. `port/Fact` and `kura.core.owed` did not change. The second is issue 24's: `:tx/by`
+on the transaction entity, who made a write; a database made before it takes it at
+start and shows its earlier writes as made by no one
+(`a-tenant-made-before-callers-takes-them-once-a-store-starts`, Local and Pro).
 
 - Why at start, and why in the bindings: the change must be in before a request could
   use it, and the start is the one moment every process passes. It lives where the
@@ -954,14 +1022,22 @@ now. `port/Fact` and `kura.core.owed` did not change.
   for issuing and for rules; listing what was issued; voiding or
   reissuing (a later fact sent again is
   recorded again, harmless for its natural key but not for a move); roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
-  document; a request log; listing customers or reading a customer's facts back.
+  document; listing customers or reading a customer's facts back; listing writes by
+  caller or by day.
+- Who made a write (issue 24) is what the issuer wrote in `sub`, trusted as the tenant
+  claim is: an issuer that gives two clients one `sub` makes them one caller. It is kept
+  on the write's transaction and cannot be corrected; a write made below HTTP, by code
+  that holds the ledger, names no one. The request log holds the caller and the tenant
+  and is as sensitive as they are; it holds no token or body by construction (`log-line`
+  names its fields). A request Jetty cannot parse at all leaves no line.
 - The verifier decides who reads and writes which ledger. What it accepts: RS256 signatures by a
   key in the configured issuer's JWKS, that exact issuer, the configured audience among
-  the token's, `exp` present and not past (with 60 seconds of skew), `nbf` not ahead, and
-  the tenant claim one non-empty string. Loosening any of these, or reading the tenant
+  the token's, `exp` present and not past (with 60 seconds of skew), `nbf` not ahead,
+  the tenant claim one non-empty string, and since issue 24 a `sub` claim of 1 to 255
+  printable ASCII characters. Loosening any of these, or reading the tenant
   from anything but the checked claim, opens other tenants' ledgers; reading scopes from
   anything but the checked `scope` claim lets a reader write. Covered by
-  `kura.adapter.jwt-test` (fifteen kinds of bad token, `alg: none` and HS256 keyed with
+  `kura.adapter.jwt-test` (twenty kinds of bad token, five of them about `sub`, `alg: none` and HS256 keyed with
   the public key among them, and the scope claim's forms),
   `the-tenant-comes-from-the-token-alone` and
   `recording-needs-its-scopes-before-any-storage-call`.

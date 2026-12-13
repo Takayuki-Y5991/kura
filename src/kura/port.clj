@@ -31,7 +31,13 @@
   (record-sign-up! [ledger recorded-on fact key details]
     "Stores the :sign-up fact as recorded on the date, with the key and what was sent (`details`,
     {:plan :from}), in one write. Returns nil, or, when the key turns out to be taken already, as
-    by another process, what was recorded under it (as `sign-up-under`), storing nothing."))
+    by another process, what was recorded under it (as `sign-up-under`), storing nothing.")
+  ;; issue 24: who made each write, kept with it; on the ledger value, so no write changes its arguments
+  (acting-as [ledger who]
+    "The same ledger, whose writes are on record as made by who, a string, in the same write: read
+    back as :recorded-by on each fact, rule and issued entry it made. A ledger not acting as anyone
+    writes as before, and its writes are read back without :recorded-by. Shares `alone` with every
+    other ledger of the same tenant."))
 
 (defprotocol Tenants
   "The tenants of one service, each with a ledger of its own that no other tenant's question

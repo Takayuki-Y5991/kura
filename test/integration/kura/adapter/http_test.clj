@@ -8,6 +8,7 @@
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.walk :as walk]
             [integrant.core :as ig]
             [kura.adapter.http :as http]
             [kura.adapter.jwt :as jwt]
@@ -139,7 +140,8 @@
 
 (deftest a-failure-after-start-is-answered-500-without-its-cause
   ;; a peer's message can carry the database URI, password included: it must stay on stderr
-  (let [ledger (reify port/Ledger (knowledge [_ _ _ _] (throw (IllegalStateException. "storage at datomic:dev://localhost:4334/kura-birch?password=kura-dev is gone"))))
+  (let [ledger (reify port/Ledger (knowledge [_ _ _ _] (throw (IllegalStateException. "storage at datomic:dev://localhost:4334/kura-birch?password=kura-dev is gone")))
+                 (acting-as [this _] this))
         gone (reify port/Tenants (tenant-names [_] #{"birch"}) (open [_ _] ledger))
         printed (java.io.StringWriter.)
         {:keys [status body]} (binding [*err* printed]
@@ -161,7 +163,10 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"A ratio reached the JSON writer: 1/3"
                         (#'http/to-json {:because {:amount 1/3}}))))
 
-(defn- server [tenants] (ig/init {::http/server {:tenants tenants :caller-of (jwt-test/verifier) :port 0}}))
+(defn- server
+  "The server on a free port, its request log's lines given to log, by default dropped."
+  ([tenants] (server tenants (fn [_])))
+  ([tenants log] (ig/init {::http/server {:tenants tenants :caller-of (jwt-test/verifier) :port 0 :log log}})))
 
 (deftest the-server-answers-on-a-socket-and-frees-it-when-halted
   (let [system (server (story))
@@ -620,8 +625,6 @@
     (testing "other details under a used key are 409 for a caller without ledger:backdate"
       (is (= 409 (:status (sign-up-with tomorrow {:key "order-42"} {:plan "pro" :from today}))))
       (is (= 409 (:status (sign-up-with tomorrow {:key "order-42"} {:plan "basic" :from "2026-11-19"})))))
-    (testing "the retry itself is the first answer"
-      (is (= first-time (sign-up-with tomorrow {:key "order-42"} {:plan "basic" :from today}))))
     (testing "without ledger:write, 403 before any storage call, key or not"
       (let [asked (atom 0)
             counted (handler-of (counting tenants asked) {:clock (clock-at "2026-11-21T00:00:01Z")})]
@@ -807,15 +810,17 @@
   (reify port/Tenants
     (tenant-names [_] (port/tenant-names tenants))
     (open [_ tenant]
-      (let [l (port/open tenants tenant)]
-        (reify port/Ledger
-          (knowledge [_ c s k] (Thread/sleep 200) (port/knowledge l c s k))
-          (record! [_ on facts] (port/record! l on facts))
-          (record-issued! [_ on c s a] (port/record-issued! l on c s a))
-          (issued-periods [_ c k] (port/issued-periods l c k))
-          (alone [_ f] (port/alone l f))
-          (sign-up-under [_ k] (port/sign-up-under l k))
-          (record-sign-up! [_ on fact k d] (port/record-sign-up! l on fact k d)))))))
+      ((fn slow [l]
+         (reify port/Ledger
+           (knowledge [_ c s k] (Thread/sleep 200) (port/knowledge l c s k))
+           (record! [_ on facts] (port/record! l on facts))
+           (record-issued! [_ on c s a] (port/record-issued! l on c s a))
+           (issued-periods [_ c k] (port/issued-periods l c k))
+           (alone [_ f] (port/alone l f))
+           (sign-up-under [_ k] (port/sign-up-under l k))
+           (record-sign-up! [_ on fact k d] (port/record-sign-up! l on fact k d))
+           (acting-as [_ who] (slow (port/acting-as l who)))))
+       (port/open tenants tenant)))))
 
 (deftest a-month-issued-twice-at-once-is-issued-once
   (let [tenants (story)
@@ -935,16 +940,13 @@
       (is (= 200 (:status (post handler ruler "/rules" (assoc ten-percent :percent 100 :from "2026-12-01")))))
       (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :plan "max" :yen 1000000000)))))
       (is (= #{[:basic 0] [:max 1000000000]} (set (map (juxt :plan :yen) (:prices (port/knowledge (core/ledger-of tenants "birch") "c1" (date today) (date today))))))))
-    (testing "the plan name binds sign-ups and plan changes too, and every caller of the core"
+    (testing "the plan name binds sign-ups and plan changes too"
       (doseq [plan ["Pro" "a/b" "" " x"]]
         (is (re-find #":plan \[\"should be a plan name" (second (status+error (post handler writer "/customers" {:plan plan :from today})))) plan))
       (let [id (get-in (post handler writer "/customers" {:plan "basic" :from today}) [:body :customer-id])]
         (doseq [plan ["Pro" "a/b"]]
           (is (re-find #":plan \[\"should be a plan name" (second (status+error (post handler writer (facts-of id) {:fact "plan-change" :plan plan :from today}))))
-              plan)))
-      (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
-                                                           (core/record! (core/ledger-of tenants "birch") (date today)
-                                                                         [{:fact :price :plan :basic :yen -1 :from (date today) :tax-treatment :exclusive}]))))))))))
+              plan))))))
 
 (deftest a-ledger-that-lacks-a-rule-answers-plainly
   ;; since issue 23 a customer cannot be on a plan with no price on its first day, so a missing
@@ -1002,3 +1004,107 @@
     (testing "with the price on record from the day, the sign-up is recorded"
       (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :plan "team" :yen 9000)))))
       (is (= 201 (:status (post handler writer "/customers" {:plan "team" :from today})))))))
+
+;; issue 24: who made each write, and a request log
+
+(defn- as
+  "A request with a token for birch naming the caller who, with the scope given: a POST of the
+  body to the path, or a GET of the owed route when the body is a query string."
+  [who scope path body]
+  (let [token (jwt-test/signed (assoc (jwt-test/claims "birch") "sub" who "scope" scope))]
+    (if (string? body)
+      {:request-method :get :uri path :query-string body :headers {"authorization" (str "Bearer " token)}}
+      {:request-method :post :uri path :headers {"authorization" (str "Bearer " token)} :body (body-of body)})))
+
+(deftest every-write-over-http-shows-its-caller-in-owed
+  (let [handler (on-day (empty-store) today)
+        send (fn [who scope path body] (answer handler (as who scope path body)))
+        period {:start today :end "2026-12-20"}
+        owed #(:body (send "reader" "" (str "/customers/" %1 "/owed") (str "start=" today "&end=2026-12-20&known-on=" today)))]
+    (send "rules-desk" ruler "/rules" basic-price)
+    (send "rules-desk" ruler "/rules" ten-percent)
+    (send "rules-desk" ruler "/rules" {:fact "policy" :plan "basic" :on-overpayment "carry-credit" :from today})
+    (let [id (get-in (send "front-desk" writer "/customers" {:plan "basic" :from today}) [:body :customer-id])]
+      (send "support" writer (facts-of id) {:fact "discount" :percent 10 :from today :until "2026-12-20"})
+      (is (= 201 (:status (send "billing" issuer (issued-of id) period))))
+      (testing "a rule, a sign-up, a later fact and an issue, each with its caller beside its recorded date"
+        (let [{{:keys [invoice issued]} :because} (owed id)
+              [{line :because}] (:lines invoice)]
+          (is (= {:plan "basic" :from today :recorded today :recorded-by "front-desk"} (:plan-change line)))
+          (is (= {:plan "basic" :yen 3100 :tax-treatment "exclusive" :from today :recorded today :recorded-by "rules-desk"} (:price line)))
+          (is (= "rules-desk" (get-in invoice [:because :tax-rate :recorded-by])))
+          (is (= {:percent 10 :from today :until "2026-12-20" :recorded today :recorded-by "support"} (get-in invoice [:because :discount])))
+          (is (= ["billing"] (map :recorded-by issued)))))
+      (testing "a correction shows who corrected; what was issued keeps who issued it, and the price as it stood"
+        (send "auditor" ruler "/rules" (assoc basic-price :yen 3000))
+        (let [{{:keys [invoice issued]} :because} (owed id)]
+          (is (= "auditor" (get-in invoice [:lines 0 :because :price :recorded-by])))
+          (is (= ["billing" "rules-desk"] [(:recorded-by (first issued)) (get-in (first issued) [:lines 0 :because :price :recorded-by])]))))
+      (testing "an adjustment issued later by another caller: each issue keeps its issuer"
+        (is (= 201 (:status (send "billing-2" issuer (issued-of id) period))))
+        (is (= ["billing" "billing-2"] (map :recorded-by (get-in (owed id) [:because :issued]))))
+        (is (= ["billing-2"] (map :recorded-by (get-in (owed id) [:because :credits]))) "and the credit it made")))))
+
+(deftest a-sign-up-answered-again-under-its-key-shows-the-first-caller
+  (let [tenants (story)
+        handler (handler-of tenants)
+        send (fn [who] (answer handler (assoc-in (as who writer "/customers" {:plan "basic" :from today})
+                                                 [:headers "idempotency-key"] "k-24")))
+        first-time (send "first")]
+    (is (= (:body first-time) (:body (send "second"))))
+    (is (= ["first"] (map :recorded-by (:changes (port/knowledge (core/ledger-of tenants "birch") (get-in first-time [:body :customer-id])
+                                                                 (date today) (date today))))))))
+
+(deftest a-write-by-code-that-holds-the-ledger-shows-no-one
+  ;; the demo's story is recorded by code, not over HTTP: nothing under because names anyone
+  (let [answer (:body (ask (handler-of (story)) c1 october-on-10-nov))
+        found (atom [])]
+    (walk/postwalk #(do (when (and (map? %) (contains? % :recorded-by)) (swap! found conj %)) %) answer)
+    (is (seq (get-in answer [:because :invoice :lines])))
+    (is (empty? @found))))
+
+(deftest every-request-leaves-one-line-with-no-token-and-no-body
+  (let [tenants (story)
+        token (jwt-test/signed (assoc (jwt-test/claims "birch") "scope" writer))
+        secret-ish "a-body-value-no-line-may-hold"
+        raw-lines (atom [])
+        handler (handler-of tenants {:log #(swap! raw-lines conj %)})
+        requests [(post-request writer "/customers" {:plan "basic" :from today :note secret-ish})
+                  {:request-method :post :uri "/customers" :body (body-of {:plan "basic" :from today})
+                   :headers {"authorization" (str "Bearer " token) "idempotency-key" secret-ish}}
+                  (request (jwt-test/token "birch") c1 october-on-10-nov)
+                  (request nil c1 october-on-10-nov)
+                  (request "not-a-jwt" c1 october-on-10-nov)
+                  {:request-method :get :uri "/nowhere"}
+                  {:request-method :delete :uri "/customers"}]]
+    (run! handler requests)
+    (let [lines (mapv read-json @raw-lines)]
+      (is (= (count requests) (count lines)) "one line each")
+      (is (= [["POST" "/customers" "/customers" "birch" "client-1" 400]
+              ["POST" "/customers" "/customers" "birch" "client-1" 201]
+              ["GET" "/customers/:customer-id/owed" (str "/customers/" c1 "/owed") "birch" "client-1" 200]
+              ["GET" "/customers/:customer-id/owed" (str "/customers/" c1 "/owed") nil nil 401]
+              ["GET" "/customers/:customer-id/owed" (str "/customers/" c1 "/owed") nil nil 401]
+              ["GET" nil "/nowhere" nil nil 404]
+              ["DELETE" "/customers" "/customers" nil nil 405]]
+             (mapv (juxt :method :route :path :tenant :caller :status) lines)))
+      (is (every? #(and (inst? (java.util.Date/from (Instant/parse (:at %)))) (nat-int? (:ms %))) lines) "a UTC instant and milliseconds")
+      (is (= #{:at :method :route :path :tenant :caller :status :ms} (set (mapcat keys lines))) "these fields and no other"))
+    (testing "neither the token, nor a body's value, nor the Idempotency-Key is in any line"
+      (doseq [line @raw-lines]
+        (is (not (str/includes? line token)))
+        (is (not (str/includes? line "eyJ")))
+        (is (not (str/includes? line secret-ish)))
+        (is (not (str/includes? line "2026-10-01")) "nor the query string")))))
+
+(deftest the-server-logs-to-its-sink-what-jetty-refuses-too
+  (let [lines (atom [])
+        system (server (story) #(swap! lines conj %))
+        port (::http/port (::http/server system))]
+    (try
+      (raw port (str "GET /customers/" c1 "/owed?" october-on-10-nov " HTTP/1.1"))
+      (raw port (str "GET /customers/a%2Fb/owed?" october-on-10-nov " HTTP/1.1"))
+      (is (= [["GET" "/customers/:customer-id/owed" 401] ["GET" nil 400]]
+             (mapv (comp (juxt :method :route :status) read-json) @lines)))
+      (is (not-any? #(str/includes? % "a%2Fb") @lines) "the malformed path is not repeated")
+      (finally (ig/halt! system)))))

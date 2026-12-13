@@ -1,9 +1,10 @@
 # Kura (working title)
 
-Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, one
-read-only HTTP route, tenants, a database each, and authentication by an OAuth 2.0 access
-token that names one tenant (issues 15 to 18, 2026-12-11 to 2026-12-12; issue 18 accepted
-by the author on 2026-12-12); writes remain.
+Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, tenants
+with a database each, authentication by an OAuth 2.0 access token that names one tenant,
+and every route the billing cycle needs: rules, sign-up, later facts, what is owed,
+issuing (issues 15 to 23, 2026-12-11 to 2026-12-13, each accepted by the author). What
+is left of stage 2 is under "Stage 2 exit".
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -64,6 +65,38 @@ ordinary web work and is kept thin.
    stage 2 backup and restore are the storage's own (Datomic's), not hand-built.
 7. A clean clone runs the tests and a demo with one command each, and the README
    walks through the design decisions.
+
+## Stage 2 exit (conditions for calling it a small billing service)
+
+Agreed with the author on 2026-12-13, after an inventory of what the documents and the
+`shortcut:` comments leave open. Until then stage 2 had no exit, and a service can gain
+routes without end.
+
+1. An operator can create a tenant without touching the code: one command or one
+   request, refused for a name that breaks the rule, harmless when repeated.
+2. Every write keeps who made it: the caller the access token names is on record with
+   each recorded fact, rule and issue, and can be read back with it. Every request
+   leaves one log line (who, what, the answer's status), with no token and no secret
+   in it. Met on 2026-12-13 in issue 24, as built; accepted by the author on 2026-12-13.
+3. How the service is placed is written down and what it needs is built: TLS ends at a
+   proxy in front of it; one Kura process per store; the production storage and its
+   backup and restore are named, and the Pro adapter takes that storage's address from
+   the configuration, not only the dev transactor's. With this, the two secret-handling
+   limits left from issue 17 are fixed (a password with `&` or `#`; a password printed
+   in another form than `password=`).
+4. The whole cycle is walked once on the configuration nearest to production that this
+   machine offers (`clojure -M:serve:pro`, the dev Hydra): create a tenant, record its
+   rules, sign a customer up, ask what is owed, issue, correct a past fact, issue the
+   adjustment, and read who did each. Run and read by the assistant itself, not only
+   reported by an agent.
+
+Not in stage 2, each its own issue if it is ever wanted: reading back (customers,
+rules, what was issued) and an OpenAPI document; a `Location` header; idempotency keys
+beyond the sign-up; more than one Kura process on a store; an anchor day per customer
+and guarding gaps between periods; a time zone other than UTC for the service's day;
+tuning the tenant existence check and the scan for the last recorded date; an issuer
+other than the dev Hydra, including one that writes scopes as a list; Docker Desktop,
+macOS and Windows.
 
 ## Riskiest hypothesis
 
@@ -653,14 +686,20 @@ author's decision.
    `ledger:issue`. Done in issue 22 (2026-12-13; accepted by the author):
    tenant-wide rules over HTTP (price, tax rate, policy, rounding), the scope
    `ledger:rules`, the bounds in the fact shapes. Stage 2's routes are all done.
-2. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
+   Done in issue 24 (2026-12-13; accepted by the author): who made each
+   write, from the token's `sub`, read back in `owed`; a request log.
+2. Stage 2 exit 1: an operator creates a tenant.
+3. Stage 2 exit 3 and 4: the placement written down, the production storage's address
+   and the two secret-handling limits, then the walk on `-M:serve:pro`.
+   The candidates below are not in stage 2 (see "Stage 2 exit").
+4. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
    28th. Needs the ledger to remember the day.
-3. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+5. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-5. Stage 3: browser view in ClojureScript sharing code with the server.
+6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+7. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -812,6 +851,18 @@ author's decision.
   key belongs to one tenant and Datomic itself refuses a second customer under it. The
   schema reaches every tenant's database at start. A retry already recorded needs no
   `ledger:backdate` (author, 2026-12-13). Keys for later facts and expiry are not done.
+- Who made each write, and a request log (issue 24, the plan agreed by the author on
+  2026-12-13; built, accepted by the author on 2026-12-13). The caller is the access token's `sub` claim,
+  required, 1 to 255 printable ASCII characters; with the client credentials grant it
+  is the client's id. It travels on the ledger value (`core/acting-as`, one more
+  operation on `port/Ledger`), so no write changes its arguments; the alternative, one
+  more argument on every write, meant about a hundred call sites each passing "nobody".
+  Writes without a caller are allowed below HTTP: the tests, the demo and the dev data
+  record no one, and show so. It is kept on the write's transaction (`:tx/by`) and read
+  back in `owed` as `recorded-by`, where the facts already are, so a tenant can ask; the
+  alternative, the store only, would leave the tenant unable to. The request log is
+  JSON lines on standard output, written with Cheshire, already a dependency; no log
+  library.
 - No customer on a plan without a price (issue 23, chosen by the author on 2026-12-13
   over "any price on record": a plan with no price need not be usable). A sign-up or a
   plan change needs its plan's price in force on its first day, and a moved plan change

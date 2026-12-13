@@ -2,7 +2,8 @@
   "A tenant's ledger over HTTP, the tenant named by the caller's Bearer token alone: what a
   customer owes for a period, as known on a date, and why; a sign-up under an id the service
   makes; a later fact about a customer. Answered as JSON from `kura.core` alone; a write is
-  recorded on today in UTC."
+  recorded on today in UTC, as made by the caller the token names. Each request leaves one JSON
+  line in the request log."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -11,6 +12,7 @@
             [malli.core :as m]
             [malli.error :as me]
             [reitit.coercion.malli :as malli]
+            [reitit.core :as r]
             [reitit.ring :as ring]
             [reitit.ring.coercion :as coercion]
             [ring.adapter.jetty :as jetty]
@@ -18,10 +20,10 @@
   (:import (java.io PrintWriter)
            (java.nio ByteBuffer)
            (java.security SecureRandom)
-           (java.time Clock LocalDate)
+           (java.time Clock Instant LocalDate)
            (java.time.format DateTimeParseException)
            (org.eclipse.jetty.http HttpFields$Mutable HttpHeader HttpStatus)
-           (org.eclipse.jetty.server Response Server ServerConnector)
+           (org.eclipse.jetty.server Request Response Server ServerConnector)
            (org.eclipse.jetty.server.handler ErrorHandler)
            (org.eclipse.jetty.util Callback)))
 
@@ -68,14 +70,16 @@
 
 (defn- authenticated
   "Middleware: a request whose Bearer token is good (`caller-of`, a function from the token to
-  {:tenant :scopes} or nil) goes on with that caller as ::caller; any other is 401, before
-  parameters are read and before storage. The token is neither logged nor echoed."
+  {:tenant :scopes :who} or nil) goes on with that caller as ::caller, which the request log is
+  told of; any other is 401, before parameters are read and before storage. The token is neither
+  logged nor echoed."
   [caller-of]
   (fn [handler]
     (fn [request]
       (let [token (some->> (get-in request [:headers "authorization"]) (re-matches #"(?i)Bearer +(\S+)") second)]
         (if-let [caller (some-> token caller-of)]
-          (handler (assoc request ::caller caller))
+          (do (some-> (::seen request) (vreset! caller))
+              (handler (assoc request ::caller caller)))
           (assoc-in (refuse 401 (if token "the access token is not valid" "a Bearer access token is required"))
                     [:headers "WWW-Authenticate"] "Bearer"))))))
 
@@ -120,10 +124,10 @@
   (refuse 403 "the access token names a tenant this service does not have"))
 
 (defn- with-ledger
-  "Calls f with the caller's tenant's ledger, or answers 403 when there is none. A tenant claim
-  that breaks the name rule names none either."
-  [tenants {:keys [tenant]} f]
-  (if-let [ledger (when (tenant? tenant) (core/ledger-of tenants tenant))] (f ledger) no-tenant))
+  "Calls f with the caller's tenant's ledger, acting as the caller (`core/acting-as`), or answers
+  403 when there is none. A tenant claim that breaks the name rule names none either."
+  [tenants {:keys [tenant who]} f]
+  (if-let [ledger (when (tenant? tenant) (core/ledger-of tenants tenant))] (f (core/acting-as ledger who)) no-tenant))
 
 (defn- owed [{:keys [tenants]} {caller ::caller
                                 {{:keys [customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
@@ -219,37 +223,68 @@
                      (refuse 503 "a service this one depends on is unavailable; try again later")
                      (refuse 500 "the service failed to answer; the cause is in its error output")))))))))
 
+(defn- log-line
+  "One request as a line of JSON for the request log (issue 24): when it came (`at`, a UTC instant),
+  its method, the route it matched as written here, the path as sent, the tenant and caller of a
+  good token, the status, and how long the answer took in milliseconds. Never a header, the query
+  string or the body, so neither the token, the Idempotency-Key nor a fact's values."
+  [at method route path {:keys [tenant who]} status started]
+  (json/generate-string
+   (cond-> {:at (str at) :method method}
+     route (assoc :route route)
+     path (assoc :path path)
+     tenant (assoc :tenant tenant)
+     who (assoc :caller who)
+     true (assoc :status status :ms (quot (- (System/nanoTime) started) 1000000)))))
+
+(defn- logged
+  "Middleware outside the router, so a path no route matches, or a method none answers, is logged
+  too: each request's line to `log`, a function of one string."
+  [handler router log ^Clock clock]
+  (fn [{:keys [request-method uri] :as request}]
+    (let [started (System/nanoTime)
+          at (Instant/now clock)
+          seen (volatile! nil)
+          line #(log (log-line at (str/upper-case (name request-method)) (:template (r/match-by-path router uri))
+                               uri @seen % started))]
+      (try (let [response (handler (assoc request ::seen seen))] (line (:status response)) response)
+           (catch Throwable e (line 500) (throw e))))))
+
 (defn handler
   "The Ring handler answering from the ledger of the tenant the request's Bearer token names.
-  Options: :tenants; :caller-of, which takes the token and gives {:tenant :scopes}, or nil for a
+  Options: :tenants; :caller-of, which takes the token and gives {:tenant :scopes :who}, or nil for a
   token that is not good (`kura.adapter.jwt/verifier`); :clock, a java.time.Clock in UTC, whose
   today is the recorded date of every write and the day a backdated fact is before; :new-id, a function of
-  no arguments giving a new customer id. A customer id that is not a `core/CustomerId` is
-  refused with 400 before it reaches storage, as a malformed date is."
-  [{:keys [caller-of] :as opts}]
-  (ring/ring-handler
-   (ring/router
-    [["/customers" {:post {:middleware [json-body] :handler #(sign-up opts %)}}]
-     ["/customers/:customer-id/owed"
-      {:get {:parameters {:path path-params :query [:map [:start date] [:end date] [:known-on date]]}
-             :handler #(owed opts %)}}]
-     ["/customers/:customer-id/facts"
-      {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]
-     ["/rules" {:post {:middleware [json-body] :handler #(record-rule opts %)}}]
-     ["/customers/:customer-id/issued"
-      {:post {:parameters {:path path-params} :middleware [json-body] :handler #(issue opts %)}}]]
-    {:data {:coercion malli/coercion
-            :middleware [errors (authenticated caller-of) query-params coercion/coerce-request-middleware]}})
-   (ring/create-default-handler
-    {:not-found not-found
-     :method-not-allowed (constantly (refuse 405 "this method is not answered on this path"))})))
+  no arguments giving a new customer id; :log, optional, a function of one string, which takes each
+  request's line of the request log (`log-line`); without it nothing is logged. A customer id that
+  is not a `core/CustomerId` is refused with 400 before it reaches storage, as a malformed date is."
+  [{:keys [caller-of log clock] :as opts}]
+  (let [router (ring/router
+                [["/customers" {:post {:middleware [json-body] :handler #(sign-up opts %)}}]
+                 ["/customers/:customer-id/owed"
+                  {:get {:parameters {:path path-params :query [:map [:start date] [:end date] [:known-on date]]}
+                         :handler #(owed opts %)}}]
+                 ["/customers/:customer-id/facts"
+                  {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]
+                 ["/rules" {:post {:middleware [json-body] :handler #(record-rule opts %)}}]
+                 ["/customers/:customer-id/issued"
+                  {:post {:parameters {:path path-params} :middleware [json-body] :handler #(issue opts %)}}]]
+                {:data {:coercion malli/coercion
+                        :middleware [errors (authenticated caller-of) query-params coercion/coerce-request-middleware]}})
+        handler (ring/ring-handler
+                 router
+                 (ring/create-default-handler
+                  {:not-found not-found
+                   :method-not-allowed (constantly (refuse 405 "this method is not answered on this path"))}))]
+    (if log (logged handler router log clock) handler)))
 
 (defn- json-errors
   "Jetty's error handler, for what Jetty refuses before the handler sees it, such as a path with
   an encoded slash, a control character or an encoded dot segment, or a URI too long. Answered in
   the service's JSON shape, for every method. Jetty's own message is left out: some quote bytes
-  of the request."
-  []
+  of the request. Each answer is logged to `log`, without the path, which Jetty found malformed;
+  a request Jetty could not parse at all (`badMessageError`) leaves no line."
+  [log ^Clock clock]
   (let [body (fn [status]
                (-> {:error (case (int status)
                              400 "the request is malformed, such as a path with an encoded slash, a control character, or an empty or dot segment"
@@ -259,7 +294,8 @@
                    to-json (.getBytes "UTF-8") ByteBuffer/wrap))]
     (proxy [ErrorHandler] []
       (errorPageForMethod [_] true)
-      (generateResponse [_ ^Response response status _ _ ^Callback callback]
+      (generateResponse [^Request request ^Response response status _ _ ^Callback callback]
+        (log (log-line (Instant/now clock) (.getMethod request) nil nil nil status (.getBeginNanoTime request)))
         (.put (.getHeaders response) HttpHeader/CONTENT_TYPE "application/json")
         (.write response true (body status) callback))
       ;; a request Jetty could not parse at all, before there is a request to answer
@@ -267,17 +303,23 @@
         (.put fields HttpHeader/CONTENT_TYPE "application/json")
         (body status)))))
 
+(defn- to-stdout
+  "The request log's sink: one line on standard output, whole, whichever thread writes it."
+  [^String line]
+  (.println System/out line))
+
 (defmethod ig/init-key ::server
   ;; :port 0 takes a free port; the one bound is read back as ::port, for tests; :caller-of is the
-  ;; token verifier, `:kura.adapter.jwt/verifier` in the configuration. The service's day is UTC's,
-  ;; as the storage's is
-  [_ {:keys [tenants caller-of port]}]
+  ;; token verifier, `:kura.adapter.jwt/verifier` in the configuration; :log, optional, the request
+  ;; log's sink, standard output unless a test gives its own. The service's day is UTC's, as the
+  ;; storage's is
+  [_ {:keys [tenants caller-of port log] :or {log to-stdout}}]
   (let [clock (Clock/systemUTC)
         random (SecureRandom.)
-        ^Server server (jetty/run-jetty (handler {:tenants tenants :caller-of caller-of :clock clock
+        ^Server server (jetty/run-jetty (handler {:tenants tenants :caller-of caller-of :clock clock :log log
                                                   :new-id #(core/new-customer-id clock random)})
                                         {:port port :join? false
-                                                           :configurator #(.setErrorHandler ^Server % (json-errors))})]
+                                                           :configurator #(.setErrorHandler ^Server % (json-errors log clock))})]
     {::server server ::port (.getLocalPort ^ServerConnector (first (.getConnectors server)))}))
 
 (defmethod ig/halt-key! ::server [_ {::keys [^Server server]}] (.stop server))

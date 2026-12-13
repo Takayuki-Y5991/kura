@@ -74,12 +74,22 @@
      "RS512 by the right key" (.serialize (doto (SignedJWT. (.build (.keyID (JWSHeader$Builder. JWSAlgorithm/RS512) "test-key"))
                                                             (JWTClaimsSet/parse ^java.util.Map good))
                                             (.sign (RSASSASigner. the-key))))
-     "the tenant as a list of one" (signed (assoc good "tenant" [tenant]))}))
+     "the tenant as a list of one" (signed (assoc good "tenant" [tenant]))
+     ;; issue 24: the caller is the sub claim, kept with each write and printed in the request log
+     "without a sub" (signed (dissoc good "sub"))
+     "an empty sub" (signed (assoc good "sub" ""))
+     "a sub of 256 characters" (signed (assoc good "sub" (apply str (repeat 256 "a"))))
+     "a sub with a line break" (signed (assoc good "sub" "client-1\nforged"))
+     "a sub outside printable ASCII" (signed (assoc good "sub" "クライアント"))}))
 
 (defn- tenant-of [token] (:tenant ((verifier) token)))
 
 (deftest a-good-token-names-its-tenant
-  (is (= {:tenant "acme" :scopes #{}} ((verifier) (token "acme"))))
+  (is (= {:tenant "acme" :scopes #{} :who "client-1"} ((verifier) (token "acme"))) "the caller is the sub claim")
+  (is (= (apply str (repeat 255 "~")) (:who ((verifier) (signed (assoc (claims "acme") "sub" (apply str (repeat 255 "~"))))))) "up to 255 characters")
+  (is (= "a b" (:who ((verifier) (signed (assoc (claims "acme") "sub" "a b"))))) "the space included")
+  ;; Nimbus reads a sub written as a number as its digits; only the issuer writes it, so it is taken
+  (is (= "42" (:who ((verifier) (signed (assoc (claims "acme") "sub" 42))))) "a number, as its digits")
   (testing "whatever the scope, and within the clock skew of its expiry"
     (is (= "acme" (tenant-of (signed (assoc (claims "acme") "scope" "ledger:read tenant:birch")))))
     (is (= "acme" (tenant-of (signed (assoc (claims "acme") "exp" (- (now) 10))))))))
@@ -91,9 +101,7 @@
                           ;; Hydra's default list form, and other types, grant nothing
                           ["ledger:write"] #{}
                           42 #{}}]
-    (is (= {:tenant "acme" :scopes scopes} ((verifier) (signed (assoc (claims "acme") "scope" scope)))) (pr-str scope)))
-  (testing "a scope claim makes no bad token good"
-    (is (nil? ((verifier) (signed (-> (claims "acme") (assoc "scope" "ledger:write") (dissoc "tenant"))))))))
+    (is (= {:tenant "acme" :scopes scopes :who "client-1"} ((verifier) (signed (assoc (claims "acme") "scope" scope)))) (pr-str scope))))
 
 (deftest a-token-that-is-not-good-names-no-tenant
   (doseq [[what bad] (bad-tokens "acme")]

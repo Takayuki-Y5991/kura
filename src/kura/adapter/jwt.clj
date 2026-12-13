@@ -1,11 +1,12 @@
 (ns kura.adapter.jwt
-  "Who sent a request: the tenant a Bearer access token names, and the scopes it grants, once
-  the token is checked. The token
+  "Who sent a request: the tenant a Bearer access token names, the scopes it grants and the
+  caller it names, once the token is checked. The token
   is a JWT from an OAuth 2.0 authorization server, got by the client credentials grant. Its
   signature is checked against the server's published keys (JWKS), and its issuer, audience and
   expiry against the configuration. The tenant is the value of one claim, named in the
   configuration, which only the authorization server writes. The scopes are those of the `scope`
-  claim, a space-separated string (RFC 8693, RFC 9068)."
+  claim, a space-separated string (RFC 8693, RFC 9068). The caller is the `sub` claim (RFC 9068:
+  with the client credentials grant, the client's id), kept with every write it makes."
   (:require [clojure.string :as str]
             [integrant.core :as ig])
   (:import (com.nimbusds.jose JOSEException JWSAlgorithm KeySourceException)
@@ -17,11 +18,17 @@
            (java.net URI)
            (java.text ParseException)))
 
+(def ^:private who?
+  "A `sub` claim's rule (issue 24): 1 to 255 printable ASCII characters, the space included, as for
+  an Idempotency-Key; it is stored with each write and printed in the request log."
+  (partial re-matches #"[\x20-\x7E]{1,255}"))
+
 (defn verifier
-  "A function from a token to its caller, {:tenant :scopes}, or nil when the token is not good (malformed,
+  "A function from a token to its caller, {:tenant :scopes :who}, or nil when the token is not good (malformed,
   unsigned, signed with another algorithm or key, from another issuer, for another audience,
   expired, without an expiry), or when its `:tenant-claim` is missing or not one non-empty
-  string; a list names no tenant, so a credential opens one at most. :scopes is the set of the
+  string, or its `sub` claim is missing or breaks `who?`; a list names no tenant, so a
+  credential opens one at most. :who is the `sub` claim. :scopes is the set of the
   `scope` claim's space-separated words; empty when it is missing or not a string, so such a token
   may read but not record. Nothing about a refused token
   is printed or kept. `:tenant-claim` is the claim's name as the issuer writes it, such as
@@ -46,14 +53,16 @@
                     ;; and exp and nbf checked against the clock with Nimbus's 60-second skew
                     (.setJWTClaimsSetVerifier (DefaultJWTClaimsVerifier. #{audience}
                                                                          (.build (.issuer (JWTClaimsSet$Builder.) issuer))
-                                                                         #{"exp" tenant-claim} nil)))]
+                                                                         #{"exp" "sub" tenant-claim} nil)))]
     (fn [^String token]
       (try (let [claims (.process processor token nil)
                  tenant (.getClaim claims ^String tenant-claim)
-                 scope (.getClaim claims "scope")]
-             (when (and (string? tenant) (seq tenant))
+                 scope (.getClaim claims "scope")
+                 who (.getClaim claims "sub")]
+             (when (and (string? tenant) (seq tenant) (string? who) (who? who))
                ;; shortcut: a scope claim that is a list (the `scp` list some issuers write) grants nothing; read it if an issuer needs it
-               {:tenant tenant :scopes (if (string? scope) (set (remove str/blank? (str/split scope #" "))) #{})}))
+               {:tenant tenant :scopes (if (string? scope) (set (remove str/blank? (str/split scope #" "))) #{})
+                :who who}))
            (catch KeySourceException e
              (throw (ex-info "The token issuer's key set cannot be fetched" {:type :kura/unavailable} e)))
            ;; the exception is dropped unread: its message may quote the token's claims

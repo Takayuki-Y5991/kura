@@ -294,7 +294,11 @@
     (testing "a price above the bound is refused for every caller"
       (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
                                                            (core/record! ledger (date "2026-10-02")
-                                                                         [{:fact :price :plan :max :yen 1000000001 :from (date "2026-12-01") :tax-treatment :exclusive}]))))))))))
+                                                                         [{:fact :price :plan :max :yen 1000000001 :from (date "2026-12-01") :tax-treatment :exclusive}]))))))))
+    (testing "a price below zero is refused for every caller"
+      (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
+                                                           (core/record! ledger (date "2026-10-02")
+                                                                         [{:fact :price :plan :max :yen -1 :from (date "2026-12-01") :tax-treatment :exclusive}]))))))))))
 
 ;; issue 23: no customer on a plan without a price
 

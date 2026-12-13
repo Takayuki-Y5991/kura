@@ -337,6 +337,12 @@
   (check-tenant tenant)
   (when (contains? (port/tenant-names tenants) tenant) (port/open tenants tenant)))
 
+(defn acting-as
+  "The ledger, its writes on record as made by who (issue 24): over HTTP, the caller the access
+  token names. A ledger held by code, as in the tests and the demo, need not act as anyone."
+  [ledger who]
+  (port/acting-as ledger who))
+
 (defn create-tenant!
   "Creates the tenant with an empty ledger and returns the ledger; for a tenant that exists,
   returns its ledger, losing nothing. Refuses a name that is not a `Tenant`."

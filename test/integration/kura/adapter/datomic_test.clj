@@ -259,3 +259,90 @@
     (is (not (core/on-record? ledger "cus_01JF3R00000000000000000002" today)) "the second customer is not recorded")
     (is (= (port/sign-up-under ledger "k1")
            {:customer "cus_01JF3R00000000000000000001" :details {:plan :basic :from today} :recorded-on today}))))
+
+;; issue 24: who made each write
+
+(defn- by-of
+  "Who recorded each thing the ledger knows of c1's October as known on the date, by where it shows."
+  [ledger known-on]
+  (let [{:keys [changes prices tax-rates issued credits]} (port/knowledge ledger "c1" (date "2026-10-01") (date known-on))]
+    {:changes (set (map (juxt :from :recorded-by) changes))
+     :prices (set (map (juxt :plan :recorded-by) prices))
+     :tax-rates (set (map :recorded-by tax-rates))
+     :issued (mapv :recorded-by issued)
+     :credits (mapv :recorded-by credits)}))
+
+(deftest a-ledger-acting-as-someone-signs-its-writes-and-one-that-is-not-signs-none
+  (let [ledger (system/ledger)
+        rules (core/acting-as ledger "rules-desk")]
+    (core/record! rules (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                                             {:fact :tax-rate :percent 10 :from (date "2026-01-01")}
+                                             {:fact :policy :plan :basic :on-overpayment :carry-credit :from (date "2026-01-01")}])
+    (core/record! ledger (date "2026-09-01") [{:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}])
+    (core/sign-up! (core/acting-as ledger "front-desk") (date "2026-10-01") (constantly "c1") {:plan :basic :from (date "2026-10-01")}
+                   "k1" #{"ledger:write"})
+    (core/issue! (core/acting-as ledger "billing") (date "2026-10-02") "c1" october)
+    (testing "each write shows who made it; the unsigned one, no one: the key is absent"
+      (is (= {:changes #{[(date "2026-10-01") "front-desk"]} :prices #{[:basic "rules-desk"] [:pro nil]}
+              :tax-rates #{"rules-desk"} :issued ["billing"] :credits []}
+             (by-of ledger "2026-10-02")))
+      (is (not-any? #(contains? % :recorded-by) (filter #(= :pro (:plan %)) (:prices (port/knowledge ledger "c1" (date "2026-10-01") (date "2026-10-02")))))))
+    (testing "the same sign-up sent again under its key by another caller records nothing: the first caller shows"
+      (core/sign-up! (core/acting-as ledger "retrier") (date "2026-10-02") (constantly "c2") {:plan :basic :from (date "2026-10-01")}
+                     "k1" #{"ledger:write"})
+      (is (= #{[(date "2026-10-01") "front-desk"]} (:changes (by-of ledger "2026-10-02")))))
+    (testing "a correction the same day shows who corrected, though both carry that day's time; the issue as issued keeps its own"
+      (core/record! (core/acting-as ledger "auditor") (date "2026-10-02") [{:fact :price :plan :basic :yen 3000 :from (date "2026-01-01") :tax-treatment :exclusive}])
+      (core/record! (core/acting-as ledger "auditor") (date "2026-10-02") [{:fact :price :plan :pro :yen 6000 :from (date "2026-01-01") :tax-treatment :exclusive}])
+      (is (= #{[:basic "auditor"] [:pro "auditor"]} (:prices (by-of ledger "2026-10-02"))))
+      ;; recorded and corrected on one day, the two transactions carry the same time: the later t decides
+      (doseq [[who yen] [["first" 9000] ["second" 9100] ["third" 9000]]]
+        (core/record! (core/acting-as ledger who) (date "2026-10-02") [{:fact :price :plan :team :yen yen :from (date "2026-01-01") :tax-treatment :exclusive}])
+        (is (contains? (:prices (by-of ledger "2026-10-02")) [:team who]) who))
+      (let [[issued] (:issued (port/knowledge ledger "c1" (date "2026-10-01") (date "2026-10-02")))]
+        (is (= "billing" (:recorded-by issued)))
+        (is (= "rules-desk" (get-in issued [:lines 0 :because :price :recorded-by])) "the price as it stood when issued")))
+    (testing "an adjustment issued later by another caller: each issue keeps its issuer"
+      (core/issue! (core/acting-as ledger "billing-2") (date "2026-10-03") "c1" october)
+      (is (= ["billing" "billing-2"] (:issued (by-of ledger "2026-10-03"))))
+      (is (= ["billing-2"] (:credits (by-of ledger "2026-10-03"))) "the credit it made, by its issuer"))
+    (testing "as known before a write, it is not there, and neither is its caller"
+      (is (= #{[:basic "rules-desk"] [:pro nil]} (:prices (by-of ledger "2026-10-01")))))))
+
+(deftest writes-by-anyone-and-no-one-share-one-lock
+  ;; issue 19's lock is keyed by the connection: acting as someone must not open a second lock
+  (let [tenants (doto (system/tenants) (core/create-tenant! "ab"))
+        opened #(core/ledger-of tenants "ab")]
+    (doseq [[label a b] [["unsigned, then signed" (opened) (core/acting-as (opened) "x")]
+                         ["two callers" (core/acting-as (opened) "x") (core/acting-as (opened) "y")]]]
+      (let [inside (promise) release (promise) order (atom [])
+            first-writer (future (port/alone a (fn [] (deliver inside true) @release (swap! order conj :first))))]
+        @inside
+        (let [second-writer (future (port/alone b #(swap! order conj :second)))]
+          (Thread/sleep 200)
+          (swap! order conj :released)
+          (deliver release true)
+          @first-writer @second-writer
+          (is (= [:released :first :second] @order) label))))))
+
+(def ^:private schema-before-issue-24 (vec (remove #(= :tx/by (:db/ident %)) datomic/schema)))
+
+(deftest a-tenant-made-before-callers-takes-them-once-a-store-starts
+  (let [store (system/tenants)
+        before (doto (with-redefs [datomic/schema schema-before-issue-24] (core/create-tenant! store "old"))
+                 (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                                                    {:fact :tax-rate :percent 10 :from (date "2026-01-01")}])
+                 (core/record! (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan :basic :from (date "2026-10-01")}]))
+        today (java.time.LocalDate/now java.time.ZoneOffset/UTC)]
+    (is (empty? (ident-ids (:conn before) #{:tx/by})) "made without the attribute")
+    (let [started (system/tenants {:prefix (:prefix store)})
+          ledger (core/ledger-of started "old")]
+      (is (= 1 (count (ident-ids (:conn ledger) #{:tx/by}))) "the start gave it the attribute")
+      (testing "its earlier writes show as made by no one, as known now and as known before the start"
+        (doseq [known-on ["2026-10-01" (str today)]]
+          (is (= {:changes #{[(date "2026-10-01") nil]} :prices #{[:basic nil]} :tax-rates #{nil} :issued [] :credits []}
+                 (by-of ledger known-on))
+              known-on)))
+      (testing "and a write after it is signed"
+        (core/record! (core/acting-as ledger "after") today [{:fact :plan-change :customer "c1" :plan :basic :from today}])
+        (is (= #{[(date "2026-10-01") nil] [today "after"]} (:changes (by-of ledger (str today)))))))))

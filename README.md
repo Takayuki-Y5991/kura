@@ -71,8 +71,8 @@ token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d 
   ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
 writer=$(token ledger:write); backdater=$(token "ledger:write ledger:backdate"); reader=$(token)
 claims='split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson'   # a JWT's payload
-echo "$writer" | jq -cR "$claims | {tenant, scope, aud, iss}"
-# {"tenant":"acme","scope":"ledger:write","aud":["kura"],"iss":"http://localhost:4444/"}
+echo "$writer" | jq -cR "$claims | {tenant, sub, scope, aud, iss}"
+# {"tenant":"acme","sub":"acme-backend","scope":"ledger:write","aud":["kura"],"iss":"http://localhost:4444/"}
 
 today=$(date -u +%F); next=$(date -u -d "$today +1 month" +%F)   # the service's today is UTC's
 # a sign-up under an Idempotency-Key, the backend's own name for this sign-up, so that it can
@@ -97,6 +97,11 @@ curl -s -H "Authorization: Bearer $writer" -d "{\"fact\":\"plan-change\",\"plan\
 # {"recorded-on":"2026-12-13","fact":{"fact":"plan-change","plan":"pro",...}}   (HTTP 200)
 curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
 # {"subtotal":6510,"tax":651,"total":7161,"action":"charge",...}
+# who recorded what owed used: the token's sub, here the client's id; the plan change from today
+# corrected the sign-up's plan. The dev data's price was recorded by code, so by no one (null)
+curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed" \
+  | jq -c '.because.invoice.lines[0].because | map_values({recorded, "recorded-by"})'
+# {"plan-change":{"recorded":"2026-12-13","recorded-by":"acme-backend"},"price":{"recorded":"2026-08-20","recorded-by":null}}
 
 # the billing cycle: a month from the day the backend chooses, here the sign-up day ten days ago
 issuer=$(token ledger:issue)   # issuing needs ledger:issue, and only it
@@ -206,6 +211,19 @@ no price in force for a plan it bills, such as one starting before the customer'
 day, or a ledger with no tax rate, is 409 on `owed` and issuing, the message naming
 what to record. Rules are not read back; `owed`
 shows under `because` the ones it used.
+
+Every write keeps who made it: the token's `sub` claim, which for a client credentials
+token is the client's id (`acme-backend` above). `owed` shows it as `recorded-by` beside
+`recorded` on each fact and rule under `because`, and on each issued entry; a
+correction shows who corrected, and what was issued keeps who issued it. The dev data,
+recorded by code at start, shows no `recorded-by`. A token without a `sub` of 1 to 255
+printable ASCII characters is 401. The service prints one line of JSON per request on
+standard output, beside "Serving on port 8080", never with the token, the body or the
+`Idempotency-Key`:
+
+```
+{"at":"2026-12-13T08:01:02.345Z","method":"POST","route":"/customers","path":"/customers","tenant":"acme","caller":"acme-backend","status":201,"ms":12}
+```
 
 The billing cycle is a month from the day the backend chooses, normally the sign-up day:
 12 March to 12 April, then 12 April to 12 May. `owed` and issuing take exactly such a

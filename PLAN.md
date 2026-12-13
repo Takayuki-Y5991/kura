@@ -1,137 +1,162 @@
-# Issue 23: no customer on a plan without a price
+# Issue 24: who made each write, and a request log
 
-Status: purpose and the rule agreed by the author on 2026-12-13 ("a plan with no price
-need not be usable"; the price must be in force on the fact's first day). Small and its
-answer in view, so no separate prototype: built to the goals, then shown to the author
-with the structure and the evidence together. Built and checked on 2026-12-13 (see
-"Result"); accepted by the author the same day. Issues 1 to 22 are done; their conclusions
-are in ARCHITECTURE.md and PRODUCT.md, and the plan of issue 22 with its diagram and
-evidence is in commit `667faf9`.
+Status: purpose, goals and means agreed by the author on 2026-12-13, the five points
+under "Decided" each as proposed; built and checked on 2026-12-13 (see "Result"), not yet
+accepted by the author. It is the first issue toward the stage 2 exit (PRODUCT.md, "Stage 2
+exit", condition 2). The means are drawn before any code because the schema changes.
+Issues 1 to 23 are done; their conclusions are in ARCHITECTURE.md and PRODUCT.md, and
+the plan of issue 23 with its diagram and evidence is in commit `35f0270`.
 
 ## Purpose
 
-Whoever records a customer's plan learns at once when the plan cannot be billed: a
-mistyped plan name, or a plan whose price starts later, is refused when it is recorded,
-with the missing price named, and not discovered when someone asks what the customer
-owes. Since issue 22 such a customer is recorded and `owed` answers 409 until a price
-appears.
+A tenant that asks "who changed this price" or "who issued this invoice" gets an answer
+from the ledger itself, and whoever runs the service can see from its log what was asked
+of it and how it answered. Today a write keeps the day it was recorded and nothing about
+its caller: the verifier hands on the tenant and the scopes and drops the rest, and a
+transaction carries only its time. No request leaves a line anywhere.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`, and by `-M:test:pro`)
 
-1. A sign-up or a plan change to a plan with no price in force on its first day is
-   refused as a conflict (409 over HTTP), the message naming the plan and the day and
-   saying to record a price taking effect on or before it. Nothing is recorded.
-2. The same for a move: a plan change moved to a day on which its plan has no price in
-   force is refused.
-3. With the price on record first, the same request is recorded. A price that takes
-   effect on the very day counts.
-4. A price and a sign-up recorded in one list count together, whatever their order in
-   the list: the list is one write, and after it both are on record. (Over HTTP a
-   request holds one fact, so this is for callers that hold the ledger: tests, the
-   demo, the dev data.)
-5. An idempotent retry of a sign-up already recorded under its key is answered as the
-   first time, as in issue 20; the new check concerns only what would be recorded.
-6. `owed` and issuing still refuse plainly when the period's first day has no price in
-   force (a period that starts before the customer's first day, for example): that
-   refusal of issue 22 stays.
-7. Every existing test and the demo pass; those that had to change are counted and
-   named, with why.
-8. `kura.port`'s operations, the fact shapes, the Datomic schema and `kura.core.owed` do
-   not change; the boundary test still holds.
-9. ARCHITECTURE.md, README.md and PRODUCT.md say it; the issue candidate is removed.
+1. Every write made over HTTP (a rule, a sign-up, a later fact, an issue) is on record
+   with the caller the access token names. Kept with the write itself, in the same
+   transaction, so there is no write without it and no way to change it afterwards.
+2. It can be read back: in the answer of `owed`, each fact and rule under `because`, and
+   each issued adjustment, shows who recorded it. A correction shows who made the
+   correction; what was issued earlier keeps who issued it.
+3. A token that names no caller is not a good token: 401, as for a missing tenant claim.
+4. A sign-up answered again under its idempotency key records nothing, so it shows the
+   first caller, not the one who retried.
+5. Writes by code that holds the ledger (tests, the demo, the dev data) need not name
+   anyone; they show as recorded by no one, and their call sites do not change.
+6. A tenant database made before this issue takes the change at start, as in issue 20,
+   and its earlier writes show as recorded by no one.
+7. Every request leaves one line on standard output, as JSON: the time, the method, the
+   route, the tenant and the caller when the token was good, the status, how long it
+   took. No token, no body and no secret is in it; a test reads the lines of a request
+   with a token and a body and finds neither.
+8. The boundary test still holds; `kura.core.owed` and the fact shapes do not change.
+9. ARCHITECTURE.md, README.md and PRODUCT.md describe it; the stage 2 exit's condition
+   2 is marked met.
 
 ## Not in this issue
 
-- A list of plans as a thing of its own, or a way to retire a plan.
-- Refusing a price change because customers are on the plan. A price is never removed,
-  only corrected or superseded, so a plan once priced from a day stays priced from it.
-- Checking a list's facts against one another in general (a sign-up and its move in
-  one list): only prices in the same list are counted. The shortcut noted in
-  `core/record!` stays.
+- A route that lists writes by caller or by day. Who recorded a fact is shown where
+  the fact is shown.
+- Shipping, rotating or searching the log; a log library. One line per request to
+  standard output is what a process manager or a container collects.
+- Logging reads of the ledger made by code that holds it; logging the dev token hook.
+- Names of people. The caller is whatever the issuer puts in the token for its client.
 
-## Means
+## Means (agreed on 2026-12-13)
 
-The check is one more refusal in `core/check-against-record`, which every write of a
-customer's fact passes through; yellow is changed, white untouched.
+Green is new, yellow changed, white untouched.
 
 ```mermaid
 flowchart TD
-  R["core/record! (a list of facts, one write)"] -->|"the list's prices"| C["core/check-against-record: the customer's own checks first (404, day taken), then the price"]
-  S["core/sign-up! under a key"] -->|"only when the key is unused (issue 20)"| C
-  C -->|":sign-up, :plan-change: plan on :from; :plan-change-moved: the moved change's plan on :to"| P["core/check-priced: asks the invoice for one day from that day, keeps only a missing price"]
-  P --> O["kura.core.owed/invoice: its refusal of issue 22, the rule and the message"]
-  C -->|"prices known before the list"| K["port/knowledge :prices"]
+  T["access token"] --> V["kura.adapter.jwt/verifier: tenant, scopes and now the caller, from the sub claim (changed)"]
+  V --> H["kura.adapter.http: opens the caller's ledger as that caller (changed)"]
+  H --> A["core/ledger-of, then core/acting-as (ledger, who): the same ledger, its writes signed (new)"]
+  A --> W["core/record!, issue!, sign-up!, record-rule!: arguments as today"]
+  W --> D["kura.adapter.datomic transact!: adds :tx/by to the transaction when the ledger is signed (changed)"]
+  D --> S["schema: one attribute on the transaction, :tx/by (changed)"]
+  R["kura.adapter.datomic readers: return who recorded each fact, rule and issue, none when absent (changed)"] --> O["owed's answer: recorded-by under because and on what was issued"]
+  L["kura.adapter.http request log: one JSON line per request (new)"]
+  classDef new fill:#dfd,stroke:#393,color:#000
   classDef chg fill:#ffd,stroke:#993,color:#000
-  class R,C,P chg
+  class A,L new
+  class V,H,D,S,R chg
 ```
 
 One purpose per part:
 
-- `core/check-against-record` (changed): refuse what contradicts the record; now also a
-  plan with no price in force on the fact's first day. The prices it counts are those
-  known before the list, a listed price correcting one with its plan and day, plus the
-  list's own.
-- `core/check-priced` (new, private): say whether a plan has a price in force on a day,
-  by the invoice's own rule. It asks `kura.core.owed/invoice` for a one-day period with
-  the one plan and keeps only the missing-price refusal, so "in force" and its message
-  are stated once, in the invoice, and `kura.core.owed` did not change.
-- `core/record!` (changed): passes the list's prices to the check; its shortcut comment
-  now says what of the list is counted.
-- `kura.port`, the fact shapes, the schema, `kura.core.owed`, the HTTP adapter:
-  unchanged.
+- `kura.adapter.jwt/verifier` (changed): who sent the request, now with the caller.
+- `core/acting-as` and one operation on `port/Ledger` behind it (new): a ledger whose
+  writes are signed with a caller. The writes keep their arguments, so the hundred or so
+  call sites in the tests and the demo do not change (69 of `core/record!` alone).
+- `kura.adapter.datomic` `transact!` and schema (changed): the caller goes on the
+  transaction entity, next to the recorded time, in the same transaction as the write.
+- `kura.adapter.datomic` readers (changed): they already read each fact's transaction
+  for its time; they also return who.
+- Request log (new): what was asked and how it was answered, for whoever runs the
+  service.
+- `kura.core.owed` is untouched: it passes what it is given through under `because`.
 
-## Result (2026-12-13; accepted by the author the same day)
+## Decided (author, 2026-12-13: each as proposed)
 
-`clojure -M:test`: 146 tests, 2126 assertions, 0 failures, exit 0. `clojure -M:test:pro` (transactor in Docker): 146 tests, 2131 assertions, 0 failures, exit 0 (run before one redundant HTTP assertion was dropped).
-The changed README commands were walked against the dev Hydra and `clojure -M:serve` on
-2026-12-13: a sign-up to the plan `unpriced`, 409 "No price for plan :unpriced is in
-force on 2026-12-13; record one taking effect on or before it first"; `owed` for the
-`team` customer over a month starting five days before `team`'s price, 409 "No price
-for plan :team is in force on 2026-11-28 ..."; the rest of the walk as before (`team`
-9,900, the rise, the adjustment of 220). The dev tenants start at `-M:serve` as before:
-the demo records its prices before its customers.
+1. Who the caller is. Proposed: the token's `sub` claim, required, 1 to 255 printable
+   ASCII characters; with the client credentials grant it is the client's id. A token
+   without it is 401.
+2. How the caller reaches storage. Proposed: on the ledger value (`acting-as`), so no
+   write changes its arguments. The alternative is one more argument on every write,
+   as the recorded date is: plainer, and about a hundred call sites to edit, each of
+   which would pass "nobody".
+3. Where it is read. Proposed: in `owed`'s answer, where the facts already are
+   (`recorded-by`). The alternative is the store only, read by an operator with a
+   query, which would leave the tenant unable to ask.
+4. Writes without a caller are allowed below HTTP (goal 5). The alternative, refusing
+   them, makes the demo and every test name someone.
+5. The log. Proposed: JSON lines on standard output, written with Cheshire, which is
+   already a dependency; no log library.
 
-With the check in, the suite found three tests in two namespaces that record a customer
-on a plan with no price; none in the demo, the dev data or `docker/durability.clj`:
+## Result (2026-12-13; accepted by the author on 2026-12-13)
 
-- `kura.core-test/two-writers-at-once-cannot-both-pass-a-check-only-one-should-pass`
-  (issue 19) and `kura.core-test/a-sign-up-sent-twice-at-once-under-one-key-is-one-customer`
-  (issue 20): they test the lock and the key, and prices were irrelevant to them; each
-  now records its plans' prices first.
-- `kura.adapter.http-test/a-ledger-that-lacks-a-rule-answers-plainly` (issue 22): it
-  signed a customer up on an unpriced plan to reach `owed`'s 409, which this issue
-  forbids; it now records the price from the customer's first day and meets the missing
-  price with a period that starts before it (goal 6).
+`clojure -M:test`: 154 tests, 2210 assertions (2212 before two duplicate assertions were removed at acceptance), 0 failures, exit 0. `clojure -M:test:pro`
+(transactor in Docker): 154 tests, 2216 assertions, 0 failures, exit 0. Neither run
+prints a request log line. The README was walked against the dev Hydra and
+`clojure -M:serve`: the dev Hydra's token carries `"sub":"acme-backend"`, the client's id;
+`owed` showed `recorded-by` `acme-backend` on the sign-up's plan change, the `team` price
+and its correction and the issued period, and `null` (absent) on the dev data's prices;
+the service printed one line per request (35 for the walk), none holding `eyJ` or the
+Idempotency-Key.
 
-The generated stories (`kura.owed-properties-test`) call `kura.core.owed` directly, not
-`core/record!`, and did not change.
+Decided where the plan left room: the verifier's key is `:who`; `recorded-by` is absent,
+not null, when no one is on record, as `tax-treatment` is when not recorded; the credit
+entries under `because` carry it too, being issued entries; the readers take the
+connection, to ask the log for the order of transactions of one date; the log's fields
+are `at`, `method`, `route`, `path`, `tenant`, `caller`, `status`, `ms`.
 
-1. Met. `kura.core-test/a-plan-without-a-price-on-the-first-day-takes-no-customer`: a
-   sign-up to a plan with no price, and to one whose price starts the day after, are
-   `:conflict` with "Refused {...}: No price for plan :team is in force on 2026-10-01;
-   record one taking effect on or before it first", nothing recorded; a plan change
-   likewise. Over HTTP, `kura.adapter.http-test/a-plan-without-a-price-takes-no-customer-over-http`:
-   409 on the sign-up and plan-change routes, the message naming plan and day.
-2. Met. The same tests: a move of a plan change to a day before its plan's price is
-   `:conflict` (409 over HTTP), and the change stays where it was.
-3. Met. The same tests: with a price from the very day, the sign-up, the plan change and
-   the move are recorded (201 and 200 over HTTP); a plan change for a customer not on
-   record is still `:not-found`, the customer checked first.
-4. Met. `a-price-in-the-same-list-counts-wherever-it-stands`: a sign-up before its price
-   in one list, and after it, are recorded; a listed price from a later day does not
-   count; a sign-up and a plan change of one customer in one list still fail as before
-   (`:not-found`): only prices are counted.
-5. Met. `a-retry-under-its-key-is-answered-before-the-price-is-asked`: through a ledger
-   that knows no price, a retry under the key is answered as the first time, and a new
-   sign-up under another key is `:conflict`.
-6. Met. `a-ledger-that-lacks-a-rule-answers-plainly`: `owed` and issuing for a period
-   starting before the plan's price are 409 naming the price; with no tax rate, 409
-   naming it; with both, 200.
-7. Met. Every test and the demo pass; three tests changed, named above with why.
-8. Met. `kura.port`, the fact shapes, the schema and `kura.core.owed` are unchanged; the
-   boundary test passes. The HTTP adapter did not change.
-9. Met. ARCHITECTURE.md (the 409 row, the section on the check and same-list prices,
-   the critical point on what a list checks), README.md (the terms paragraph, the
-   `unpriced` sign-up refused, a period before the price for `owed`'s 409), PRODUCT.md
-   (issue candidate removed and the rest renumbered, the decision record, a line under
-   the fourteenth hypothesis's "What weakens it").
+What the plan had wrong: "`get-else` or the equivalent". `get-else` naming `:tx/by`, as
+known on a day before the start that installed it, is refused by Datomic ("Unable to
+resolve entity: :tx/by", Local); the readers find the attribute by its ident instead.
+
+Tests that changed, and why: `kura.adapter.jwt-test` `a-good-token-names-its-tenant` and
+`a-good-token-grants-the-words-of-its-scope-claim` (the verifier's answer has `:who`);
+`kura.adapter.http-test` `a-failure-after-start-is-answered-500-without-its-cause` and
+`slowed` (test doubles of `port/Ledger` need `acting-as`), and its `server` helper (takes a
+sink, by default dropping lines). No write call site changed.
+
+1. Met. `every-write-over-http-shows-its-caller-in-owed`: a rule, a sign-up, a later fact
+   (a discount) and an issue, each by its own caller over HTTP. `:tx/by` is written by
+   `transact!` in the write's own transaction, on all three write paths.
+2. Met. The same test: each shows `recorded-by` beside `recorded` in `owed`; a price
+   corrected by `auditor` shows `auditor`, the period issued before keeps `billing`
+   and the price as it stood (`rules-desk`); a later issue by `billing-2` leaves the
+   first with `billing`, and the credit it made shows `billing-2`. In
+   `kura.adapter.datomic-test`
+   `a-ledger-acting-as-someone-signs-its-writes-and-one-that-is-not-signs-none`, a price
+   recorded and corrected three times on one day shows the last corrector.
+3. Met. `jwt-test/bad-tokens` has five more kinds (no `sub`, empty, 256 characters, a line
+   break, outside printable ASCII), each nil in `jwt-test` and 401 in
+   `a-token-that-is-not-good-is-401-says-not-why-and-is-never-printed`.
+4. Met. `a-sign-up-answered-again-under-its-key-shows-the-first-caller` (HTTP) and the
+   datomic test above: the retry by another caller shows the first.
+5. Met. The datomic test: an unsigned write has no `:recorded-by`;
+   `a-write-by-code-that-holds-the-ledger-shows-no-one`: the dev data's answer names no one.
+   No call site of a write changed.
+6. Met. `a-tenant-made-before-callers-takes-them-once-a-store-starts`, Local and Pro: made
+   without `:tx/by`, given it at the next start, its earlier writes show no one as known
+   before and after the start, and a later signed write shows its caller.
+7. Met. `every-request-leaves-one-line-with-no-token-and-no-body`: seven requests (201, 400,
+   200, two 401, 404, 405), one line each with the fields above, none holding the token,
+   `eyJ`, a body's value, the Idempotency-Key or the query string.
+   `the-server-logs-to-its-sink-what-jetty-refuses-too`: a request Jetty refuses is
+   logged without its path. A request Jetty cannot parse at all leaves no line.
+8. Met. The boundary test passes; `kura.core.owed`, `port/Fact` and the fact shapes are
+   unchanged (`git diff`). `writes-by-anyone-and-no-one-share-one-lock`: an unsigned and
+   a signed ledger, and two callers, wait on one lock.
+9. Met. ARCHITECTURE.md (the eight operations, the section "Who made each write, and the
+   request log", the 401 row, the JSON form, the schema change, critical points; "a
+   request log" is gone from the list of what is not handled), README.md (the `sub` in
+   the token, `recorded-by` in the walk, the log line), PRODUCT.md (stage 2 exit
+   condition 2 marked met, the candidate removed and the rest renumbered, the decision
+   record).
