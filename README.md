@@ -396,25 +396,51 @@ older service's databases under it.
 
 **Storage.** Datomic Pro through the peer API, a database per tenant, named by the
 configured `:prefix` and the tenant's name (`kura-acme` for the prefix `kura-`). The
-production storage named for Kura is PostgreSQL. **PostgreSQL storage has not been run
-with Kura**: no PostgreSQL and no JDBC driver are in this repository, and everything here
-ran on Datomic's dev storage. Running it needs the PostgreSQL JDBC driver on the `:pro`
-classpath and a transactor configured for it, per Datomic's documentation.
+production storage named for Kura is PostgreSQL, and Kura has run on it (issue 27,
+2026-12-13, Linux, Docker Engine): Datomic Pro 1.0.7745, PostgreSQL 18.7 (the official
+image `postgres:18.7-trixie`), and the PostgreSQL JDBC driver 42.7.11 on the `:pro`
+classpath, the version the transactor ships. `docker/sql.yaml` starts PostgreSQL and a
+second transactor that stores in it, beside the dev transactor and without changing it:
+
+```sh
+docker compose -f docker/sql.yaml up -d --build   # kura-postgres on 127.0.0.1:5433, kura-transactor-sql on 127.0.0.1:4337
+clojure -J-Dkura.config=pro-sql -M:test:pro        # the whole suite on it (a fresh prefix, deleted at exit)
+clojure -J-Dkura.config=pro-sql-kept -M:pro:tenant <name>   # a store that lasts; -M:pro:serve serves it
+docker/durability.sh sql                           # restart, backup and restore on it; empties its storage
+docker compose -f docker/sql.yaml stop
+```
+
+On it the whole suite passed (164 tests, 104 s, where dev storage took 339 s), a kept
+store gave the same answers after PostgreSQL, the transactor and the service were each
+restarted, and a tenant's database restored into emptied storage gave the same answers.
+`docker/postgres-datomic.sql` is Datomic's own set-up (`bin/sql/postgres-*.sql` of the
+distribution) in one file, which the image runs on an empty volume. The transactor exits
+when PostgreSQL goes away ("Heartbeat failed"), leaving its restart to a supervisor;
+`restart: on-failure` is that supervisor here, and it was back about 30 s after PostgreSQL.
+After the transactor starts, a new peer is refused for about 10 s more (`Error
+communicating with HOST 0.0.0.0 or ALT_HOST localhost on PORT 4337`): Kura started then
+stops with that line and exit 1; started again, it connects.
 
 The address is the one Datomic's `get-database-names` takes, with `*` where the database
-name goes; Kura puts each tenant's database name in its place:
+name goes; Kura puts each tenant's database name in its place. As used against
+`docker/sql.yaml` (`config/pro-sql.edn`, from the host), and for the dev transactor:
 
 ```
-datomic:sql://*?jdbc:postgresql://<host>:5432/datomic?user=<user>&password=<password>
+datomic:sql://*?jdbc:postgresql://localhost:5433/datomic?user=datomic&password=<password, percent-encoded once>
 datomic:dev://<host>:<port>/*?password=<password>
 ```
 
 The address is a secret: the configuration reads it with `#kura/secret-from-env`, and Kura
-hides it, and the password in it, from what it prints. Writing the address, encoding
-included, is yours, and Kura cannot check it: Datomic's documentation says query values
-must be URL-encoded, but its dev storage passes an encoded password on still encoded, and
-how the PostgreSQL driver reads one has not been tried. A password of letters, digits and
-`- . _ ~` needs no encoding anywhere. For the dev transactor the configuration may instead give `:host`,
+hides it, and the password in it, from what it prints. **On PostgreSQL, percent-encode
+the password once**, as `jq -rR @uri` or Java's `URLEncoder` does (a space as `%20` or
+`+`). Tried on 2026-12-13 with a throwaway role whose password held one of `& # % + @ : /
+? = ; ' " \ ! $ ~ *` or a space, and with all of them at once: encoded once, every one
+connects; encoded twice, none does; raw, `&` cuts the password, `%` and `+` are decoded,
+and `#` cuts the address (`No suitable driver`), while the others happen to pass raw.
+Kura refuses at start a `:uri` holding a raw `#`, with one line; any other mistake it
+cannot tell from a password meant so, and it shows as `password authentication failed`.
+A password of letters, digits and `- . _ ~` needs no encoding anywhere. For the dev
+transactor the configuration may instead give `:host`,
 `:port` and `:password` (as `config/pro.edn` does); then the password may hold only
 letters, digits and `- . _ ~`. Datomic's dev address cannot carry `&`, `#`, `%` or a
 space, raw or percent-encoded (tried on 1.0.7745), so Kura refuses such a password at
@@ -428,11 +454,31 @@ docker exec kura-transactor bin/datomic backup-db "datomic:dev://localhost:4334/
 docker exec kura-transactor bin/datomic restore-db file:/backup/<db> "datomic:dev://localhost:4334/<new-db>?password=kura-dev"
 ```
 
-On other storage, the same `bin/datomic backup-db <address> <backup-uri>` from Datomic's
-distribution, with the address written as above and the database name for `*`; keep the
-password out of shell history. A backup is incremental and runs against a live system.
-Restore needs the peers stopped, Kura included. Restore was checked only into emptied dev
-storage under a new name (`docker/durability.sh`), not over a live database.
+On PostgreSQL, the same in the transactor of `docker/sql.yaml`, which reaches PostgreSQL
+as `postgres:5432` (its dev-only password, as in `config/pro-sql.edn`):
+
+```sh
+docker exec kura-transactor-sql bin/datomic backup-db "datomic:sql://<db>?jdbc:postgresql://postgres:5432/datomic?user=datomic&password=kura-dev-sql" file:/backup/<db>
+```
+
+and `restore-db file:/backup/<db> <address with <new-db>>` the same way. Elsewhere, the
+same `bin/datomic backup-db <address> <backup-uri>` from Datomic's distribution, with the
+address written as above and the database name for `*`; keep the password out of shell
+history. A backup is incremental and runs against a live system. Restore needs the peers
+stopped, Kura included. Restore was checked only into emptied storage under a new name,
+dev and PostgreSQL (`docker/durability.sh`, `docker/durability.sh sql`), not over a live
+database.
+
+**When the storage cannot be reached.** Measured on 2026-12-13 with the tenant command,
+whose JVM takes about 4 s to start: PostgreSQL stopped, an unknown host or a wrong
+password, 13 s, of which about 9 s are the peer's retries, each logged by the JDBC pool
+on stderr (22 stack traces, about 1,000 lines), then Kura's one line, `No Datomic storage
+reached at the configured :uri: org.postgresql.util.PSQLException: ...`, and exit 1. A
+host that never answers, 53 s; with the driver's `connectTimeout=2` added to the `:uri`
+(`...:5433/datomic?connectTimeout=2&user=...`), 15 s. The transactor stopped, 4 s and one
+line. In a running service, each request while PostgreSQL was stopped took 10.5 s and
+failed; reads went on while only the transactor was stopped; after either came back the
+answers were the same.
 
 **Creating a tenant.** `clojure -J-Dkura.config=production -M:pro:tenant <name>`: 2 to 32
 lowercase letters, digits and hyphens, starting with a letter. One line and exit 0 for
@@ -443,12 +489,15 @@ tenant, on a store that lasts" above).
 
 **Not tried.**
 
-- PostgreSQL storage, or any storage but Datomic's dev storage.
+- A managed PostgreSQL, TLS between the parts, a standby transactor; a PostgreSQL major
+  other than 18; storage other than dev and PostgreSQL; a transactor's `sql-password`
+  other than letters, digits and `-`.
 - More than one Kura process on a store, but for the `tenant` command beside the service.
 - Docker Desktop, macOS and Windows: everything ran on Linux with Docker Engine.
 - What Kura hides from its output has holes: libraries that log through
   `java.util.logging` (Datomic's JDBC pool printed connection failures to stderr; none named
-  a secret in the cases tried), a cut-off piece of a secret printed without `password=`
+  a secret in the cases tried, among them on PostgreSQL a wrong password, PostgreSQL
+  stopped, the transactor stopped, an unknown host), a cut-off piece of a secret printed without `password=`
   before it, and a very short secret, which is hidden wherever its characters appear.
 - An issuer other than the dev Hydra, a proxy, scheduled backups, monitoring.
 

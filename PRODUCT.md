@@ -93,9 +93,9 @@ routes without end.
    by the author. "Running Kura" in README.md says how the service sits; the Pro adapter
    takes the storage's whole address (`:uri`); `kura.service` and `kura.new-tenant` are in
    `src/`, run with `-M:pro:service` and `-M:pro:tenant`; a sample production
-   configuration is `config/production.sample.edn`. Caveats: PostgreSQL storage is named
-   and its address configurable, but it has not been run with Kura (author, 2026-12-13:
-   written as not tried); a password the dev address cannot carry is refused at start,
+   configuration is `config/production.sample.edn`. Caveats: PostgreSQL storage was named
+   and its address configurable, but not yet run with Kura (run since issue 27,
+   2026-12-13); a password the dev address cannot carry is refused at start,
    while with `:uri` its encoding is the operator's; hiding secrets has known holes
    (logging through `java.util.logging`, a cut-off piece of a secret, a very short
    secret), listed in ARCHITECTURE.md.
@@ -115,7 +115,8 @@ routes without end.
    each issue; after the service restarts the period is still settled (0 owed); the
    request log's 15 lines name tenant, caller and status and hold no token or secret.
    Not walked: a second tenant's token against this one's customer (covered by tests
-   only), PostgreSQL storage, the production sample configuration with a real issuer.
+   only), PostgreSQL storage (run since, in issue 27), the production sample configuration
+   with a real issuer.
 
 Not in stage 2, each its own issue if it is ever wanted: reading back (customers,
 rules, what was issued) and an OpenAPI document; a `Location` header; idempotency keys
@@ -379,8 +380,8 @@ What weakens it:
 - Pro differs from Local where no test looks: a refused transaction throws another
   exception type, and query results come back as a set, not a vector. Nothing depends on
   either today.
-- Pro ran on dev storage, one transactor and one peer on one machine. PostgreSQL storage
-  and more than one peer are untried.
+- Pro ran on dev storage, one transactor and one peer on one machine; on PostgreSQL
+  storage too since issue 27. More than one peer is untried.
 
 The ninth one [hypothesis, agreed as the thing to check on 2026-12-12]: that the core's
 use cases are enough for an HTTP caller, that is, `kura.core`, `kura.core.owed` and
@@ -720,6 +721,10 @@ author's decision.
    Done in issue 26 (2026-12-13; accepted by the author): stage 2 exit 3, how
    the service is placed ("Running Kura"), the storage's address from the configuration,
    the two secret-handling limits, the entry points in `src/`.
+   Done in issue 27 (2026-12-13; accepted by the author): Kura run on
+   PostgreSQL storage in Docker (`docker/sql.yaml`, PostgreSQL 18.7, the JDBC driver
+   42.7.11 under `:pro`): the suite, a kept store across restarts, backup and restore;
+   the password rule on PostgreSQL (percent-encode once; a raw `#` refused at start).
 2. Stage 2 exit 4: the whole cycle walked once on `-M:serve:pro` with the dev Hydra.
    The candidates below are not in stage 2 (see "Stage 2 exit").
 3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns

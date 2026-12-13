@@ -1,0 +1,44 @@
+# PostgreSQL and a second Datomic Pro transactor that stores in it (issue 27), beside the dev
+# transactor of compose.yaml, which this file leaves alone. Local development only.
+#   docker compose -f docker/sql.yaml up -d --build
+# Peers reach PostgreSQL at localhost:5433 and the transactor at localhost:4337 (config/pro-sql.edn).
+name: kura-sql
+services:
+  postgres:
+    # 18: the newest major older than the JDBC driver 42.7.11 that Datomic 1.0.7745 ships (April 2026)
+    image: postgres:18.7-trixie
+    container_name: kura-postgres
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      # the superuser's dev-only password, not a secret
+      POSTGRES_PASSWORD: kura-dev-postgres
+    volumes:
+      - kura-postgres-data:/var/lib/postgresql
+      # run once, on an empty volume: Datomic's role, database and table
+      - ./postgres-datomic.sql:/docker-entrypoint-initdb.d/datomic.sql:ro
+    healthcheck:
+      # over TCP: the image's first start runs the init script on a server listening on its socket only
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "datomic", "-d", "datomic"]
+      interval: 2s
+      retries: 30
+  transactor:
+    build: .
+    image: kura-datomic:1.0.7745
+    container_name: kura-transactor-sql
+    command: ["bin/transactor", "config/sql-transactor.properties"]
+    # it exits ("Heartbeat failed") when PostgreSQL goes away, and Datomic leaves restarting it to a
+    # supervisor: Docker restarts it until PostgreSQL is back
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4337:4337"
+    volumes:
+      - ./sql-transactor.properties:/opt/datomic/config/sql-transactor.properties:ro
+      # bin/datomic backup-db writes here; kept apart so the PostgreSQL volume can be emptied
+      - kura-sql-backup:/backup
+volumes:
+  kura-postgres-data:
+  kura-sql-backup:

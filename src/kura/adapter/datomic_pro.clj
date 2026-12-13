@@ -141,10 +141,12 @@
     (throw (ex-info "Give either :uri or :host, :port and :password, not both" {}))
     (and uri (not (instance? char/1 uri)))
     (throw (ex-info ":uri should be read with #kura/secret or #kura/secret-from-env" {}))
-    uri
-    (if (str/includes? (String. ^chars uri) "*")
-      uri
-      (throw (ex-info ":uri should have * where the database name goes, as Datomic's get-database-names takes it" {})))
+    (and uri (not (str/includes? (String. ^chars uri) "*")))
+    (throw (ex-info ":uri should have * where the database name goes, as Datomic's get-database-names takes it" {}))
+    ;; tried on 1.0.7745 (issue 27): a raw # cuts the address, on dev storage and on PostgreSQL alike
+    (and uri (str/includes? (String. ^chars uri) "#"))
+    (throw (ex-info ":uri holds a #, which cuts the address: percent-encode the password once (# as %23)" {}))
+    uri uri
     (not (instance? char/1 password))
     (throw (ex-info ":password should be read with #kura/secret or #kura/secret-from-env" {}))
     (not (re-matches dev-password (String. ^chars password)))
@@ -156,12 +158,16 @@
 
 ;; :uri, any storage Datomic's peer can reach, written as Datomic's get-database-names takes it, with
 ;; '*' for the database name: datomic:sql://*?jdbc:postgresql://host:5432/datomic?user=u&password=p.
+;; On PostgreSQL (issue 27, driver 42.7.11) the password is percent-encoded once: raw, & cuts it, %
+;; and + are decoded, # cuts the address; encoded twice, it arrives encoded. Only # can be told here.
 ;; Or :host, :port and :password, the dev transactor's. Either secret is a char array (kura.service's
 ;; #kura/secret and #kura/secret-from-env), never a string, so it is never printed.
 ;; :prefix starts the name of every tenant's database; :fresh makes a new one, kura-<uuid>-, whose
 ;; databases are deleted when the system halts.
-;; shortcut: only dev storage has been run (issue 26); a :uri store's reachability is the peer's own
-;; first error, which Tomcat's JDBC pool may also log on stderr; check it ahead when one is run
+;; shortcut: a :uri store's reachability is the peer's own first error: on PostgreSQL (issue 27) after
+;; about 10 s of retries (refused, unknown host, wrong password), each logged by Tomcat's JDBC pool on
+;; stderr with no secret; 50 s for a host that never answers, 11 s with the driver's connectTimeout=2
+;; in the :uri. Check ahead, with a bound of Kura's own, if a start must fail faster
 (defmethod ig/init-key ::tenants [_ {:keys [uri host port prefix] :as options}]
   (let [address (address options)
         ;; what comes after the database name holds every credential, in each URI form Datomic

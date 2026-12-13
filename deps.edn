@@ -23,7 +23,10 @@
          :main-opts ["-m" "cognitect.test-runner"]}
   ;; Datomic Pro through the peer API, on the transactor of docker/compose.yaml:
   ;; clojure -M:test:pro runs the tests with config/pro.edn instead of config/local.edn
-  :pro {:extra-deps {com.datomic/peer {:mvn/version "1.0.7745"}}
+  ;; and with -J-Dkura.config=pro-sql on PostgreSQL storage (docker/sql.yaml), through its JDBC
+  ;; driver: the version Datomic 1.0.7745's transactor ships in lib/
+  :pro {:extra-deps {com.datomic/peer {:mvn/version "1.0.7745"}
+                     org.postgresql/postgresql {:mvn/version "42.7.11"}}
         :jvm-opts ["-Dkura.config=pro"]}
   :demo {:extra-paths ["demo"]
          :main-opts ["-m" "kura.demo"]}

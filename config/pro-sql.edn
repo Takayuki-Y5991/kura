@@ -1,0 +1,9 @@
+;; Datomic Pro on PostgreSQL storage, the transactor of docker/sql.yaml, for
+;; `clojure -J-Dkura.config=pro-sql -M:test:pro`. Only the store: tests start nothing else.
+{[:kura/tenants :kura.adapter.datomic-pro/tenants] {;; the dev-only password of docker/postgres-datomic.sql,
+                                                    ;; not a secret; a real deployment reads the address
+                                                    ;; from the environment (production.sample.edn)
+                                                    :uri #kura/secret "datomic:sql://*?jdbc:postgresql://localhost:5433/datomic?user=datomic&password=kura-dev-sql"
+                                                    ;; a new prefix per system, its databases
+                                                    ;; deleted when it halts
+                                                    :prefix :fresh}}

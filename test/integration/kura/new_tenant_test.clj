@@ -11,7 +11,7 @@
             [kura.system :as system])
   (:import (java.time Clock LocalDate)))
 
-(def ^:private pro? (= "pro" (System/getProperty "kura.config")))
+(def ^:private pro? (str/starts-with? (str (System/getProperty "kura.config")) "pro"))
 (defn- date [s] (LocalDate/parse s))
 
 (defn- kept

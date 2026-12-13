@@ -1,161 +1,119 @@
-# Issue 26: how the service is placed
+# Issue 27: Kura on PostgreSQL storage
 
-Status: purpose and goals agreed by the author on 2026-12-13; the prototype's structure
-approved on 2026-12-13; built and checked (Result, below), accepted by the author on 2026-12-13.
-It is the third issue toward the stage 2 exit (PRODUCT.md, "Stage 2 exit",
-condition 3). Issues 1 to 25 are done; their conclusions are in ARCHITECTURE.md and
-PRODUCT.md, and the plan of issue 25 with its diagram and evidence is in commit
-`27e76d3`.
+Status: the author asked for this on 2026-12-13 ("B", together with the preparation for
+publishing), and with it allowed the two additions named in issue 26: a PostgreSQL
+container (the official `postgres` image, used only by the Docker files) and the
+PostgreSQL JDBC driver (`org.postgresql/postgresql`, on the `:pro` classpath only). The
+purpose and goals below are the assistant's reading of that request. Built and checked on
+2026-12-13 (Means and Result, below); accepted by the author on 2026-12-13. Stage 2's exit is
+met (PRODUCT.md); the plan of issue 26 with its diagram and evidence is in commit
+`143738f`.
 
 ## Purpose
 
-Whoever puts Kura into service can do it from the documents and a configuration file,
-without reading or changing the code. Today four things stand in the way: the Pro
-adapter can only build the address of dev storage (`datomic:dev://host:port/...`), so
-the storage ARCHITECTURE.md already names for production (PostgreSQL) cannot be
-configured; a password containing `&` or `#` breaks that address; a password is hidden
-from errors only where it is printed as `password=...`; and the two commands an operator
-runs (`serve`, `tenant`) live under `demo/`, beside the dev data. And nothing says in
-one place how the service is meant to sit: where TLS ends, how many processes, what is
-backed up and how.
+Whoever reads "the production storage named for Kura is PostgreSQL" can trust it,
+because it has been run: issue 26 made the storage's address a matter of configuration
+and said plainly that PostgreSQL had not been tried. An address, a driver and a
+transactor's settings are the kind of thing that only shows its faults when run.
 
-## Goals (each checked by `clojure -M:test` in `kura/`, and by `-M:test:pro`)
+## Goals (each checked by running it; the default `-M:test` and `-M:test:pro` stay as they are)
 
-1. The Pro adapter takes the storage's address from the configuration, so storage other
-   than the dev transactor's is a change of configuration, not of code. The dev
-   configurations (`pro.edn`, `pro-kept.edn`) work as before.
-2. A password with characters that mean something in an address (`&`, `#`, `%`, space)
-   either connects, or is refused at start with one plain line that says what to do.
-   Never a connection attempt with a cut-off password. Checked against a real transactor.
-3. No error, record or log shows a secret from the configuration, in whatever form it is
-   printed, not only as `password=...`. Checked by making the store fail with the secret
-   in several forms.
-4. `serve` and `tenant` start from `src/`, with no dev data and no dev token hook on
-   their path; `demo/` keeps the story, the dev data and the hook. The boundary test
-   says what the new entry point may know.
-5. A sample production configuration is in the repository: secrets from the
-   environment, a kept store, no dev data, no dev hook, a real issuer's address to fill
-   in. Starting it without its environment variables is one plain line, not a stack
-   trace.
-6. One section a new operator reads first, "Running Kura": TLS ends at a proxy in front;
-   one Kura process per store and why; the storage (PostgreSQL) and how its address is
-   written; backup and restore, per tenant database; creating a tenant; running the
-   `tenant` command with the service's own version; and what has not been tried.
+1. One command starts PostgreSQL and a transactor that stores in it, beside the dev
+   transactor and without changing it: its own compose file or profile, its own ports
+   and volume, versions pinned.
+2. The whole test suite passes on that storage through a configuration that names it by
+   `:uri` (`-J-Dkura.config=<name> -M:test:pro`), and leaves no database behind.
+3. A kept store on it: the `tenant` command creates a tenant, the service answers, and
+   after PostgreSQL, the transactor and the service have each been restarted the
+   answers are the same.
+4. Backup and restore of one tenant's database on that storage, with the same answers
+   after the restore into an emptied storage.
+5. The password question left open in issue 26 is answered by trying: which characters
+   a PostgreSQL password may hold in the address, raw and encoded, and what Kura does
+   with one it cannot carry. No password is printed in any failure tried (a wrong
+   password, PostgreSQL stopped, the transactor stopped), the libraries' own logging
+   included; where one is, it is fixed or named.
+6. How long the first call takes when the storage cannot be reached, and whether the
+   time bound left as a `shortcut:` is now needed.
+7. "Running Kura" says what was run, on which versions and when, replaces "has not been
+   run" with what is true, and keeps a "not tried" list (a managed PostgreSQL, a standby
+   transactor, more than one Kura process).
 
 ## Not in this issue
 
-- Running Kura on PostgreSQL storage here (decided below).
-- A container image or deployment files for Kura itself; a proxy's configuration.
-- More than one Kura process on a store; scheduled backups; monitoring.
-- An issuer other than the dev Hydra (the sample only leaves the place to name one).
-- The whole-cycle walk on `-M:serve:pro` (condition 4, the next issue).
-
-## Decided
-
-- PostgreSQL storage (author, 2026-12-13): not run in this issue, and written as not tried.
-  No PostgreSQL container, no JDBC driver, no new dependency. The address is configurable
-  (goal 1) and proven on dev storage only; "Running Kura" says PostgreSQL storage has not
-  been run. Running it is one more issue with those two additions.
-- After the prototype (author, 2026-12-13, all four as proposed):
-  1. Two configuration shapes for Pro stay: `:uri`, or `:host :port :password`.
-  2. A `:service` alias with `src/` alone; production is
-     `clojure -J-Dkura.config=production -M:pro:service`.
-  3. The sample stays `config/production.sample.edn`, copied to `config/production.edn`,
-     which git ignores.
-  4. No time bound on `:uri`'s first call; the `shortcut:` note stays.
+- A managed PostgreSQL service, TLS between the parts, a standby transactor.
+- Performance on PostgreSQL storage, beyond noting the test suite's duration.
+- Making PostgreSQL the default for development or for the tests.
+- Changes to the core, the port or the HTTP adapter. If the Pro adapter needs more than
+  a small change, the work stops for a structure review first.
 
 ## Means
 
+Only the two additions allowed: `postgres:18.7-trixie` (18 is the newest major older than
+the driver; 19.0 came out after 42.7.11 of April 2026) in `docker/sql.yaml`, and
+`org.postgresql/postgresql` 42.7.11 in the `:pro` alias itself, the version the transactor
+ships in its `lib/`. In `:pro` rather than an alias of its own, so the production command
+(`-M:pro:service`) reaches PostgreSQL as it is; the dev configurations never load it.
+
 ```mermaid
 flowchart LR
-  subgraph src [src/: what -M:service and -M:tenant have on their path]
-    SV["kura.service (new, from demo's kura.system): read the configuration with the secret readers, start keys, halt at JVM exit, -main of the service"]
-    NT["kura.new-tenant (moved from demo/): -main of the tenant command"]
-    PRO["kura.adapter.datomic-pro: the store's address, :uri or :host :port :password; a password the dev address cannot carry refused at start"]
-    HIDE["kura.adapter.datomic-pro hiding-password: every form of each configured secret hidden in the printed chain (was: password=... only)"]
+  P["Kura peer, -M:pro<br/>com.datomic/peer 1.0.7745<br/>+ org.postgresql/postgresql 42.7.11 (new)"]
+  subgraph current ["unchanged"]
+    C1["config/pro.edn, pro-kept.edn<br/>:host :port :password"] --> TD["kura-transactor<br/>docker/compose.yaml<br/>127.0.0.1:4334-4336"]
+    TD --> H2[("dev storage, H2<br/>volume kura_kura-datomic-data")]
   end
-  subgraph demo [demo/: on the path of -M:serve, -M:demo and the tests only]
-    SYS["kura.system (slimmed): tenants and ledger, the tests' and demo's fixture"]
-    DEMO["kura.demo: story, :kura.demo/tenants dev data"]
-    HOOK["kura.token-hook"]
+  subgraph new ["new in issue 27"]
+    C2["config/pro-sql.edn (:fresh, tests)<br/>config/pro-sql-kept.edn (kura-kept-)<br/>:uri datomic:sql://*?jdbc:postgresql://localhost:5433/..."] --> PG[("kura-postgres, postgres:18.7-trixie<br/>127.0.0.1:5433<br/>volume kura-sql_kura-postgres-data")]
+    C2 -.transactor's address, read from storage.-> TS["kura-transactor-sql<br/>same image, sql-transactor.properties<br/>127.0.0.1:4337, restart: on-failure"]
+    TS -->|"postgres:5432, inside Docker"| PG
+    I["postgres-datomic.sql<br/>(Datomic's bin/sql/postgres-*.sql)"] -.on an empty volume.-> PG
+    D["durability.sh sql"] -.backup-db, restore-db<br/>volume kura-sql_kura-sql-backup.-> TS
   end
-  subgraph config [config/]
-    DEV["local.edn, pro.edn, pro-kept.edn: unchanged"]
-    PRD["production.sample.edn (new): :uri from KURA_DATOMIC_URI, kept prefix, issuer placeholders, no dev keys"]
-  end
-  NT --> SV
-  SYS --> SV
-  SV -.loads the keys a file names.-> PRO
-  SV -.only when a dev file names them, with demo/ on the path.-> DEMO
-  SV -.-> HOOK
-  PRO --> HIDE
-  DEV -.-> SV
-  PRD -.-> SV
-  T[tests] --> SYS
-  T -.2 call sites: config, readers.-> SV
+  P --> C1
+  P --> C2
 ```
-
-Aliases: `:serve` = `src/` + `demo/`, main `kura.service`; `:service` = `src/` alone, main
-`kura.service`; `:tenant` = `src/` alone, main `kura.new-tenant`. Under `:service` a dev
-configuration stops with one line, `No such namespace: kura.demo`, exit 1 (local.edn, and
-pro.edn with the transactor up); with the transactor down, the store's line comes first.
-`:tenant` starts only the store, so it runs under any file: under local.edn and pro.edn it
-refuses the store that does not last, one line, exit 1.
-
-Where one purpose is still scattered, accepted as built:
-
-- `kura.service/tenants` serves the `tenant` command and, with overrides merged into every
-  key, the tests.
-- "An unreachable store" is answered in two places: a socket check for the dev shape, the
-  first peer call for `:uri`.
-- Keeping secrets out of prints is in three places: the char-array readers
-  (`kura.service`), the secret set and `hiding-password` (Pro adapter), and what the HTTP
-  adapter prints on a 500.
 
 ## Result (accepted by the author on 2026-12-13)
 
-`clojure -M:test`: 164 tests, 2240 assertions, 0 failures, exit 0. `clojure -M:test:pro`: 164 tests, 2278 assertions, 0 failures, exit 0. Before this issue
-160 tests, 2234 assertions on Local.
-
-1. The address from the configuration. `:uri` is Datomic's listing address with `*` for
-   the database name (checked in the `connect` and `get-database-names` docstrings of
-   the peer jar 1.0.7745). `a-store-is-named-by-its-whole-address` runs a store from a
-   `datomic:dev` `:uri` and refuses one without `*` or beside `:host`; pro.edn and
-   pro-kept.edn are unchanged and the whole Pro run passes on them. **Proven on dev storage
-   only**: an sql address was tried only as far as "No suitable driver".
-2. A password the address cannot carry. A second transactor (`kura-transactor-pwtest`,
-   removed) had a password with `&`, `#`, `%` and a space; no form connected: raw, the URI
-   fails Java's parse and its message quotes the whole URI; `+` or `%xx` reaches storage
-   still encoded ("Wrong user name or password"); `%20` fails the parse after Datomic
-   decodes once; double encoding arrives encoded. So the dev shape refuses at start, before
-   any connection, a password outside `A-Z a-z 0-9 - . _ ~`, in one line
-   (`a-password-the-dev-address-cannot-carry-is-refused-before-any-connection`). **Holds
-   fully for the dev shape only**: with `:uri` the encoding is the operator's, and how the
-   PostgreSQL driver reads an encoded password has not been tried.
-3. Secrets in any printed form. `a-secret-is-hidden-in-whatever-form-it-is-printed`: a
-   store failing at start with the secret written encoded and raw in the address, a
-   storage with no driver, and errors naming the secret raw, `+`-encoded and
-   `%20`-encoded in a message, in ex-data and in a cause, without `password=` before it;
-   no assertion prints what it compares. Mutation check: dropping the encoded forms fails 3
-   assertions, dropping the decoded form fails 6. The first version of the test passed
-   the first mutation, because a secret cut at `&` had registered a two-letter prefix that hid
-   everything; the rewritten test caught a real gap (a secret written with `+` was not
-   hidden in its `%20` form), fixed in `forms`. **Holes**: logging through
-   `java.util.logging` (Datomic's JDBC pool printed connection failures to stderr, none
-   with a secret in the cases tried), a cut-off piece of a secret without `password=`
-   before it, peer calls outside `hiding-password`, a very short secret hidden wherever
-   its characters appear.
-4. `serve` and `tenant` from `src/`. `the-service-starts-from-src-alone` (boundary test):
-   both entry points are under `src/`, nothing there requires a namespace of `demo/` or
-   `test/`, `kura.service` requires Integrant only and `kura.new-tenant` the core and
-   `kura.service` only. `clojure -Spath` of `:service` and `:tenant` holds no `demo`.
-   Test call sites changed: 2, and one require. `clojure -M:serve` served by hand (401 with
-   no token, 404 on an unknown path) and was stopped.
-5. `config/production.sample.edn`: `:uri` from `KURA_DATOMIC_URI`, prefix `kura-`, the
-   issuer to fill in, no dev data or hook (the boundary test checks the last two and that
-   no secret is written in it). Without the variable: one line, `The environment variable
-   KURA_DATOMIC_URI is not set; the configuration reads a secret from it`, exit 1.
-6. "Running Kura" in README.md, linked from ARCHITECTURE.md: TLS at a proxy, one process
-   per store and why, the storage (PostgreSQL named, not run), the address with `*`, the
-   dev password rule, backup and restore per tenant database, creating a tenant, the same
-   version for `tenant`, the three commands, and what has not been tried.
+1. `docker compose -f docker/sql.yaml up -d --build` starts `kura-postgres` (127.0.0.1:5433)
+   and `kura-transactor-sql` (127.0.0.1:4337) with their own volumes; `compose.yaml`, its
+   properties and volume are unchanged. Found: the transactor exits when PostgreSQL goes
+   away ("Heartbeat failed"), so the file restarts it (`restart: on-failure`); it was
+   back about 30 s after PostgreSQL. After a (re)start it refuses new peers for about 10 s
+   past "System started" (measured: refused at 0 to 9.1 s, connected at 10.3 s).
+2. `clojure -J-Dkura.config=pro-sql -M:test:pro`: 164 tests, 2278 assertions, 0 failures,
+   104 s (103 and 120 s in earlier runs); on dev storage 339 s (323 s before this
+   issue's changes, at `29396e9`); no database left (listed after). The one test added
+   (a raw `#` refused) makes 2279 on Pro; the test against an unreachable PostgreSQL adds
+   about 10 s of the peer's retries to each Pro run. Tests changed so
+   the Pro checks run on any `pro*` configuration and use the configured address and
+   password; the "No suitable driver" test became "PostgreSQL not reached".
+3. Kept store (`config/pro-sql-kept.edn`), with the dev Hydra and token hook as README.md
+   walks it: `tenant fern` created (exit 0; again, "already exists"), rules, a sign-up,
+   `owed` 3,410 yen; the same answers (owed, and the sign-up sent again under its key)
+   after restarting PostgreSQL (the first request took 3.3 s, none failed), then the
+   transactor, then the service. A service started within 10 s of the transactor's
+   restart stopped with one line (finding of goal 1); 15 s later it started.
+4. `docker/durability.sh sql` (the dev script, parameterised): the story recorded, the
+   same answers after a restart, backup-db, the PostgreSQL volume removed, restore-db
+   into a new name: "SAME answers 28 questions". The storage then holds only the restored
+   database.
+5. With a throwaway role, a password holding `& # % + @ : / ? = ; ' " \ ! $ ~ *` or a space,
+   one at a time and all at once: percent-encoded once, all connect; twice, none; raw,
+   `&` `%` `+` fail authentication and `#` gives `No suitable driver`, the rest pass.
+   Kura now refuses a `:uri` with a raw `#` at start (one line, one test); the rule
+   "encode once" is in README.md. Failures captured to files and grepped for every form
+   of the passwords used (raw, encoded, cut): wrong password, PostgreSQL stopped (at start
+   and while running), transactor stopped, unknown host, a host that never answers, the
+   transactor's and PostgreSQL's logs: none printed. The JDBC pool logs through
+   `java.util.logging` on stderr, without the URL or password.
+6. First call with storage unreachable, the tenant command (JVM start about 4 s
+   included): refused, unknown host or wrong password 13 s (about 9 s of the peer's
+   retries, 22 stack traces on stderr), then one line, exit 1; a host that never answers
+   53 s, 15 s with `connectTimeout=2` in the `:uri`; the transactor stopped 4 s. While
+   running, each request during a PostgreSQL stop took 10.5 s and failed. No bound built:
+   the driver's `connectTimeout` covers the long case by configuration, and the rest is
+   the peer's retry; the `shortcut:` in `datomic_pro.clj` now says so.
+7. README.md "Running Kura", ARCHITECTURE.md, PRODUCT.md and the sample configuration no
+   longer say PostgreSQL has not been run; "Not tried" keeps a managed PostgreSQL, TLS, a
+   standby transactor, other majors and more than one Kura process.

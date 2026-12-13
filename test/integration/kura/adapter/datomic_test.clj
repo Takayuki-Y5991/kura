@@ -17,9 +17,19 @@
            (java.util.concurrent CyclicBarrier TimeUnit)))
 
 ;; the tests that need Datomic Pro's rename, or its password, check more when it is the storage
-(def ^:private pro? (= "pro" (System/getProperty "kura.config")))
+(def ^:private pro? (str/starts-with? (str (System/getProperty "kura.config")) "pro"))
 
 (defn- inst [s] (datomic/->inst (date s)))
+
+(defn- store-options [] (val (ig/find-derived-1 (service/config) :kura/tenants)))
+
+(defn- address-with-password
+  "The configured :uri with this password written in it (issue 27, PostgreSQL storage), or the dev
+  transactor's address."
+  [written]
+  (if-let [uri (:uri (store-options))]
+    (str/replace (String. ^chars uri) #"password=[^&]*" (fn [_] (str "password=" written)))
+    (str "datomic:dev://localhost:4334/*?password=" written)))
 
 (deftest an-issued-fact-from-before-still-reads-back
   (let [ledger (ledger-with-rules)]
@@ -139,8 +149,9 @@
 (defmethod ig/init-key ::fails [_ _] (throw (IllegalStateException. "a later key failed")))
 
 (deftest the-password-is-never-printed
-  ;; the dev password of config/pro.edn; under Local there is none, so these hold trivially
-  (let [password "kura-dev"
+  ;; the configured password; under Local there is none, so these hold trivially
+  (let [{:keys [password uri]} (store-options)
+        password (or (some-> password String.) (some->> uri String. (re-find #"password=([^&]+)") second) "kura-dev")
         tenants (system/tenants)]
     (testing "printing the tenants"
       (doseq [s [(pr-str tenants) (str tenants) (with-out-str (print-method tenants *out*)) (with-out-str (print tenants))]]
@@ -167,7 +178,9 @@
         (is e)
         (is (not (str/includes? (str (printed e) err) password)))
         (when pro?
-          (is (str/includes? (ex-message e) "-not a name<hidden>") "the rest of the message is kept"))))))
+          ;; dev storage's message names the whole URI; PostgreSQL storage's only the database
+          (is (str/includes? (ex-message e) (if (:uri (store-options)) "-not a name in catalog" "-not a name<hidden>"))
+              "the rest of the message is kept"))))))
 
 ;; issue 26: the store's whole address from the configuration, a password the dev address cannot
 ;; carry, and a secret hidden in whatever form it is printed. Pro only: Local has no address or secret
@@ -181,12 +194,15 @@
 
 (deftest a-store-is-named-by-its-whole-address
   (when pro?
-    (let [tenants (system/tenants {:host nil :port nil :password nil
-                                   :uri (char-array "datomic:dev://localhost:4334/*?password=kura-dev")})]
+    (let [tenants (system/tenants (if (:uri (store-options))
+                                    {}
+                                    {:host nil :port nil :password nil
+                                     :uri (char-array "datomic:dev://localhost:4334/*?password=kura-dev")}))]
       (core/create-tenant! tenants "acme")
-      (is (= #{"acme"} (port/tenant-names tenants)) "on dev storage: the only one tried"))
-    (testing "an address without * for the database name, or beside a dev transactor's options, is refused"
+      (is (= #{"acme"} (port/tenant-names tenants)) "on dev storage, or the configured :uri's (PostgreSQL)"))
+    (testing "an address without * for the database name, with a raw #, or beside a dev transactor's options, is refused"
       (is (re-find #"^:uri should have \*" (ex-message (first (pro-start {:uri (char-array "datomic:dev://localhost:4334/db")})))))
+      (is (re-find #"^:uri holds a #, which cuts the address" (ex-message (first (pro-start {:uri (char-array "datomic:dev://localhost:1/*?password=a#b")})))))
       (is (re-find #"^Give either :uri" (ex-message (first (pro-start {:uri (char-array "datomic:dev://localhost:4334/*")
                                                                          :host "localhost"}))))))))
 
@@ -214,12 +230,13 @@
           raw (str "B9 x%41" (random-uuid))]
       (testing "a store that fails at start, its address holding the secret"
         (doseq [[secret written] [[secret encoded] [raw raw]]]
-          (let [[e :as caught] (pro-start {:uri (char-array (str "datomic:dev://localhost:4334/*?password=" written))})]
+          (let [[e :as caught] (pro-start {:uri (char-array (address-with-password written))})]
             (is (re-find #"^No Datomic storage reached at the configured :uri: " (ex-message e)))
             (is (not (shown? secret caught))))))
-      (testing "a storage the peer has no driver for: one plain line"
-        (let [[e :as caught] (pro-start {:uri (char-array (str "datomic:sql://*?jdbc:postgresql://localhost:5432/datomic?user=kura&password=" encoded))})]
-          (is (= "No Datomic storage reached at the configured :uri: No suitable driver" (ex-message e)))
+      (testing "PostgreSQL not reached: one plain line"
+        ;; port 1: nothing listens there
+        (let [[e :as caught] (pro-start {:uri (char-array (str "datomic:sql://*?jdbc:postgresql://localhost:1/datomic?user=kura&password=" encoded))})]
+          (is (str/starts-with? (ex-message e) "No Datomic storage reached at the configured :uri: org.postgresql.util.PSQLException: Connection to localhost:1 refused"))
           (is (not (shown? secret caught)))))
       (testing "an error naming the secret in any form, without password= before it: in its message, its data, a cause"
         (doseq [form (forms secret)

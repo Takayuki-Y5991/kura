@@ -34,9 +34,9 @@ flowchart LR
   L -.extends the Api of.-> M
   R -.extends the Api of.-> M
   L -->|client API, a database per tenant| D[(Datomic Local, in memory)]
-  R -->|peer API, a database per tenant, at the configured address| T[(Datomic Pro: transactor in Docker, dev storage; PostgreSQL named, not run)]
+  R -->|peer API, a database per tenant, at the configured address| T[(Datomic Pro: transactors in Docker, on dev storage or on PostgreSQL)]
   O -->|invoice and adjustment, with :because| A
-  F[config/local.edn, pro.edn, pro-kept.edn, or production.edn from production.sample.edn] -.read by kura.service; Integrant starts the tenants as :kura/tenants.-> L
+  F[config/local.edn, pro.edn, pro-kept.edn, pro-sql.edn, pro-sql-kept.edn, or production.edn from production.sample.edn] -.read by kura.service; Integrant starts the tenants as :kura/tenants.-> L
   F -.-> R
   F -.with -M:serve or -M:service, also the server; the dev tenants only with -M:serve, which has demo/ on its path.-> H
   F -.with -M:tenant, only the tenants.-> N
@@ -129,7 +129,10 @@ old value. No query mentions recorded time.
   service around it. `config/pro-kept.edn` (issue 25): the same as `pro.edn` on a fixed
   prefix, `kura-kept-`, whose databases outlast every process, and without the dev data,
   which a lasting store would refuse at its second start (its recorded dates go back); the
-  server takes its tenants from `:kura/tenants` directly. Integrant reads them and starts each key (`ig/init-key` lives with
+  server takes its tenants from `:kura/tenants` directly. `config/pro-sql.edn` and
+  `config/pro-sql-kept.edn` (issue 27): the same stores on PostgreSQL storage
+  (`docker/sql.yaml`), named by `:uri`; `pro-sql.edn` holds only the store, all the tests
+  start. Integrant reads them and starts each key (`ig/init-key` lives with
   each adapter). The files sit at the repository root, outside the classpath: they
   describe this machine's setups, not the library, and a deployment brings its own.
   The shape is under "HTTP" below.
@@ -162,7 +165,10 @@ old value. No query mentions recorded time.
   production configuration names no dev key and holds no written-in secret.
 - `docker/`: one Datomic Pro transactor on dev storage, built from the official zip,
   and `durability.sh`, the restart and backup/restore check (`compose.yaml`); the dev
-  token issuer, Ory Hydra, in a file of its own (`hydra.yaml`).
+  token issuer, Ory Hydra, in a file of its own (`hydra.yaml`); PostgreSQL and a second
+  transactor that stores in it (`sql.yaml`, issue 27), from the same image with its own
+  properties (`sql-transactor.properties`) and Datomic's set-up script
+  (`postgres-datomic.sql`); `durability.sh sql` runs the same check there.
 - `kura.token-hook` (in `demo/`, dev tooling, not part of the service): the dev Hydra's
   token hook, started only by `clojure -M:serve`. It writes the tenant claim from the
   client's metadata, which only Hydra's admin API sets. Scopes need no hook: Hydra
@@ -178,7 +184,9 @@ used to each line and to the tax, under `:because`.
 - Datomic Local (`com.datomic/local` 1.0.301), in-process; in memory for tests.
 - Datomic Pro peer library (`com.datomic/peer` 1.0.7745), only behind the `:pro` alias;
   the default classpath does without it. The transactor of the same version runs in
-  Docker (`docker/compose.yaml`).
+  Docker (`docker/compose.yaml`). Beside it under `:pro`, the PostgreSQL JDBC driver
+  (`org.postgresql/postgresql` 42.7.11, the version the transactor ships), and PostgreSQL
+  18.7 in Docker (`postgres:18.7-trixie`, `docker/sql.yaml`), issue 27.
 - Integrant 1.0.1, for wiring only.
 - HTTP (issue 16), on the default classpath:
   - Ring 1.15.6 with its Jetty adapter (`ring/ring-jetty-adapter`, Jetty 12.1.14).
@@ -249,9 +257,12 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   Apache 2.0; it is not open source. To run it costs one transactor process and its
   storage. There is no official Docker image; ours is built from the official zip.
 - Storage under Pro: dev storage (H2 inside the transactor) "is intended for
-  development". PostgreSQL storage is the later production path, reached by backup
-  and restore; its address is a change of configuration since issue 26 (`:uri`), but it
-  has not been run with Kura (author, 2026-12-13: written as not tried). Datomic does not
+  development". PostgreSQL storage is the production path, reached by backup and
+  restore; its address is a change of configuration since issue 26 (`:uri`), and Kura
+  has run on it since issue 27 (2026-12-13, not yet accepted by the author): PostgreSQL
+  18.7 and a second transactor in Docker (`docker/sql.yaml`), the whole suite, a kept
+  store across restarts of each part, and backup and restore (README.md, "Running
+  Kura"). Datomic does not
   support a single-host installation, for reliability; that is accepted while the only
   user is local. How the service is placed, for an operator: "Running Kura" in README.md.
 - Tenants: one database per tenant, decided by the author on 2026-12-12 and built in
@@ -566,7 +577,7 @@ and no hook, and its server takes `:kura/tenants`):
   - `:uri`, the whole address as Datomic's `get-database-names` takes it, with `*` where
     the database name goes (`datomic:sql://*?jdbc:postgresql://...`); the adapter puts each
     database name in for the first `*`. Any storage the peer reaches is a change of
-    configuration. Only dev storage has been run.
+    configuration. Dev storage and PostgreSQL storage have been run (issue 27).
   - `:host`, `:port` and `:password`, the dev transactor's, from which the adapter builds
     `datomic:dev://host:port/*?password=...`.
   Giving both is refused. The address or the password is a secret, read with
@@ -1048,9 +1059,13 @@ start and shows its earlier writes as made by no one
   password"), and `%20` fails the parse after Datomic decodes once; double encoding
   arrives encoded too. So with `:host`, `:port` and `:password` the adapter refuses at
   start, before any connection, a password outside `A-Z a-z 0-9 - . _ ~`, with one line
-  that says to change it on both sides. With `:uri` the encoding is the operator's: the
-  adapter cannot tell where the password is, and how the PostgreSQL driver reads an
-  encoded one has not been tried. So goal 2 of issue 26 holds fully for the dev shape only.
+  that says to change it on both sides. With `:uri` the encoding is the operator's.
+  Tried on PostgreSQL (issue 27, driver 42.7.11) with a throwaway role: a password
+  percent-encoded once connects whatever it holds (`& # % + @ : / ? = ; ' " \ ! $ ~ *`,
+  space); encoded twice, it arrives encoded; raw, `&` cuts it, `%` and `+` are decoded and
+  `#` cuts the address (`No suitable driver`). So the rule is "encode once", in README.md;
+  the adapter refuses only what it can know, a raw `#` in a `:uri`, which no address
+  holds, with one line.
 - Secrets in what is printed (issue 26). When a Pro store starts, it adds to one set for
   the JVM (the peer's connections are the JVM's) the part of its address after `*`, which
   holds every credential in each URI form Datomic documents, and each `password=` or
@@ -1065,15 +1080,20 @@ start and shows its earlier writes as made by no one
   (the secret raw and encoded in the address, in a message, in ex-data and in a cause,
   without `password=` before it), whose assertions never print what they compare.
   Not covered: libraries that log through `java.util.logging` (Datomic's JDBC pool
-  printed connection failures to stderr, none with a secret in the cases tried); a cut-off
+  printed connection failures to stderr, none with a secret in the cases tried: in issue
+  27 on PostgreSQL, a wrong password, PostgreSQL stopped at start and while running, the
+  transactor stopped, an unknown host and one that never answers, with a password holding
+  `& # % +` and a space, grepped raw, encoded and cut); a cut-off
   piece of a secret printed without `password=` before it, as a raw `&` in a `:uri`
   password would cause; peer calls outside `hiding-password` (`release`, `tx->t`); a very
   short secret, hidden wherever its characters appear.
 - Backup and restore are Datomic's, run in the container (`<db>` a database name):
   `docker exec kura-transactor bin/datomic backup-db "datomic:dev://localhost:4334/<db>?password=kura-dev" file:/backup/<db>`
   and `docker exec kura-transactor bin/datomic restore-db file:/backup/<db> "datomic:dev://localhost:4334/<new-db>?password=kura-dev"`.
-  Restore needs the peers stopped. It was checked only into emptied
-  storage, under a new name (`docker/durability.sh`), not over a live database.
+  On PostgreSQL the same in `kura-transactor-sql`, with the address of README.md. Restore
+  needs the peers stopped. It was checked only into emptied storage, under a new name,
+  dev and PostgreSQL (`docker/durability.sh`, `docker/durability.sh sql`), not over a live
+  database.
 - A cancellation dated on or before the first day of a period already issued is
   refused, because it would empty that period and create an overpayment. The check
   also refuses when a later sign-up would have kept the period whole.
