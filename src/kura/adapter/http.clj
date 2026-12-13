@@ -64,7 +64,7 @@
   "404, except for a customer route's path with an empty customer id: no route matches an empty
   segment, but it is an id that breaks its rule, so it is 400 with the rule's message."
   [{:keys [uri]}]
-  (if (re-matches #"/customers//(owed|facts|history)" uri)
+  (if (re-matches #"/customers//(owed|facts|history|issued)" uri)
     (refuse 400 (described empty-refused))
     (refuse 404 "no such path")))
 

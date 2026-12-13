@@ -738,8 +738,6 @@ author's decision.
    leaves the rules out; `owed` shows only the rules as they stand.
 6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 7. Stage 3: browser view in ClojureScript sharing code with the server.
-8. `/customers//issued` (empty id) is 404 "no such path", while `/customers//owed`,
-   `/facts` and `/history` are 400 with the id rule's message. Give the empty id one answer.
 
 ## Decision record
 

@@ -551,8 +551,9 @@ whether the token's tenant exists (403), and last what the core says of the cust
 and the fact (400, 404, 409). A malformed fact therefore costs one tenant lookup before
 its 400: the shape check is inside `core/record!`, which needs the ledger. Path
 parameters are percent-decoded before the id rule. An empty customer id matches no
-route, so the not-found handler answers `/customers//owed`, `/customers//facts` and
-`/customers//history` as 400 with the rule's message, and any other path as 404.
+route, so the not-found handler answers `/customers//owed`, `/customers//facts`,
+`/customers//history` and `/customers//issued` as 400 with the rule's message, for any
+method and without a token, and any other path as 404.
 
 Refusals stay `ex-info`s (author, 2026-12-13, after the prototype): `kura.core` throws
 one with a plain message and `:kura/refusal` in its data, `:invalid`, `:not-found` or

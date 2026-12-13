@@ -288,15 +288,18 @@
                                                   :headers {"authorization" (str "Bearer " token)}
                                                   :body (body-of {:fact "cancellation" :from today :reason "customer-request"})}))
                    (status+error (answer handler {:request-method :get :uri (str "/customers/" (encode customer) "/history")
-                                                  :headers {"authorization" (str "Bearer " (jwt-test/token "birch" "ledger:audit"))}}))])]
+                                                  :headers {"authorization" (str "Bearer " (jwt-test/token "birch" "ledger:audit"))}}))
+                   (status+error (answer handler {:request-method :post :uri (str "/customers/" (encode customer) "/issued")
+                                                  :headers {"authorization" (str "Bearer " (jwt-test/token "birch" "ledger:issue"))}
+                                                  :body (body-of {:start "2026-10-01" :end "2026-11-01"})}))])]
     (testing "with 400, before it reaches storage: ids the core takes, lower case, I L O U, a first digit over 7"
       (doseq [customer (concat (remove empty? core-test/bad-ids) (remove #(re-matches (last core/CustomerId) %) core-test/good-ids)
                                ["cus_01jf3qa5k9d7g2h4b6c8e0s1tz" "cus_01JF3QA5K9D7G2H4B6C8E0S1TI" "cus_81JF3QA5K9D7G2H4B6C8E0S1TZ"
                                 "cus_01JF3QA5K9D7G2H4B6C8E0S1T" "cus_01JF3QA5K9D7G2H4B6C8E0S1TZZ" "CUS_01JF3QA5K9D7G2H4B6C8E0S1TZ"
                                 "cus_01JF3QA5K9D7G2H4B6C8E0S1TZ\n" "\"] [?e :customer/id ?cid]" "#=(java.lang.System/exit 0)"])]
-        (is (= [[400 message] [400 message] [400 message]] (refused customer)) customer)))
+        (is (= [[400 message] [400 message] [400 message] [400 message]] (refused customer)) customer)))
     (testing "an empty id too, though its segment matches no route"
-      (is (= [[400 message] [400 message] [400 message]] (refused ""))))
+      (is (= [[400 message] [400 message] [400 message] [400 message]] (refused ""))))
     (testing "an id of the form, not on record, is only a customer not on record"
       (is (= 404 (ffirst (refused nobody)))))))
 

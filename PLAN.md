@@ -5,6 +5,10 @@ Evidence: `clojure -M:test` ran 192 tests, 2624 assertions, 0 failures, exit 0 (
 baseline 188/2536). `clojure -M:test:pro` on the dev transactor ran 192 tests, 2663
 assertions, 0 failures, exit 0. Every check below went red under its mutation. `clojure
 -M:demo` prints byte for byte what HEAD prints.
+Follow-up (2026-12-13): `/customers//issued` (empty id) is now 400 with the id rule's
+message, as `/owed`, `/facts` and `/history` are, for any method (it was 404); one word in
+the not-found handler's pattern. `clojure -M:test` 192 tests, 2624 assertions, 0 failures,
+exit 0; without the word, the empty-id check went red.
 
 ## Purpose
 
