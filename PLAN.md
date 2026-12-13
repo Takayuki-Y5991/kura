@@ -1,140 +1,161 @@
-# Issue 25: an operator creates a tenant
+# Issue 26: how the service is placed
 
-Status: purpose and goals agreed by the author on 2026-12-13; the two proposals and the
-structure of the prototype accepted on 2026-12-13, with the four points under "Decided";
-built and checked on 2026-12-13 (see "Result"), accepted by the author on 2026-12-13. It is the second issue toward the stage 2 exit (PRODUCT.md, "Stage 2
-exit", condition 1). Issues 1 to 24 are done; their conclusions are in ARCHITECTURE.md
-and PRODUCT.md, and the plan of issue 24 with its diagram and evidence is in commit
-`2e20abf`.
+Status: purpose and goals agreed by the author on 2026-12-13; the prototype's structure
+approved on 2026-12-13; built and checked (Result, below), accepted by the author on 2026-12-13.
+It is the third issue toward the stage 2 exit (PRODUCT.md, "Stage 2 exit",
+condition 3). Issues 1 to 25 are done; their conclusions are in ARCHITECTURE.md and
+PRODUCT.md, and the plan of issue 25 with its diagram and evidence is in commit
+`27e76d3`.
 
 ## Purpose
 
-Whoever runs the service can take on a new tenant without touching the code. Today a
-tenant exists only because code created it: the tests, or the dev data that
-`clojure -M:serve` records at start (acme and birch). A token for any other tenant is
-answered 403, and nothing an operator can run or send changes that. The rule and the
-operation are already there (`core/create-tenant!`, refusing a bad name, harmless when
-repeated, safe when two creators race on Pro); what is missing is a way to reach them
-from outside the code.
+Whoever puts Kura into service can do it from the documents and a configuration file,
+without reading or changing the code. Today four things stand in the way: the Pro
+adapter can only build the address of dev storage (`datomic:dev://host:port/...`), so
+the storage ARCHITECTURE.md already names for production (PostgreSQL) cannot be
+configured; a password containing `&` or `#` breaks that address; a password is hidden
+from errors only where it is printed as `password=...`; and the two commands an operator
+runs (`serve`, `tenant`) live under `demo/`, beside the dev data. And nothing says in
+one place how the service is meant to sit: where TLS ends, how many processes, what is
+backed up and how.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`, and by `-M:test:pro`)
 
-1. One command creates a tenant in the store the configuration names, and says so in
-   one line. It exits 0.
-2. Repeating it for a tenant that exists changes nothing in that tenant's ledger, says
-   that the tenant already exists, and exits 0.
-3. A name that breaks the tenant rule is refused with the rule's own message and a
-   non-zero exit; nothing is created.
-4. A service already running on the same store answers for the new tenant on its next
-   request, without a restart (on Pro; the in-memory store lives in one process, so
-   there the command is only checked for 1 to 3).
-5. If the store cannot be reached, one plain line and a non-zero exit; the password
-   is not printed.
-6. README shows the operator's steps for a new tenant end to end: create the tenant,
-   register its client with the issuer (the tenant in the client's metadata), record
-   its first rules.
+1. The Pro adapter takes the storage's address from the configuration, so storage other
+   than the dev transactor's is a change of configuration, not of code. The dev
+   configurations (`pro.edn`, `pro-kept.edn`) work as before.
+2. A password with characters that mean something in an address (`&`, `#`, `%`, space)
+   either connects, or is refused at start with one plain line that says what to do.
+   Never a connection attempt with a cut-off password. Checked against a real transactor.
+3. No error, record or log shows a secret from the configuration, in whatever form it is
+   printed, not only as `password=...`. Checked by making the store fail with the secret
+   in several forms.
+4. `serve` and `tenant` start from `src/`, with no dev data and no dev token hook on
+   their path; `demo/` keeps the story, the dev data and the hook. The boundary test
+   says what the new entry point may know.
+5. A sample production configuration is in the repository: secrets from the
+   environment, a kept store, no dev data, no dev hook, a real issuer's address to fill
+   in. Starting it without its environment variables is one plain line, not a stack
+   trace.
+6. One section a new operator reads first, "Running Kura": TLS ends at a proxy in front;
+   one Kura process per store and why; the storage (PostgreSQL) and how its address is
+   written; backup and restore, per tenant database; creating a tenant; running the
+   `tenant` command with the service's own version; and what has not been tried.
 
 ## Not in this issue
 
-- A request (`POST /tenants`) instead of a command. It needs a caller that belongs to no
-  tenant, which the verifier refuses today by design; a command needs no new way in.
-- Listing, renaming or deleting tenants.
-- Recording who created a tenant, beyond the command's own line of output.
-- Registering the client with the issuer from Kura; that stays the issuer's own tool.
-- The production storage address and backup (condition 3). This issue only needs a
-  store that outlasts the command: see "Decided".
+- Running Kura on PostgreSQL storage here (decided below).
+- A container image or deployment files for Kura itself; a proxy's configuration.
+- More than one Kura process on a store; scheduled backups; monitoring.
+- An issuer other than the dev Hydra (the sample only leaves the place to name one).
+- The whole-cycle walk on `-M:serve:pro` (condition 4, the next issue).
 
-## Decided (author, 2026-12-13)
+## Decided
 
-- Command or request: a command (`clojure -M:tenant <name>`), because the
-  operator already holds the store's password, and a request would add a second kind of
-  caller to the part that decides who may do what.
-- A store that lasts. Both configuration files ask for a new store on every start
-  (`:prefix :fresh`), deleted when the process stops, so a tenant created by a command
-  would vanish with it. Decided: the command and `-M:serve:pro` read the store's name
-  from the configuration, and a new file `config/pro-kept.edn` names a lasting one on
-  the dev transactor; `config/pro.edn` stays as it is for the tests.
-- After the prototype's review: on a store that does not last (`config/local.edn`, in
-  memory; `config/pro.edn`, `:prefix :fresh`) the command refuses, in one line saying
-  why and how to name a lasting store, with a non-zero exit, creating nothing.
-- The command stays in `demo/` beside `kura.system` for this issue; moving it and the
-  service's entry point to `src/` belongs to stage 2 exit condition 3 (PRODUCT.md).
-- The schema update at the command's start gets no mechanism: README says to run the
-  command with the same version as the running service, and why.
-- Two commands racing for one new name both say "Created": kept, as a `shortcut:`
-  comment, with no change to the port.
+- PostgreSQL storage (author, 2026-12-13): not run in this issue, and written as not tried.
+  No PostgreSQL container, no JDBC driver, no new dependency. The address is configurable
+  (goal 1) and proven on dev storage only; "Running Kura" says PostgreSQL storage has not
+  been run. Running it is one more issue with those two additions.
+- After the prototype (author, 2026-12-13, all four as proposed):
+  1. Two configuration shapes for Pro stay: `:uri`, or `:host :port :password`.
+  2. A `:service` alias with `src/` alone; production is
+     `clojure -J-Dkura.config=production -M:pro:service`.
+  3. The sample stays `config/production.sample.edn`, copied to `config/production.edn`,
+     which git ignores.
+  4. No time bound on `:uri`'s first call; the `shortcut:` note stays.
 
 ## Means
 
-New parts are drawn thick. Each box has one purpose; the two points where that does
-not hold are listed under the diagram.
-
 ```mermaid
 flowchart LR
-  OP([operator]) -->|"clojure -J-Dkura.config=pro-kept -M:pro:tenant name"| N
-  subgraph cmd [command process]
-    N["kura.new-tenant, demo/ (new): refuses a store that does not last; one name in, one line out, exit code"]
+  subgraph src [src/: what -M:service and -M:tenant have on their path]
+    SV["kura.service (new, from demo's kura.system): read the configuration with the secret readers, start keys, halt at JVM exit, -main of the service"]
+    NT["kura.new-tenant (moved from demo/): -main of the tenant command"]
+    PRO["kura.adapter.datomic-pro: the store's address, :uri or :host :port :password; a password the dev address cannot carry refused at start"]
+    HIDE["kura.adapter.datomic-pro hiding-password: every form of each configured secret hidden in the printed chain (was: password=... only)"]
   end
-  subgraph srv [service process, already running]
-    H[kura.adapter.http: ledger-of on every request]
+  subgraph demo [demo/: on the path of -M:serve, -M:demo and the tests only]
+    SYS["kura.system (slimmed): tenants and ledger, the tests' and demo's fixture"]
+    DEMO["kura.demo: story, :kura.demo/tenants dev data"]
+    HOOK["kura.token-hook"]
   end
-  N -->|"tenants: start only :kura/tenants"| S["kura.system, demo/: reads the config file, starts keys, halts at exit"]
-  N -->|"reads :kura/kept, then ledger-of (exists?), then create-tenant!"| C[kura.core]
-  S -.reads.-> K["config/pro-kept.edn (new): fixed prefix kura-kept-, no dev data, server on :kura/tenants"]
-  K -.Integrant.-> R["kura.adapter.datomic-pro Tenants: marks a fixed prefix :kura/kept (changed); up-to-date! at start; create! by rename"]
-  C -->|"Tenants: tenant-names, create!"| R
-  H -->|ledger-of| C
-  R -->|"peer API: a database per tenant, kura-kept-name"| T[(Datomic Pro transactor, dev storage: the databases outlast both processes)]
-  classDef new stroke-width:3px
-  class N,K new
+  subgraph config [config/]
+    DEV["local.edn, pro.edn, pro-kept.edn: unchanged"]
+    PRD["production.sample.edn (new): :uri from KURA_DATOMIC_URI, kept prefix, issuer placeholders, no dev keys"]
+  end
+  NT --> SV
+  SYS --> SV
+  SV -.loads the keys a file names.-> PRO
+  SV -.only when a dev file names them, with demo/ on the path.-> DEMO
+  SV -.-> HOOK
+  PRO --> HIDE
+  DEV -.-> SV
+  PRD -.-> SV
+  T[tests] --> SYS
+  T -.2 call sites: config, readers.-> SV
 ```
 
-- New: `kura.new-tenant` (`demo/kura/new_tenant.clj`), `-main` behind the `:tenant`
-  alias; `create` returns `[exit-code line]`, so the tests call it without `System/exit`.
-  New: `config/pro-kept.edn`, chosen by the existing system property `kura.config`
-  (`-J-Dkura.config=pro-kept` wins over the `:pro` alias's `-Dkura.config=pro`; tried).
-- Changed: the Pro adapter's `init-key` puts `:kura/kept true` on the tenants value for a
-  fixed prefix, where it put `::delete-on-halt` for `:fresh` only. Local never does: in
-  memory, nothing outlasts the process. Only the command reads it; the core and the port
-  do not. Why there: the adapter is the one part that knows whether its databases
-  outlast the process; the command reading the configuration file instead would have to
-  know which key names which adapter and what `:fresh` means.
-- Changed flow: under `pro-kept.edn` the server takes its tenants from `:kura/tenants`
-  directly, not from `:kura.demo/tenants`, whose story a lasting store refuses at its
-  second start ("Recorded date 2026-06-15 is earlier than 2026-10-14, the last date
-  recorded"; tried).
-- Two purposes in one box, accepted: `kura.system` is the tests' fixture and also reads
-  the configuration for the two commands production runs; both sit in `demo/` until
-  condition 3. And starting the store, in the Pro and Local bindings, also brings every
-  tenant's schema up to date, so the command can write to existing databases when it is
-  newer than the service (README: run the same version).
-- One purpose scattered, accepted: whether the tenant exists is asked by the command,
-  for its line, and again inside `create!` (the race `shortcut:`).
+Aliases: `:serve` = `src/` + `demo/`, main `kura.service`; `:service` = `src/` alone, main
+`kura.service`; `:tenant` = `src/` alone, main `kura.new-tenant`. Under `:service` a dev
+configuration stops with one line, `No such namespace: kura.demo`, exit 1 (local.edn, and
+pro.edn with the transactor up); with the transactor down, the store's line comes first.
+`:tenant` starts only the store, so it runs under any file: under local.edn and pro.edn it
+refuses the store that does not last, one line, exit 1.
 
-## Result (2026-12-13; accepted by the author on 2026-12-13)
+Where one purpose is still scattered, accepted as built:
 
-- Goal 1: `a-new-tenant-is-created-and-said-so` (`test/integration/kura/new_tenant_test.clj`,
-  Local and Pro). By hand on Pro: `Created tenant fern`, exit 0.
-- Goal 2: `a-tenant-that-exists-is-left-as-it-is`: the same line for "already exists",
-  exit 0, the ledger's rules and identity unchanged. By hand: `Tenant fern already exists`, exit 0.
-- Goal 3: `a-name-that-breaks-the-rule-is-refused-and-nothing-is-created` (four names, nil
-  among them). By hand: `Refused tenant "Fern": a tenant's name should be ...` on stderr, exit 1.
-  And the decided refusal of a store that does not last:
-  `a-store-that-does-not-last-is-refused-and-nothing-is-created`, which also checks that
-  only Pro on a fixed prefix is marked kept; by hand `clojure -M:tenant fern` refused, exit 1.
-- Goal 4: `a-running-service-answers-for-a-tenant-the-command-created`: the HTTP handler
-  on one store answers 403, the command creates the tenant through a second store on the
-  same prefix, and the handler's next answer is 404 (the tenant is there; its customer is
-  not). Two stores in one JVM stand in for the two processes (own locks, a shared peer),
-  and their databases are deleted with the fresh prefix at exit. By hand with two JVMs on
-  Pro: `POST /rules` with a token for `dune` was 403, the command printed
-  `Created tenant dune`, the same request on the running service was 200.
-- Goal 5: `a-store-lost-after-start-is-one-line-and-exit-1` (a store failing after
-  start). At start, by hand with the transactor stopped: `No Datomic transactor at
-  localhost:4334. Start it first; ...` on stderr, exit 1. No password in any output.
-- Goal 6: README, "A new tenant, on a store that lasts", walked once on Pro with the dev
-  Hydra: the four command lines above; the price and the tax rate 200; the sign-up 201;
-  owed `{"subtotal":3100,"tax":310,"total":3410,"action":"charge"}`; after a restart of
-  the service on the same file, the same answer.
-- `clojure -M:test`: exit 0, 160 tests, 2234 assertions. `clojure -M:test:pro`: exit 0,
-  160 tests, 2238 assertions. No database left on the transactor by either.
+- `kura.service/tenants` serves the `tenant` command and, with overrides merged into every
+  key, the tests.
+- "An unreachable store" is answered in two places: a socket check for the dev shape, the
+  first peer call for `:uri`.
+- Keeping secrets out of prints is in three places: the char-array readers
+  (`kura.service`), the secret set and `hiding-password` (Pro adapter), and what the HTTP
+  adapter prints on a 500.
+
+## Result (accepted by the author on 2026-12-13)
+
+`clojure -M:test`: 164 tests, 2240 assertions, 0 failures, exit 0. `clojure -M:test:pro`: 164 tests, 2278 assertions, 0 failures, exit 0. Before this issue
+160 tests, 2234 assertions on Local.
+
+1. The address from the configuration. `:uri` is Datomic's listing address with `*` for
+   the database name (checked in the `connect` and `get-database-names` docstrings of
+   the peer jar 1.0.7745). `a-store-is-named-by-its-whole-address` runs a store from a
+   `datomic:dev` `:uri` and refuses one without `*` or beside `:host`; pro.edn and
+   pro-kept.edn are unchanged and the whole Pro run passes on them. **Proven on dev storage
+   only**: an sql address was tried only as far as "No suitable driver".
+2. A password the address cannot carry. A second transactor (`kura-transactor-pwtest`,
+   removed) had a password with `&`, `#`, `%` and a space; no form connected: raw, the URI
+   fails Java's parse and its message quotes the whole URI; `+` or `%xx` reaches storage
+   still encoded ("Wrong user name or password"); `%20` fails the parse after Datomic
+   decodes once; double encoding arrives encoded. So the dev shape refuses at start, before
+   any connection, a password outside `A-Z a-z 0-9 - . _ ~`, in one line
+   (`a-password-the-dev-address-cannot-carry-is-refused-before-any-connection`). **Holds
+   fully for the dev shape only**: with `:uri` the encoding is the operator's, and how the
+   PostgreSQL driver reads an encoded password has not been tried.
+3. Secrets in any printed form. `a-secret-is-hidden-in-whatever-form-it-is-printed`: a
+   store failing at start with the secret written encoded and raw in the address, a
+   storage with no driver, and errors naming the secret raw, `+`-encoded and
+   `%20`-encoded in a message, in ex-data and in a cause, without `password=` before it;
+   no assertion prints what it compares. Mutation check: dropping the encoded forms fails 3
+   assertions, dropping the decoded form fails 6. The first version of the test passed
+   the first mutation, because a secret cut at `&` had registered a two-letter prefix that hid
+   everything; the rewritten test caught a real gap (a secret written with `+` was not
+   hidden in its `%20` form), fixed in `forms`. **Holes**: logging through
+   `java.util.logging` (Datomic's JDBC pool printed connection failures to stderr, none
+   with a secret in the cases tried), a cut-off piece of a secret without `password=`
+   before it, peer calls outside `hiding-password`, a very short secret hidden wherever
+   its characters appear.
+4. `serve` and `tenant` from `src/`. `the-service-starts-from-src-alone` (boundary test):
+   both entry points are under `src/`, nothing there requires a namespace of `demo/` or
+   `test/`, `kura.service` requires Integrant only and `kura.new-tenant` the core and
+   `kura.service` only. `clojure -Spath` of `:service` and `:tenant` holds no `demo`.
+   Test call sites changed: 2, and one require. `clojure -M:serve` served by hand (401 with
+   no token, 404 on an unknown path) and was stopped.
+5. `config/production.sample.edn`: `:uri` from `KURA_DATOMIC_URI`, prefix `kura-`, the
+   issuer to fill in, no dev data or hook (the boundary test checks the last two and that
+   no secret is written in it). Without the variable: one line, `The environment variable
+   KURA_DATOMIC_URI is not set; the configuration reads a secret from it`, exit 1.
+6. "Running Kura" in README.md, linked from ARCHITECTURE.md: TLS at a proxy, one process
+   per store and why, the storage (PostgreSQL named, not run), the address with `*`, the
+   dev password rule, backup and restore per tenant database, creating a tenant, the same
+   version for `tenant`, the three commands, and what has not been tried.

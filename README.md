@@ -20,7 +20,7 @@ curl and jq.
 
 ```sh
 clojure -M:test    # all tests, about 30 seconds; it ends with:
-                   # Ran 160 tests containing 2234 assertions.
+                   # Ran 164 tests containing 2240 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -35,8 +35,7 @@ docker compose -f docker/compose.yaml stop
 ```
 
 `config/pro.edn` holds the dev-only password of the transactor. A real deployment reads
-it from the environment instead, `:password #kura/secret-from-env "KURA_DATOMIC_PASSWORD"`;
-the service then does not start without that variable. The password is never printed.
+its secrets from the environment; see "Running Kura" below.
 
 The service keeps the ledger over HTTP for two dev tenants, each a database of its own
 with a customer and a story recorded at start (add `:pro` to run it on the transactor).
@@ -355,6 +354,103 @@ for later invoices. An excerpt:
 Every printed figure is read from the ledger at run time;
 `the-demo-story-keeps-its-figures` checks the figures `story` returns against
 hand-computed ones.
+
+## Running Kura
+
+What an operator needs to put Kura into service, from this file and a configuration file.
+Kura is still not for real billing (above); this is how it is meant to sit.
+
+**The three commands.** Each reads the configuration file the system property
+`kura.config` names, `config/<name>.edn`:
+
+```sh
+clojure -J-Dkura.config=production -M:pro:service        # the service, src/ alone on the path
+clojure -J-Dkura.config=production -M:pro:tenant <name>  # create a tenant, src/ alone
+clojure -M:serve                                         # development: the service with the dev data and dev token hook
+```
+
+`:service` and `:tenant` have no `demo/` on their path, so a configuration that names the
+dev data stops `:service` with one line, `No such namespace: kura.demo`. `:tenant` starts
+only the store, so it runs under any file; it refuses a store that does not last.
+
+**The configuration.** Copy `config/production.sample.edn` to `config/production.edn`
+(ignored by git) and fill in your issuer: its `iss`, the audience of its tokens for Kura,
+its key set's URL and the claim that names the tenant. It holds no secret: the storage's
+address comes from the environment variable `KURA_DATOMIC_URI`. Started without it, the
+service prints one line, `The environment variable KURA_DATOMIC_URI is not set; ...`, and
+exits 1.
+
+**TLS ends at a proxy in front.** Kura speaks plain HTTP on the configured `:port`, on every
+interface, and has no TLS of its own. Put a reverse proxy that terminates TLS in front of
+it, and let only the proxy reach that port. Tokens travel in the `Authorization` header,
+so plain HTTP must never leave the machine or its private network.
+
+**One Kura process per store.** A check and the write that follows it (two issues of one
+period, two moves onto one day) are kept apart by a lock inside the process; a second
+process on the same store would slip between them. The `tenant` command is a second
+process, but it creates a database under a name of its own and renames it into place, which
+holds across processes, and the running service sees the new tenant on its next request.
+Run the command with the same version of Kura as the service: starting the store gives
+every tenant's database the schema attributes it lacks, so a newer command would change an
+older service's databases under it.
+
+**Storage.** Datomic Pro through the peer API, a database per tenant, named by the
+configured `:prefix` and the tenant's name (`kura-acme` for the prefix `kura-`). The
+production storage named for Kura is PostgreSQL. **PostgreSQL storage has not been run
+with Kura**: no PostgreSQL and no JDBC driver are in this repository, and everything here
+ran on Datomic's dev storage. Running it needs the PostgreSQL JDBC driver on the `:pro`
+classpath and a transactor configured for it, per Datomic's documentation.
+
+The address is the one Datomic's `get-database-names` takes, with `*` where the database
+name goes; Kura puts each tenant's database name in its place:
+
+```
+datomic:sql://*?jdbc:postgresql://<host>:5432/datomic?user=<user>&password=<password>
+datomic:dev://<host>:<port>/*?password=<password>
+```
+
+The address is a secret: the configuration reads it with `#kura/secret-from-env`, and Kura
+hides it, and the password in it, from what it prints. Writing the address, encoding
+included, is yours, and Kura cannot check it: Datomic's documentation says query values
+must be URL-encoded, but its dev storage passes an encoded password on still encoded, and
+how the PostgreSQL driver reads one has not been tried. A password of letters, digits and
+`- . _ ~` needs no encoding anywhere. For the dev transactor the configuration may instead give `:host`,
+`:port` and `:password` (as `config/pro.edn` does); then the password may hold only
+letters, digits and `- . _ ~`. Datomic's dev address cannot carry `&`, `#`, `%` or a
+space, raw or percent-encoded (tried on 1.0.7745), so Kura refuses such a password at
+start with one line.
+
+**Backup and restore, per tenant database.** Datomic's own tools, with the tenant's
+database name in the address. On the dev transactor, in its container:
+
+```sh
+docker exec kura-transactor bin/datomic backup-db "datomic:dev://localhost:4334/<db>?password=kura-dev" file:/backup/<db>
+docker exec kura-transactor bin/datomic restore-db file:/backup/<db> "datomic:dev://localhost:4334/<new-db>?password=kura-dev"
+```
+
+On other storage, the same `bin/datomic backup-db <address> <backup-uri>` from Datomic's
+distribution, with the address written as above and the database name for `*`; keep the
+password out of shell history. A backup is incremental and runs against a live system.
+Restore needs the peers stopped, Kura included. Restore was checked only into emptied dev
+storage under a new name (`docker/durability.sh`), not over a live database.
+
+**Creating a tenant.** `clojure -J-Dkura.config=production -M:pro:tenant <name>`: 2 to 32
+lowercase letters, digits and hyphens, starting with a letter. One line and exit 0 for
+created or already there; one line on stderr and exit 1 for a refused name or a store
+it cannot reach. Then register the tenant's backend with your issuer, with the tenant in
+the claim the configuration names, and record its first rules over HTTP (see "A new
+tenant, on a store that lasts" above).
+
+**Not tried.**
+
+- PostgreSQL storage, or any storage but Datomic's dev storage.
+- More than one Kura process on a store, but for the `tenant` command beside the service.
+- Docker Desktop, macOS and Windows: everything ran on Linux with Docker Engine.
+- What Kura hides from its output has holes: libraries that log through
+  `java.util.logging` (Datomic's JDBC pool printed connection failures to stderr; none named
+  a secret in the cases tried), a cut-off piece of a secret printed without `password=`
+  before it, and a very short secret, which is hidden wherever its characters appear.
+- An issuer other than the dev Hydra, a proxy, scheduled backups, monitoring.
 
 ## The central idea
 

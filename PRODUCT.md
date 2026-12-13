@@ -4,7 +4,8 @@ Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, t
 with a database each, authentication by an OAuth 2.0 access token that names one tenant,
 and every route the billing cycle needs: rules, sign-up, later facts, what is owed,
 issuing (issues 15 to 23, 2026-12-11 to 2026-12-13, each accepted by the author). What
-is left of stage 2 is under "Stage 2 exit".
+is left of stage 2 is under "Stage 2 exit"; condition 3 was met in issue 26 (2026-12-13,
+accepted by the author on 2026-12-13), so condition 4 is next.
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -88,7 +89,16 @@ routes without end.
    in another form than `password=`). Open from issue 25: what production runs, the
    service (`kura.system/-main`), the operator's command (`kura.new-tenant`) and the
    reading of the configuration, lives in `demo/` beside the tests' fixture; it moves to
-   `src/` with this condition.
+   `src/` with this condition. Met on 2026-12-13 in issue 26, as built; accepted
+   by the author. "Running Kura" in README.md says how the service sits; the Pro adapter
+   takes the storage's whole address (`:uri`); `kura.service` and `kura.new-tenant` are in
+   `src/`, run with `-M:pro:service` and `-M:pro:tenant`; a sample production
+   configuration is `config/production.sample.edn`. Caveats: PostgreSQL storage is named
+   and its address configurable, but it has not been run with Kura (author, 2026-12-13:
+   written as not tried); a password the dev address cannot carry is refused at start,
+   while with `:uri` its encoding is the operator's; hiding secrets has known holes
+   (logging through `java.util.logging`, a cut-off piece of a secret, a very short
+   secret), listed in ARCHITECTURE.md.
 4. The whole cycle is walked once on the configuration nearest to production that this
    machine offers (`clojure -M:serve:pro`, the dev Hydra): create a tenant, record its
    rules, sign a customer up, ask what is owed, issue, correct a past fact, issue the
@@ -695,9 +705,10 @@ author's decision.
    write, from the token's `sub`, read back in `owed`; a request log.
    Done in issue 25 (2026-12-13; accepted by the author): an operator creates a
    tenant with a command, on a store that lasts (`config/pro-kept.edn`).
-2. Stage 2 exit 3 and 4: the placement written down, the production storage's address
-   and the two secret-handling limits, the service's and the command's entry points
-   moved from `demo/` to `src/`, then the walk on `-M:serve:pro`.
+   Done in issue 26 (2026-12-13; accepted by the author): stage 2 exit 3, how
+   the service is placed ("Running Kura"), the storage's address from the configuration,
+   the two secret-handling limits, the entry points in `src/`.
+2. Stage 2 exit 4: the whole cycle walked once on `-M:serve:pro` with the dev Hydra.
    The candidates below are not in stage 2 (see "Stage 2 exit").
 3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the

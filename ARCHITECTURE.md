@@ -4,7 +4,9 @@ Structure reviewed by the author on 2026-12-03; ports and adapters built and agr
 on 2026-12-05. Covers stage 1 (core ledger), the port in front of it, the storage
 chosen for stage 2 in issue 15 (2026-12-11), the one read-only HTTP route of
 issue 16 (2026-12-12), tenants as a database each (issue 17, 2026-12-12), and
-authentication by an OAuth 2.0 access token (issue 18, 2026-12-12).
+authentication by an OAuth 2.0 access token (issue 18, 2026-12-12). How the service is
+placed (issue 26, 2026-12-13): the operator's entry points in `src/`, the storage's address
+from the configuration; what an operator reads first is "Running Kura" in README.md.
 
 ## Purpose and users
 
@@ -15,7 +17,9 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 ```mermaid
 flowchart LR
   C[tests, demo] -->|create-tenant!, ledger-of, owed-as-known, on-record?, record!, issue!| A[kura.core]
-  N[kura.new-tenant, in demo/: the operator's command, a process of its own] -->|ledger-of, create-tenant!| A
+  N[kura.new-tenant: the operator's command, a process of its own] -->|ledger-of, create-tenant!| A
+  N -->|tenants: the store alone| S[kura.service: reads the configuration and its secrets, starts and halts the keys; -main of the service]
+  X[kura.system, in demo/: the tests' and the demo's tenants and ledger] --> S
   H[kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!; today and an id generator as arguments| A
   W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules; Authorization: Bearer| H
   H -->|the token, to a function given by the config; back come the tenant, the scopes and the caller| J[kura.adapter.jwt: Nimbus JOSE+JWT]
@@ -30,11 +34,11 @@ flowchart LR
   L -.extends the Api of.-> M
   R -.extends the Api of.-> M
   L -->|client API, a database per tenant| D[(Datomic Local, in memory)]
-  R -->|peer API, a database per tenant| T[(Datomic Pro: transactor in Docker, dev storage)]
+  R -->|peer API, a database per tenant, at the configured address| T[(Datomic Pro: transactor in Docker, dev storage; PostgreSQL named, not run)]
   O -->|invoice and adjustment, with :because| A
-  F[config/local.edn, config/pro.edn or config/pro-kept.edn] -.Integrant starts the tenants as :kura/tenants.-> L
+  F[config/local.edn, pro.edn, pro-kept.edn, or production.edn from production.sample.edn] -.read by kura.service; Integrant starts the tenants as :kura/tenants.-> L
   F -.-> R
-  F -.with -M:serve, also the server, and the dev tenants except under pro-kept.-> H
+  F -.with -M:serve or -M:service, also the server; the dev tenants only with -M:serve, which has demo/ on its path.-> H
   F -.with -M:tenant, only the tenants.-> N
   F -.the verifier, and the tenant claim's name.-> J
   subgraph dev [dev tooling, outside the service]
@@ -118,6 +122,9 @@ old value. No query mentions recorded time.
   nothing of a particular issuer. Its
   Integrant keys: `:kura.adapter.jwt/verifier` and `:kura.adapter.jwt/tenant-claim`, the
   claim's name, held once. The only namespace that may use Nimbus.
+- `config/production.sample.edn` (issue 26): a production configuration to copy to
+  `config/production.edn` (ignored by git): the store's address from the environment, a
+  kept prefix, the issuer to fill in, no dev data and no dev hook.
 - `config/local.edn`, `config/pro.edn`: which storage to start, with its options, and the
   service around it. `config/pro-kept.edn` (issue 25): the same as `pro.edn` on a fixed
   prefix, `kura-kept-`, whose databases outlast every process, and without the dev data,
@@ -126,21 +133,33 @@ old value. No query mentions recorded time.
   each adapter). The files sit at the repository root, outside the classpath: they
   describe this machine's setups, not the library, and a deployment brings its own.
   The shape is under "HTTP" below.
+- `kura.service` (issue 26; until then part of `kura.system`, in `demo/`): the service as an
+  operator starts it. Reads `config/local.edn`, or the file the system property
+  `kura.config` names (the `:pro` alias sets it), with the readers `#kura/secret` and
+  `#kura/secret-from-env`; starts the keys it is asked for, prints one line and exits 1 if
+  they cannot start, and halts every system it started when the JVM exits. `tenants` starts
+  the store alone; `-main` is the entry point of `clojure -M:serve` and `-M:service`.
+  Requires Integrant only; it reaches the adapters, and the dev data, through the keys a
+  file names.
+- `kura.new-tenant` (issue 25, in `src/` since issue 26): the operator's command that creates
+  a tenant, `clojure -M:tenant <name>` (with `-J-Dkura.config=pro-kept -M:pro` for the dev
+  store that lasts). Starts only `:kura/tenants` through `kura.service`, asks `kura.core`
+  whether the tenant exists and creates it, prints one line and exits: 0 for created or
+  already there, 1 with the message on stderr for a refused name, a store it cannot reach
+  (`kura.service`'s one line), or a store that does not outlast it. That last it reads from
+  `:kura/kept` on the tenants value, which only the Pro adapter sets, for a fixed prefix;
+  neither the core nor the port knows of it. Requires `kura.core` and `kura.service` only.
 - `kura.system` (in `demo/`): the one place tests and the demo get their tenants
-  (`tenants`) or a ledger (`ledger`, the tenant "default" in a new store), and the entry
-  point of `clojure -M:serve`, and the operator's command starts its store through it. It reads `config/local.edn`, or the file the
-  system property `kura.config` names (the `:pro` alias sets it), and halts every
-  system it started when the JVM exits.
-- `kura.new-tenant` (in `demo/`, issue 25): the operator's command that creates a tenant,
-  `clojure -M:tenant <name>` (with `-J-Dkura.config=pro-kept -M:pro` for the store that
-  lasts). Starts only `:kura/tenants`, asks `kura.core` whether the tenant exists and
-  creates it, prints one line and exits: 0 for created or already there, 1 with the
-  message on stderr for a refused name, a store it cannot reach (`kura.system`'s one
-  line), or a store that does not outlast it. That last it reads from `:kura/kept` on the
-  tenants value, which only the Pro adapter sets, for a fixed prefix; neither the core
-  nor the port knows of it. It sits beside `kura.system`, as the service's own entry
-  point does; moving both to `src/` is part of stage 2 exit condition 3. Requires
-  `kura.core` and `kura.system` only.
+  (`tenants`) or a ledger (`ledger`, the tenant "default" in a new store), both started by
+  `kura.service`.
+- The split (issue 26): `src/` holds everything the service and the command run; `demo/`
+  holds the story (`kura.demo`), the dev data (`:kura.demo/tenants`), the dev token hook and
+  the tests' fixture. Aliases: `:serve` has `src/` and `demo/` on its path, for the dev
+  configurations, which name the dev data and the hook; `:service` and `:tenant` have
+  `src/` alone. Under `:service` a dev configuration stops with one line, `No such
+  namespace: kura.demo`. `kura.boundary-test` checks that nothing in `src/` requires a
+  namespace of `demo/` or `test/`, what each entry point requires, and that the sample
+  production configuration names no dev key and holds no written-in secret.
 - `docker/`: one Datomic Pro transactor on dev storage, built from the official zip,
   and `durability.sh`, the restart and backup/restore check (`compose.yaml`); the dev
   token issuer, Ory Hydra, in a file of its own (`hydra.yaml`).
@@ -231,8 +250,10 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   storage. There is no official Docker image; ours is built from the official zip.
 - Storage under Pro: dev storage (H2 inside the transactor) "is intended for
   development". PostgreSQL storage is the later production path, reached by backup
-  and restore. Datomic does not support a single-host installation, for reliability;
-  that is accepted while the only user is local.
+  and restore; its address is a change of configuration since issue 26 (`:uri`), but it
+  has not been run with Kura (author, 2026-12-13: written as not tried). Datomic does not
+  support a single-host installation, for reliability; that is accepted while the only
+  user is local. How the service is placed, for an operator: "Running Kura" in README.md.
 - Tenants: one database per tenant, decided by the author on 2026-12-12 and built in
   issue 17. A tenant's database is named by the store's prefix and the tenant's name
   (`kura-<uuid>-acme` for a fresh store). There is no registry: Datomic's list of
@@ -518,7 +539,8 @@ takes one, and Datomic's can exceed what a JavaScript number holds exactly. A ra
 reaching the writer fails the request with 500: money leaves the core in whole yen, and
 Cheshire would write a ratio as a decimal without a word.
 
-The configuration shape, the same in both files:
+The configuration shape of the dev files (`config/production.sample.edn` has no dev data
+and no hook, and its server takes `:kura/tenants`):
 
 ```clojure
 {[:kura/tenants :kura.adapter.datomic-local/tenants] {}              ; or the Pro tenants
@@ -538,21 +560,30 @@ The configuration shape, the same in both files:
 ```
 
 - `:kura/tenants` is the shared name of whichever storage the file starts; its value is
-  the tenants (`port/Tenants`). Local takes a new prefix on each start. Pro takes
-  `:host`, `:port`, `:password` and `:prefix`; the password is read with
+  the tenants (`port/Tenants`). Local takes a new prefix on each start. Pro takes the
+  storage's address in one of two shapes (issue 26, both kept by the author on 2026-12-13),
+  and `:prefix`:
+  - `:uri`, the whole address as Datomic's `get-database-names` takes it, with `*` where
+    the database name goes (`datomic:sql://*?jdbc:postgresql://...`); the adapter puts each
+    database name in for the first `*`. Any storage the peer reaches is a change of
+    configuration. Only dev storage has been run.
+  - `:host`, `:port` and `:password`, the dev transactor's, from which the adapter builds
+    `datomic:dev://host:port/*?password=...`.
+  Giving both is refused. The address or the password is a secret, read with
   `#kura/secret "..."` (the dev one) or `#kura/secret-from-env "VARIABLE"`, readers that
-  `kura.system/config` passes to Integrant; `:prefix :fresh` makes a new one,
-  `kura-<uuid>-`, whose databases are deleted when the system halts. Tests and the demo
-  start only that key (`kura.system/tenants`), so they get a store with no tenant and no
-  server.
+  `kura.service/config` passes to Integrant; either gives a char array. `:prefix :fresh`
+  makes a new one, `kura-<uuid>-`, whose databases are deleted when the system halts.
+  Tests and the demo start only that key (`kura.system/tenants`), so they get a store with
+  no tenant and no server.
 - `clojure -M:serve` (or `-M:serve:pro`) starts every key: the store, the dev tenants,
-  the verifier, the dev token hook and the server.
+  the verifier, the dev token hook and the server. `clojure -M:pro:service` starts every
+  key with `src/` alone on the path, for a production configuration.
 - `:kura.adapter.jwt/verifier` is what the service trusts: the issuer (matched
   exactly), the audience the token must name, the URL of the issuer's key set, the
   claim that names the tenant, and `:jwks-timeout-ms`, the connect and read timeout for
   the key set (optional, default 2000; Nimbus's own is 500 ms, and the dev Hydra's first
   answer after a start took up to 730 ms). The claim's name is the value of
-  `:kura.adapter.jwt/tenant-claim`, a map because `kura.system` merges overrides into
+  `:kura.adapter.jwt/tenant-claim`, a map because `kura.service` merges overrides into
   every key; the verifier and the dev hook both refer to it, and the dev Hydra names it
   once more (`OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS` in `docker/hydra.yaml`).
 - `:kura.token-hook/server` is dev tooling (under "Authentication"); its shared key is
@@ -1004,19 +1035,40 @@ start and shows its earlier writes as made by no one
   adapter maps only `ex-info`s carrying `:kura/refusal` to a status; Datomic's, Local's
   included, are 500.
 - The Pro password in `config/pro.edn` and `docker/transactor.properties` is a
-  dev-only one, not a secret. A real deployment reads it from the environment:
-  `:password #kura/secret-from-env "KURA_DATOMIC_PASSWORD"`, which stops the start with
-  a plain line when the variable is not set. Either reader gives a char array, which
-  prints as an opaque object, so neither the tenants record nor an Integrant error that
-  holds it or the options shows the password. The Pro tenants turn it into a string
-  only to build a URI. An exception leaving the Pro adapter (`hiding-password`, around
-  every peer call) that names `password=` anywhere in its printed form is replaced by
-  one carrying its chain's messages with the password as `<hidden>`, and without the
-  original's data or causes; others pass as they are. Checked by
-  `the-password-is-never-printed`: a failed start, a refused transaction and a peer
-  error naming the URI. Not covered: Datomic's own logging, which prints nothing with
-  the password in the cases tried, and a password held in an exception's data without
-  `password=` before it.
+  dev-only one, not a secret. A real deployment reads its secret from the environment:
+  `:uri #kura/secret-from-env "KURA_DATOMIC_URI"` (`config/production.sample.edn`), which
+  stops the start with a plain line when the variable is not set. Either reader gives a
+  char array, which prints as an opaque object, so neither the tenants record nor an
+  Integrant error that holds it or the options shows the secret. The Pro tenants turn the
+  address into a string only to call the peer.
+- A password the address cannot carry (issue 26). Tried on 1.0.7745 against a second
+  transactor whose password held `&`, `#`, `%` and a space: no form connects. Raw, `&` and
+  `#` cut the password and a space fails Java's URI parse, whose message quotes the whole
+  URI; percent-encoded, the password reaches storage still encoded ("Wrong user name or
+  password"), and `%20` fails the parse after Datomic decodes once; double encoding
+  arrives encoded too. So with `:host`, `:port` and `:password` the adapter refuses at
+  start, before any connection, a password outside `A-Z a-z 0-9 - . _ ~`, with one line
+  that says to change it on both sides. With `:uri` the encoding is the operator's: the
+  adapter cannot tell where the password is, and how the PostgreSQL driver reads an
+  encoded one has not been tried. So goal 2 of issue 26 holds fully for the dev shape only.
+- Secrets in what is printed (issue 26). When a Pro store starts, it adds to one set for
+  the JVM (the peer's connections are the JVM's) the part of its address after `*`, which
+  holds every credential in each URI form Datomic documents, and each `password=` or
+  `secret_key=` value in it, each as given, percent-encoded (`+` and `%20`) and decoded.
+  An exception leaving the Pro adapter (`hiding-password`, around every peer call) whose
+  printed form holds any of them, or a value after `password=`, is replaced by one
+  carrying its chain's messages with them as `<hidden>`, longest first, and without the
+  original's data or causes; others pass as they are, so Datomic's own exception types
+  still reach the callers. A `:uri` store's first call at start is wrapped the same way
+  into one line, `No Datomic storage reached at the configured :uri: ...`. Checked by
+  `the-password-is-never-printed` and `a-secret-is-hidden-in-whatever-form-it-is-printed`
+  (the secret raw and encoded in the address, in a message, in ex-data and in a cause,
+  without `password=` before it), whose assertions never print what they compare.
+  Not covered: libraries that log through `java.util.logging` (Datomic's JDBC pool
+  printed connection failures to stderr, none with a secret in the cases tried); a cut-off
+  piece of a secret printed without `password=` before it, as a raw `&` in a `:uri`
+  password would cause; peer calls outside `hiding-password` (`release`, `tx->t`); a very
+  short secret, hidden wherever its characters appear.
 - Backup and restore are Datomic's, run in the container (`<db>` a database name):
   `docker exec kura-transactor bin/datomic backup-db "datomic:dev://localhost:4334/<db>?password=kura-dev" file:/backup/<db>`
   and `docker exec kura-transactor bin/datomic restore-db file:/backup/<db> "datomic:dev://localhost:4334/<new-db>?password=kura-dev"`.
@@ -1103,7 +1155,7 @@ start and shows its earlier writes as made by no one
   Not tried with two JVMs: a Pro peer in another process might not see the winner yet
   when it reads again, and its refusal would then be a 500.
 - A JVM that calls `shutdown-agents` before it exits would refuse the futures the Pro
-  peer deletes through; the shutdown hook in `kura.system` gives Clojure a new pool
+  peer deletes through; the shutdown hook in `kura.service` gives Clojure a new pool
   first, so fresh databases are still deleted.
 - Validation happens in `kura.core/record!` and `issue!`, before the transaction, and
   since issue 19 the check and the write run as one step: the core asks the port to
@@ -1132,12 +1184,9 @@ start and shows its earlier writes as made by no one
   still fail (the plan change finds no customer). Not checked at all: that a moved plan
   change stays on its side of a cancellation; the same key twice in one list with
   different values (Datomic's own conflict error comes through).
-- Known limits from the review of issue 17, recorded in issue 18 and not fixed:
-  - The Pro password is put into the database URI unescaped (`uri` in
-    `kura.adapter.datomic-pro`), so a password with `&` or `#` breaks the URI.
-  - `hiding-password` looks only for the `password=` form in an exception's printed
-    form; a password printed any other way passes unhidden.
+- Known limits from the review of issue 17, recorded in issue 18 and not fixed (the two
+  about the Pro password were settled in issue 26, above):
   - On Local, `tenant-names` takes the creation lock on every request, so requests wait
     on each other and on a tenant being created.
-  - `kura.system/start` merges its overrides into every key's options, so every key
+  - `kura.service/start` merges its overrides into every key's options, so every key
     must be a map, and an override meant for one key reaches all of them.

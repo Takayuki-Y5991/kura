@@ -27,9 +27,12 @@
         :jvm-opts ["-Dkura.config=pro"]}
   :demo {:extra-paths ["demo"]
          :main-opts ["-m" "kura.demo"]}
-  ;; the service on the configured storage, with the demo's story on record: clojure -M:serve[:pro]
+  ;; the service on the configured storage, with the demo's story on record: clojure -M:serve[:pro].
+  ;; demo/ is on the path for the dev data and the dev token hook the dev configurations name
   :serve {:extra-paths ["demo"]
-          :main-opts ["-m" "kura.system"]}
-  ;; create a tenant in the configured store: clojure -J-Dkura.config=pro-kept -M:pro:tenant <name>
-  :tenant {:extra-paths ["demo"]
-           :main-opts ["-m" "kura.new-tenant"]}}}
+          :main-opts ["-m" "kura.service"]}
+  ;; the service with src/ alone, as in production: clojure -J-Dkura.config=production -M:pro:service
+  :service {:main-opts ["-m" "kura.service"]}
+  ;; create a tenant in the configured store: clojure -J-Dkura.config=pro-kept -M:pro:tenant <name>;
+  ;; src/ alone, since it starts only the store
+  :tenant {:main-opts ["-m" "kura.new-tenant"]}}}

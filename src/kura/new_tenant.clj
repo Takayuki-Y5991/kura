@@ -1,9 +1,9 @@
 (ns kura.new-tenant
   "The operator's command that creates a tenant in the store the configuration names (issue 25):
-  `clojure -J-Dkura.config=pro-kept -M:pro:tenant <name>`. Beside `kura.system`, in demo/, as the
-  service's own entry point is; moving both to src/ is part of stage 2 exit condition 3."
+  `clojure -J-Dkura.config=pro-kept -M:pro:tenant <name>`. Beside `kura.service`, the service's own
+  entry point, in src/ (issue 26)."
   (:require [kura.core :as core]
-            [kura.system :as system]))
+            [kura.service :as service]))
 
 (defn create
   "Creates the tenant unless it exists, in a store whose databases outlast this process
@@ -30,10 +30,10 @@
 
 (defn -main
   "Starts only the configuration's :kura/tenants (a store it cannot reach: one line and exit 1,
-  in `system/tenants`), creates the tenant and exits."
+  in `service/tenants`), creates the tenant and exits."
   [& [tenant]]
   ;; no name: refused as the name nil, like any name that breaks the rule
-  (let [[code line] (create (system/tenants) tenant)]
+  (let [[code line] (create (service/tenants) tenant)]
     (binding [*out* (if (zero? code) *out* *err*)] (println line))
-    ;; the Pro peer's threads would keep the JVM alive; the exit halts the system (kura.system)
+    ;; the Pro peer's threads would keep the JVM alive; the exit halts the system (kura.service)
     (System/exit code)))

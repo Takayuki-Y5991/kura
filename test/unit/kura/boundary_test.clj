@@ -3,7 +3,8 @@
   HTTP adapter, and its own test, may require the HTTP libraries (the dev token hook, Cheshire too); the HTTP adapter reaches the
   ledger through `kura.core` alone; only the token adapter, and its own test, may use the JWT
   library; no billing rule and no query mentions a tenant. `kura.core.owed` requires nothing,
-  reads no clock, and knows one thing of the service: the refusal mark `:kura/refusal`."
+  reads no clock, and knows one thing of the service: the refusal mark `:kura/refusal`. The
+  operator's entry points are under src/, which requires nothing from demo/ or test/."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
@@ -28,6 +29,10 @@
                                 (rest %)))
                     clauses)]
     ns-name))
+
+(defn- namespaces-in [dir]
+  (for [file (file-seq (io/file dir)) :when (str/ends-with? (.getName file) ".clj")]
+    (second (ns-form file))))
 
 (defn- only [allowed libs]
   (is (seq (filter allowed (requiring libs))) "the scan finds the adapter, so it reads the files")
@@ -60,6 +65,22 @@
 (deftest src-knows-nothing-of-the-dev-issuer
   (doseq [file (file-seq (io/file "src")) :when (.isFile file)]
     (is (not (re-find #"(?i)hydra|token.hook" (slurp file))) (str file))))
+
+(deftest the-service-starts-from-src-alone
+  ;; issue 26: a production run has src/ alone on its path; the dev data and the dev token hook
+  ;; are reached only through a configuration that names them, with demo/ on the path
+  (let [src (set (namespaces-in "src"))]
+    (is (every? src '[kura.service kura.new-tenant]) "both entry points are under src/")
+    (is (empty? (filter src (requiring (map str (concat (namespaces-in "demo") (namespaces-in "test")))))))
+    (testing "the sample production configuration names no dev data, no dev hook and no secret written in it"
+      (is (not (re-find #"kura\.demo|kura\.token-hook|#kura/secret \"" (slurp "config/production.sample.edn")))))
+    (testing "the entry points know the wiring and the core, nothing more"
+      (is (= '{kura.service [integrant.core] kura.new-tenant [kura.core kura.service]}
+             (into {} (for [file ["src/kura/service.clj" "src/kura/new_tenant.clj"]
+                            :let [[_ ns-name & clauses] (ns-form file)]]
+                        [ns-name (vec (for [clause clauses :when (and (seq? clause) (#{:require :import} (first clause)))
+                                            spec (rest clause)]
+                                        (if (coll? spec) (first spec) spec)))])))))))
 
 (deftest the-billing-rules-know-one-convention-of-the-service
   (let [file "src/kura/core/owed.clj"

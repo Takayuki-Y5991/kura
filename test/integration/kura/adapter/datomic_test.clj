@@ -11,6 +11,7 @@
             [kura.issued-test :refer [adjustment change-plan! figures issue! issued ledger-with-rules october
                                       sign-up!]]
             [kura.slice-test :refer [date]]
+            [kura.service :as service]
             [kura.system :as system])
   (:import (clojure.lang ExceptionInfo)
            (java.util.concurrent CyclicBarrier TimeUnit)))
@@ -143,14 +144,14 @@
         tenants (system/tenants)]
     (testing "printing the tenants"
       (doseq [s [(pr-str tenants) (str tenants) (with-out-str (print-method tenants *out*)) (with-out-str (print tenants))]]
-        (is (not (str/includes? s password)) s)))
+        (is (not (str/includes? s password)))))
     (testing "the password from the environment: the variable's value, or a plain error"
-      (let [from-env (get @#'system/readers 'kura/secret-from-env)]
+      (let [from-env (get @#'service/readers 'kura/secret-from-env)]
         (is (= (System/getenv "PATH") (String. ^chars (from-env "PATH"))))
         (is (thrown-with-msg? ExceptionInfo #"^The environment variable KURA_NO_SUCH_VARIABLE is not set"
                               (from-env "KURA_NO_SUCH_VARIABLE")))))
     (testing "a failed start, whose error holds the started tenants and their options"
-      (let [config (assoc (system/config) ::fails {:tenants (ig/ref :kura/tenants)})
+      (let [config (assoc (service/config) ::fails {:tenants (ig/ref :kura/tenants)})
             _ (ig/load-namespaces config [::fails])
             [e err] (caught-with-stderr #(ig/init config [::fails]))]
         (ig/halt! (:system (ex-data e)))
@@ -166,7 +167,71 @@
         (is e)
         (is (not (str/includes? (str (printed e) err) password)))
         (when pro?
-          (is (str/includes? (ex-message e) "not a name?password=<hidden>") "the rest of the message is kept"))))))
+          (is (str/includes? (ex-message e) "-not a name<hidden>") "the rest of the message is kept"))))))
+
+;; issue 26: the store's whole address from the configuration, a password the dev address cannot
+;; carry, and a secret hidden in whatever form it is printed. Pro only: Local has no address or secret
+
+(defn- pro-start
+  "What starting the Pro tenants with these options throws, or nil, and what went to stderr meanwhile."
+  [options]
+  (require 'kura.adapter.datomic-pro)
+  (caught-with-stderr #(ig/halt-key! :kura.adapter.datomic-pro/tenants
+                                     (ig/init-key :kura.adapter.datomic-pro/tenants (merge {:prefix :fresh} options)))))
+
+(deftest a-store-is-named-by-its-whole-address
+  (when pro?
+    (let [tenants (system/tenants {:host nil :port nil :password nil
+                                   :uri (char-array "datomic:dev://localhost:4334/*?password=kura-dev")})]
+      (core/create-tenant! tenants "acme")
+      (is (= #{"acme"} (port/tenant-names tenants)) "on dev storage: the only one tried"))
+    (testing "an address without * for the database name, or beside a dev transactor's options, is refused"
+      (is (re-find #"^:uri should have \*" (ex-message (first (pro-start {:uri (char-array "datomic:dev://localhost:4334/db")})))))
+      (is (re-find #"^Give either :uri" (ex-message (first (pro-start {:uri (char-array "datomic:dev://localhost:4334/*")
+                                                                         :host "localhost"}))))))))
+
+(deftest a-password-the-dev-address-cannot-carry-is-refused-before-any-connection
+  (when pro?
+    ;; port 1: nothing listens there, so a connection attempt would say so instead
+    (doseq [password ["a&b" "a#b" "a%41b" "a b" "a%26b"]]
+      (is (re-find #"^The Datomic password may hold only letters, digits and - \. _ ~"
+                   (ex-message (first (pro-start {:host "localhost" :port 1 :password (char-array password)}))))))
+    (is (re-find #"^No Datomic transactor at localhost:1\."
+                 (ex-message (first (pro-start {:host "localhost" :port 1 :password (char-array "Az09-._~")}))))
+        "every character it allows gets as far as the connection")))
+
+(deftest a-secret-is-hidden-in-whatever-form-it-is-printed
+  (when pro?
+    ;; made here, so no real secret is at stake; still never an assertion's message, so a failure
+    ;; does not print it. No secret is a prefix of another, so hiding one cannot hide another by chance
+    (let [forms (fn [secret] (let [encoded (java.net.URLEncoder/encode ^String secret "UTF-8")]
+                               [secret encoded (str/replace encoded "+" "%20")]))
+          shown? (fn [secret [e err]] (boolean (some #(str/includes? (str (some-> e printed) err) %) (forms secret))))
+          ;; written percent-encoded in the address, as an operator would; printed raw, + or %20
+          secret (str "A&b#c d%41" (random-uuid))
+          [_ encoded] (forms secret)
+          ;; written raw: the space fails the URI's parse, whose message quotes the whole address
+          raw (str "B9 x%41" (random-uuid))]
+      (testing "a store that fails at start, its address holding the secret"
+        (doseq [[secret written] [[secret encoded] [raw raw]]]
+          (let [[e :as caught] (pro-start {:uri (char-array (str "datomic:dev://localhost:4334/*?password=" written))})]
+            (is (re-find #"^No Datomic storage reached at the configured :uri: " (ex-message e)))
+            (is (not (shown? secret caught))))))
+      (testing "a storage the peer has no driver for: one plain line"
+        (let [[e :as caught] (pro-start {:uri (char-array (str "datomic:sql://*?jdbc:postgresql://localhost:5432/datomic?user=kura&password=" encoded))})]
+          (is (= "No Datomic storage reached at the configured :uri: No suitable driver" (ex-message e)))
+          (is (not (shown? secret caught)))))
+      (testing "an error naming the secret in any form, without password= before it: in its message, its data, a cause"
+        (doseq [form (forms secret)
+                thrown [(ex-info (str "failed: " form) {}) (ex-info "failed" {:k form})
+                        (RuntimeException. "outer" (IllegalStateException. (str "inner " form)))]]
+          (let [caught (caught-with-stderr #((requiring-resolve 'kura.adapter.datomic-pro/hiding-password) (fn [] (throw thrown))))]
+            (is (first caught))
+            (is (not (shown? secret caught))))))
+      (testing "an error naming no secret leaves as it is"
+        (let [thrown (IllegalStateException. "no secret here")]
+          (is (identical? thrown (first (caught-with-stderr #((requiring-resolve 'kura.adapter.datomic-pro/hiding-password)
+                                                               (fn [] (throw thrown))))))))))))
 
 ;; issue 20: the schema change, and the key's own refusal
 

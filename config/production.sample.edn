@@ -1,0 +1,22 @@
+;; A sample production configuration: copy it to config/production.edn, fill in the issuer, and run
+;;   clojure -J-Dkura.config=production -M:pro:service
+;; with src/ alone on the path: no dev data, no dev token hook. Secrets come from the environment,
+;; and a missing variable stops the start with one plain line.
+{;; the store, kept: a fixed prefix, nothing deleted at halt. KURA_DATOMIC_URI is the storage's whole
+ ;; address as Datomic's get-database-names takes it, with * where the database name goes, e.g.
+ ;; datomic:sql://*?jdbc:postgresql://<host>:5432/datomic?user=<user>&password=<password>
+ ;; (PostgreSQL storage has not been run with Kura; only dev storage has, issue 26)
+ [:kura/tenants :kura.adapter.datomic-pro/tenants] {:uri #kura/secret-from-env "KURA_DATOMIC_URI"
+                                                    :prefix "kura-"}
+ ;; the claim that names the tenant, as your issuer writes it; often a namespaced name
+ :kura.adapter.jwt/tenant-claim {:name "https://kura.example/tenant"}
+ ;; your OAuth 2.0 authorization server: its issuer exactly as it writes `iss`, the audience its
+ ;; tokens for Kura name, and the URL of its key set (JWKS)
+ :kura.adapter.jwt/verifier {:issuer "https://issuer.example/"
+                             :audience "kura"
+                             :jwks "https://issuer.example/.well-known/jwks.json"
+                             :tenant-claim #ig/ref :kura.adapter.jwt/tenant-claim
+                             :jwks-timeout-ms 2000}
+ :kura.adapter.http/server {:tenants #ig/ref :kura/tenants
+                            :caller-of #ig/ref :kura.adapter.jwt/verifier
+                            :port 8080}}
