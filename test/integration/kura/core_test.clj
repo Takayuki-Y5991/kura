@@ -217,7 +217,11 @@
   ;; each writer opens the tenant apart, as two requests do, so they share the lock only if the
   ;; binding gives both the same ledger
   (let [tenants (system/tenants)
-        base (doto (core/create-tenant! tenants "ab") (sign-up! "c1" :basic)
+        ;; prices first: since issue 23 a plan needs one in force to sign up or change to
+        base (doto (core/create-tenant! tenants "ab")
+               (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                                                  {:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}])
+               (sign-up! "c1" :basic)
                (change-plan! "2026-10-01" "c1" :pro "2026-10-15"))
         move #(future (try (record! (slow (core/ledger-of tenants "ab")) "2026-10-02"
                                     {:fact :plan-change-moved :customer "c1" :from (date %) :to (date "2026-10-20")})
@@ -232,6 +236,9 @@
 (deftest a-sign-up-sent-twice-at-once-under-one-key-is-one-customer
   ;; each request opens the tenant apart; the question for the key is slow, so both ask before either writes
   (let [tenants (doto (system/tenants) (core/create-tenant! "ab"))
+        ;; a price first: since issue 23 a plan needs one in force to sign up
+        _ (core/record! (core/ledger-of tenants "ab") (date "2026-09-01")
+                        [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}])
         today (date "2026-10-01")
         n (atom 0)
         new-id #(format "cus_01JF3R%020d" (swap! n inc))
@@ -288,3 +295,74 @@
       (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
                                                            (core/record! ledger (date "2026-10-02")
                                                                          [{:fact :price :plan :max :yen 1000000001 :from (date "2026-12-01") :tax-treatment :exclusive}]))))))))))
+
+;; issue 23: no customer on a plan without a price
+
+(defn- refusal
+  "The refusal's kind and message when recording the facts on the date, or :recorded."
+  [ledger on facts]
+  (try (core/record! ledger (date on) facts) :recorded
+       (catch ExceptionInfo e [(:kura/refusal (ex-data e)) (ex-message e)])))
+
+(defn- price [plan from] {:fact :price :plan plan :yen 3100 :from (date from) :tax-treatment :exclusive})
+(defn- customer-facts [ledger c] (:changes (port/knowledge ledger c (date "2026-10-01") (date "2026-12-31"))))
+
+(deftest a-plan-without-a-price-on-the-first-day-takes-no-customer
+  (let [ledger (system/ledger)]
+    (core/record! ledger (date "2026-09-01") [(price :basic "2026-01-01") (price :pro "2026-10-15")])
+    (testing "a sign-up to a plan with no price at all, or none yet on its first day: a conflict naming both, nothing recorded"
+      (is (= [:conflict "Refused {:fact :sign-up, :customer \"c1\", :plan :team, :from 2026-10-01}: No price for plan :team is in force on 2026-10-01; record one taking effect on or before it first"]
+             (refusal ledger "2026-10-01" [{:fact :sign-up :customer "c1" :plan :team :from (date "2026-10-01")}])))
+      (is (= :conflict (first (refusal ledger "2026-10-01" [{:fact :sign-up :customer "c1" :plan :pro :from (date "2026-10-14")}]))))
+      (is (empty? (customer-facts ledger "c1"))))
+    (testing "a price from the very day counts"
+      (is (= :recorded (refusal ledger "2026-10-01" [{:fact :sign-up :customer "c1" :plan :pro :from (date "2026-10-15")}]))))
+    (testing "a plan change too"
+      (is (= :recorded (refusal ledger "2026-10-01" [{:fact :sign-up :customer "c2" :plan :basic :from (date "2026-10-01")}])))
+      (is (= [:conflict "Refused {:fact :plan-change, :customer \"c2\", :plan :pro, :from 2026-10-10}: No price for plan :pro is in force on 2026-10-10; record one taking effect on or before it first"]
+             (refusal ledger "2026-10-02" [{:fact :plan-change :customer "c2" :plan :pro :from (date "2026-10-10")}])))
+      (is (= :recorded (refusal ledger "2026-10-02" [{:fact :plan-change :customer "c2" :plan :pro :from (date "2026-10-20")}]))))
+    (testing "a move: the moved change's plan needs a price on the day it moves to"
+      (is (= [:conflict "Refused {:fact :plan-change-moved, :customer \"c2\", :from 2026-10-20, :to 2026-10-12}: No price for plan :pro is in force on 2026-10-12; record one taking effect on or before it first"]
+             (refusal ledger "2026-10-03" [{:fact :plan-change-moved :customer "c2" :from (date "2026-10-20") :to (date "2026-10-12")}])))
+      (is (= #{(date "2026-10-01") (date "2026-10-20")} (set (map :from (customer-facts ledger "c2")))) "nothing moved")
+      (is (= :recorded (refusal ledger "2026-10-03" [{:fact :plan-change-moved :customer "c2" :from (date "2026-10-20") :to (date "2026-10-15")}]))))
+    (testing "the price is checked after the customer is: a plan change for a customer not on record is still not-found"
+      (is (= :not-found (first (refusal ledger "2026-10-03" [{:fact :plan-change :customer "nobody" :plan :team :from (date "2026-10-10")}])))))))
+
+(deftest a-price-in-the-same-list-counts-wherever-it-stands
+  (let [ledger (system/ledger)]
+    (is (= :recorded (refusal ledger "2026-10-01" [{:fact :sign-up :customer "c1" :plan :team :from (date "2026-10-01")}
+                                                   (price :team "2026-10-01")]))
+        "the sign-up before its price in the list")
+    (is (= :recorded (refusal ledger "2026-10-01" [(price :lite "2026-09-01")
+                                                   {:fact :sign-up :customer "c2" :plan :lite :from (date "2026-10-01")}])))
+    (testing "a listed price from a later day does not count"
+      (is (= :conflict (first (refusal ledger "2026-10-02" [{:fact :sign-up :customer "c3" :plan :max :from (date "2026-10-02")}
+                                                            (price :max "2026-10-03")])))))
+    (testing "only prices count: a sign-up and a plan change in one list are each checked against the record before it"
+      (is (= :not-found (first (refusal ledger "2026-10-02" [{:fact :sign-up :customer "c4" :plan :team :from (date "2026-10-02")}
+                                                             {:fact :plan-change :customer "c4" :plan :lite :from (date "2026-10-10")}])))))))
+
+(defn- priceless
+  "The ledger, knowing no price: as if the plan had lost its price after a sign-up."
+  [ledger]
+  (reify port/Ledger
+    (knowledge [_ c s k] (dissoc (port/knowledge ledger c s k) :prices))
+    (record! [_ on facts] (port/record! ledger on facts))
+    (record-issued! [_ on c s a] (port/record-issued! ledger on c s a))
+    (issued-periods [_ c k] (port/issued-periods ledger c k))
+    (alone [_ f] (port/alone ledger f))
+    (sign-up-under [_ k] (port/sign-up-under ledger k))
+    (record-sign-up! [_ on fact k details] (port/record-sign-up! ledger on fact k details))))
+
+(deftest a-retry-under-its-key-is-answered-before-the-price-is-asked
+  (let [ledger (doto (system/ledger) (core/record! (date "2026-09-01") [(price :basic "2026-01-01")]))
+        on (date "2026-10-01")
+        scopes #{"ledger:write" "ledger:backdate"}
+        new-id (let [n (atom 0)] #(format "cus_01JF3R%020d" (swap! n inc)))
+        first-time (core/sign-up! ledger on new-id {:plan :basic :from on} "k1" scopes)]
+    (is (= first-time (core/sign-up! (priceless ledger) on new-id {:plan :basic :from on} "k1" scopes))
+        "the retry is answered as the first time, though no price is known now")
+    (is (= :conflict (:kura/refusal (ex-data (is (thrown? ExceptionInfo (core/sign-up! (priceless ledger) on new-id {:plan :basic :from on} "k2" scopes))))))
+        "a new sign-up under another key is checked")))

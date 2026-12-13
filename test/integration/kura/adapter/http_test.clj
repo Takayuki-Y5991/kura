@@ -947,16 +947,20 @@
                                                                          [{:fact :price :plan :basic :yen -1 :from (date today) :tax-treatment :exclusive}]))))))))))
 
 (deftest a-ledger-that-lacks-a-rule-answers-plainly
+  ;; since issue 23 a customer cannot be on a plan with no price on its first day, so a missing
+  ;; price is met by a period that starts before both, and a missing tax rate as before
   (let [tenants (empty-store)
         handler (on-day tenants today)
+        _ (post handler ruler "/rules" basic-price)
         id (get-in (post handler writer "/customers" {:plan "basic" :from today}) [:body :customer-id])
-        asked #(status+error (owed-for handler id today "2026-12-20" today))]
-    (is (= [409 "No price for plan :basic is in force on 2026-11-20; record one taking effect on or before it first"] (asked)))
+        asked #(status+error (owed-for handler id % (str (.plusMonths (LocalDate/parse %) 1)) today))]
+    (is (= [409 "No price for plan :basic is in force on 2026-11-01; record one taking effect on or before it first"]
+           (asked "2026-11-01")))
+    (is (= 409 (:status (post handler issuer (issued-of id) {:start "2026-11-01" :end "2026-12-01"}))))
+    (is (= [409 "No tax rate is in force on 2026-11-20; record one taking effect on or before it first"] (asked today)))
     (is (= 409 (:status (post handler issuer (issued-of id) {:start today :end "2026-12-20"}))))
-    (post handler ruler "/rules" basic-price)
-    (is (= [409 "No tax rate is in force on 2026-11-20; record one taking effect on or before it first"] (asked)))
     (post handler ruler "/rules" ten-percent)
-    (is (= 200 (first (asked))))))
+    (is (= 200 (first (asked today))))))
 
 (deftest each-route-refuses-the-others-kinds
   (let [handler (handler-of (story))
@@ -972,3 +976,29 @@
                     {:fact "issue" :start today :end "2026-12-20"}]]
         (is (= [400 true] (update (status+error (post handler both "/rules" fact)) 1 #(boolean (re-find #"a rule is a map whose :fact is one of" %))))
             (:fact fact))))))
+
+;; issue 23: no customer on a plan without a price
+
+(deftest a-plan-without-a-price-takes-no-customer-over-http
+  (let [tenants (story)
+        handler (handler-of tenants)
+        ledger (core/ledger-of tenants "birch")
+        message "No price for plan :team is in force on 2026-11-20; record one taking effect on or before it first"]
+    (testing "a sign-up: 409 naming the plan and the day"
+      (let [[status error] (status+error (post handler writer "/customers" {:plan "team" :from today}))]
+        (is (= 409 status))
+        (is (str/ends-with? error message))))
+    (testing "a plan change, and a move of one to a day before its plan's price"
+      (let [[status error] (status+error (post handler writer (facts-of c1) {:fact "plan-change" :plan "team" :from today}))]
+        (is (= 409 status))
+        (is (str/ends-with? error message)))
+      (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :plan "team" :yen 9000 :from "2026-12-01")))))
+      (is (= 200 (:status (post handler writer (facts-of c1) {:fact "plan-change" :plan "team" :from "2026-12-01"}))))
+      (let [[status error] (status+error (post handler writer (facts-of c1) {:fact "plan-change-moved" :from "2026-12-01" :to today}))]
+        (is (= 409 status))
+        (is (str/ends-with? error message)))
+      (is (= [:basic :pro :team] (map :plan (sort-by :from (:changes (port/knowledge ledger c1 (date "2026-12-01") (date today))))))
+          "the change stays on 1 December"))
+    (testing "with the price on record from the day, the sign-up is recorded"
+      (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :plan "team" :yen 9000)))))
+      (is (= 201 (:status (post handler writer "/customers" {:plan "team" :from today})))))))

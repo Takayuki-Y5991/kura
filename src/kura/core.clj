@@ -46,16 +46,34 @@
                      (pr-str (keys kinds)))
                 {:kura/refusal :invalid :fact fact})))))
 
+(defn- check-priced
+  "Refuses (:conflict) the fact when its plan has no price in force on the day, among the
+  prices given (issue 23). Asked of the invoice itself, for one day from that day, so the
+  rule and its message are the ones `owed` and issuing refuse with (issue 22)."
+  [prices plan ^LocalDate day f]
+  (try (owed/invoice {:start day :end (.plusDays day 1) :changes [{:plan plan :from day}] :prices prices})
+       (catch clojure.lang.ExceptionInfo e
+         ;; a missing tax rate is not this check's business: only the price is asked
+         (when (= :price (:missing (ex-data e)))
+           (refuse (str "Refused " (show f) ": " (ex-message e)) (assoc (ex-data e) :fact f))))))
+
 (defn- check-against-record
-  "Refuses a fact that contradicts what is on record: a sign-up on a day the customer already
+  "Refuses a fact that contradicts what is on record: a sign-up or plan change to a plan with
+  no price in force on its first day, a move of a plan change to a day on which its plan has
+  none (prices in the same list count, `listed-prices`), a sign-up on a day the customer already
   has a plan change, a plan change or cancellation for a customer not on record, a move of a
   plan change that is not on record or onto a day already taken, a cancellation dated on
   or before the first day of a period already issued, which would empty that period, and a
   discount that ends on or before its first day or would change the discount of an issued period."
-  [ledger recorded-on {:keys [fact customer from to] :as f}]
+  ([ledger recorded-on f] (check-against-record ledger recorded-on f []))
+  ([ledger recorded-on {:keys [fact customer from to plan] :as f} listed-prices]
   (when customer
     (let [known (port/knowledge ledger customer from recorded-on)
-          starts (set (map :from (:changes known)))]
+          starts (set (map :from (:changes known)))
+          ;; the prices after this list: a listed price corrects one on record with its plan and day
+          prices (concat (remove (fn [p] (some #(= (select-keys % [:plan :from]) (select-keys p [:plan :from])) listed-prices))
+                                 (:prices known))
+                         listed-prices)]
       (case fact
         :sign-up (when (starts from)
                    (refuse (str "Refused " (show f) ": " customer " already has a plan change from " from
@@ -66,6 +84,7 @@
           (refuse (str "Refused " (show f) ": no customer " (pr-str customer) " is on record; record a :sign-up first")
                   {:kura/refusal :not-found :fact f}))
         nil)
+      (when (#{:sign-up :plan-change} fact) (check-priced prices plan from f))
       (when (= :plan-change-moved fact)
         (cond
           (not (starts from))
@@ -97,7 +116,9 @@
                                                 (port/issued-periods ledger customer recorded-on))))]
             (refuse (str "Refused " (show f) ": it would change the discount of periods from " (show changed)
                          ", already issued to " customer "; a discount is given only for periods not yet issued")
-                    {:kura/refusal :conflict :fact f :issued changed})))))))
+                    {:kura/refusal :conflict :fact f :issued changed}))))
+      (when (= :plan-change-moved fact)
+        (check-priced prices (:plan (first (filter #(= from (:from %)) (:changes known)))) to f))))))
 
 (defn record!
   "Validates facts and stores them as recorded on the date, all or nothing. A fact whose
@@ -109,8 +130,10 @@
    ledger
    (fn []
      ;; shortcut: each fact is checked against what was recorded before this list, not against
-     ;; earlier facts in it; check in order if a caller needs, say, a sign-up and a move in one list
-     (run! #(check-against-record ledger recorded-on %) facts)
+     ;; other facts in it, except the list's prices, which count wherever they stand (the list
+     ;; is one write); check in order if a caller needs, say, a sign-up and a move in one list
+     (let [listed-prices (map #(dissoc % :fact) (filter #(= :price (:fact %)) facts))]
+       (run! #(check-against-record ledger recorded-on % listed-prices) facts))
      (port/record! ledger recorded-on facts))))
 
 (defn check-month!

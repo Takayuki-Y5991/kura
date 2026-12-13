@@ -1,217 +1,137 @@
-# Issue 22: tenant-wide rules over HTTP
+# Issue 23: no customer on a plan without a price
 
-Status: purpose and goals agreed by the author on 2026-12-13, with the three proposals
-under "Decided before the prototype" as proposed. Structure reviewed by the author on 2026-12-13. Built and checked on 2026-12-13 (see "Result"); done, the result and the fourteenth hypothesis's verdict accepted by the author the same day (who then asked whether a plan with no price should be usable at all: see PRODUCT.md, issue candidates). Issues 1 to 21 are
-done; their conclusions are in ARCHITECTURE.md and PRODUCT.md, and the plan of issue 21
-with its diagram and evidence is in commit `a0d3a4a`.
+Status: purpose and the rule agreed by the author on 2026-12-13 ("a plan with no price
+need not be usable"; the price must be in force on the fact's first day). Small and its
+answer in view, so no separate prototype: built to the goals, then shown to the author
+with the structure and the evidence together. Built and checked on 2026-12-13 (see
+"Result"); accepted by the author the same day. Issues 1 to 22 are done; their conclusions
+are in ARCHITECTURE.md and PRODUCT.md, and the plan of issue 22 with its diagram and
+evidence is in commit `667faf9`.
 
 ## Purpose
 
-A tenant whose ledger is empty reaches its first invoice through HTTP alone: whoever
-sets the tenant's terms records its prices, tax rate, overpayment policy and rounding,
-and corrects them later, each with the day it takes effect; the tenant's backend then
-signs customers up and bills them as in issues 19 to 21. Until now the rules of a
-tenant exist only because the dev data records them at start.
-
-Inferred from PRODUCT.md (stage 2, "Remaining: tenant-wide rules over HTTP") and chosen
-by the author on 2026-12-13.
-
-## The hypothesis this issue checks (the fourteenth, proposed)
-
-That the core's fact shapes were written for callers who were trusted, and that a
-request needs bounds they do not state (a price below zero, a tax rate of 1,000 percent,
-a plan named anything). The claim to check is that every such bound can be stated in
-the one place facts are already checked (`port/Fact` and `core/record!`), so that the
-HTTP adapter gains a route and nothing else. If a bound has to live at the edge, or
-the storage has to change, it is named.
+Whoever records a customer's plan learns at once when the plan cannot be billed: a
+mistyped plan name, or a plan whose price starts later, is refused when it is recorded,
+with the missing price named, and not discovered when someone asks what the customer
+owes. Since issue 22 such a customer is recorded and `owed` answers 409 until a price
+appears.
 
 ## Goals (each checked by `clojure -M:test` in `kura/`, and by `-M:test:pro`)
 
-1. One route records a tenant-wide rule: a price, a tax rate, an overpayment policy or
-   a rounding rule, as JSON in the shape of `port/Fact`, with the day it takes effect.
-   The answer is 200 with `recorded-on` and the rule as recorded, as the customer-fact
-   route answers (changed from 201 in the structure review: a rule may be a correction). A rule with the
-   natural key of one on record corrects it.
-2. From empty to an invoice over HTTP: in a tenant with an empty ledger, record a
-   price and a tax rate, sign a customer up, ask `owed`, issue. The README walks it.
-3. A rule change reaches what is owed without anything else being done: a price that
-   rises from a future day leaves earlier periods as they were (S3), and a price
-   corrected for a past day shows as an adjustment on a period already issued, which
-   can then be issued.
-4. Recording a rule needs the scope `ledger:rules` and no other, and `ledger:backdate`
-   too when the rule takes effect before today; without them 403 before any storage
-   call. `ledger:write` and `ledger:issue` cannot record a rule, and `ledger:rules`
-   cannot record a customer's fact or issue.
-5. A rule out of bounds is 400 with a plain message, and nothing is recorded: a price
-   below zero, a tax rate outside 0 to 100, a plan name that breaks its rule (proposed:
-   as a tenant's name, lowercase letters, digits and hyphens), a value of the wrong
-   kind, a key the rule does not have. The same bounds hold for every caller of the
-   core, not only for HTTP.
-6. A ledger that lacks a rule answers plainly, not with a 500: `owed` and issuing for a
-   customer whose plan has no price in force on the period's first day, or with no
-   tax rate in force, are refused with a message that names the missing rule. (Read
-   from `kura.core.owed`: a missing price looks like a failure today; to be confirmed
-   in the prototype.)
-7. The customer-fact route of issue 19 still refuses rules, and the rule route refuses
-   customer facts.
-8. The boundary test still holds; the Datomic schema and `kura.port`'s operations do
-   not change.
-9. PRODUCT.md holds the fourteenth hypothesis and its verdict with what weakens it;
-   ARCHITECTURE.md and README.md describe the route, the scope and the bounds.
+1. A sign-up or a plan change to a plan with no price in force on its first day is
+   refused as a conflict (409 over HTTP), the message naming the plan and the day and
+   saying to record a price taking effect on or before it. Nothing is recorded.
+2. The same for a move: a plan change moved to a day on which its plan has no price in
+   force is refused.
+3. With the price on record first, the same request is recorded. A price that takes
+   effect on the very day counts.
+4. A price and a sign-up recorded in one list count together, whatever their order in
+   the list: the list is one write, and after it both are on record. (Over HTTP a
+   request holds one fact, so this is for callers that hold the ledger: tests, the
+   demo, the dev data.)
+5. An idempotent retry of a sign-up already recorded under its key is answered as the
+   first time, as in issue 20; the new check concerns only what would be recorded.
+6. `owed` and issuing still refuse plainly when the period's first day has no price in
+   force (a period that starts before the customer's first day, for example): that
+   refusal of issue 22 stays.
+7. Every existing test and the demo pass; those that had to change are counted and
+   named, with why.
+8. `kura.port`'s operations, the fact shapes, the Datomic schema and `kura.core.owed` do
+   not change; the boundary test still holds.
+9. ARCHITECTURE.md, README.md and PRODUCT.md say it; the issue candidate is removed.
 
 ## Not in this issue
 
-- Reading the rules back (a list of prices in force). The answer to a write shows what
-  was recorded, and `owed` shows under `because` the rules it used.
-- Removing a rule. A rule is corrected by another with the same key, or superseded by
-  one that takes effect later.
-- A list of plans as a thing of its own. A plan exists when it has a price.
-- Refusing a sign-up to a plan with no price. The plan may be priced later; goal 6
-  covers asking too early.
-- Creating a tenant over HTTP; who is given which scope.
-- An anchor day per customer; tuning the tenant existence check.
-
-## Decided before the prototype (author, 2026-12-13: each as proposed)
-
-1. The scope. Proposed: `ledger:rules`, apart from the others, plus `ledger:backdate`
-   for a rule that takes effect before today. A price corrected for a past day changes
-   what every customer of the tenant owes for periods already issued, which is the
-   ledger working as designed, and also the most far-reaching thing a caller can do.
-2. The bounds. Proposed: in the core's fact shapes, so they bind every caller: a price
-   of zero or more whole yen, a tax rate of 0 to 100 whole percent, a plan name of 1 to
-   32 lowercase letters, digits and hyphens starting with a letter. This tightens
-   `port/Fact`, a critical point; existing tests and the demo must already fit, or the
-   bound is wrong.
-3. Reading rules back is left out (see "Not in this issue").
+- A list of plans as a thing of its own, or a way to retire a plan.
+- Refusing a price change because customers are on the plan. A price is never removed,
+  only corrected or superseded, so a plan once priced from a day stays priced from it.
+- Checking a list's facts against one another in general (a sign-up and its move in
+  one list): only prices in the same list are counted. The shortcut noted in
+  `core/record!` stays.
 
 ## Means
 
-From the prototype (2026-12-13; `clojure -M:test` passes 140 tests, 2076 assertions; not
-run against Datomic Pro or Hydra). For the structure review; details are rough and are
-fixed after it. Green is new, yellow changed, white untouched.
+The check is one more refusal in `core/check-against-record`, which every write of a
+customer's fact passes through; yellow is changed, white untouched.
 
 ```mermaid
 flowchart TD
-  C["caller: POST /rules, the rule as JSON in the shape of port/Fact"] --> H["kura.adapter.http record-rule: reads the rule, asks the core in order, maps the answer"]
-  H -->|"1"| K1["core/check-rule!: one of the four kinds of rule, else 400. Pure"]
-  H -->|"2"| S["core/missing-scopes: a rule needs ledger:rules, and ledger:backdate before today, else 403. Pure"]
-  H -->|"3"| R["core/record-rule!, then core/record!"]
-  R --> F["port/Fact: a plan's name, yen of 0 or more, percent 0 to 100"]
-  R --> P["kura.port's operations, Datomic adapters, schema"]
-  O["kura.core.owed invoice: refuses, naming the rule, when a price or the tax rate it needs is not in force"]
-  HF["kura.adapter.http record-fact: asks core/check-later! first"]
-  classDef new fill:#dfd,stroke:#393,color:#000
+  R["core/record! (a list of facts, one write)"] -->|"the list's prices"| C["core/check-against-record: the customer's own checks first (404, day taken), then the price"]
+  S["core/sign-up! under a key"] -->|"only when the key is unused (issue 20)"| C
+  C -->|":sign-up, :plan-change: plan on :from; :plan-change-moved: the moved change's plan on :to"| P["core/check-priced: asks the invoice for one day from that day, keeps only a missing price"]
+  P --> O["kura.core.owed/invoice: its refusal of issue 22, the rule and the message"]
+  C -->|"prices known before the list"| K["port/knowledge :prices"]
   classDef chg fill:#ffd,stroke:#993,color:#000
-  class H,K1,R new
-  class S,F,O,HF chg
+  class R,C,P chg
 ```
 
 One purpose per part:
 
-- `kura.adapter.http` record-rule (new): read the rule, ask the core, write the answer.
-- `core/check-rule!`, `core/check-later!` (new): which kinds a route takes; which kinds
-  are rules is the core's knowledge (`rule-kinds`).
-- `core/missing-scopes` (changed): one more branch, a rule needs `ledger:rules`.
-- `core/record-rule!` (new): record one rule.
-- `port/Fact` (changed): the bounds, for every caller: a plan's name (also in sign-ups
-  and plan changes), a price of zero or more, a tax rate of 0 to 100.
-- `kura.core.owed` (changed): an invoice that needs a rule not in force is refused with
-  the rule named, instead of failing.
-- `kura.port`'s operations, the Datomic adapters, the schema: unchanged.
-
-What the prototype showed, run for real:
-
-- Without a price for the plan, or without a tax rate, `owed` and issuing failed with a
-  NullPointerException, a 500 over HTTP; four cases tried, all the same.
-- Through the routes of issue 19 a plan could be named "a/b", "Pro", " x", the empty
-  string or 300 characters, each a 201. Not an injection, but nonsense on record.
-- Every existing test, the demo and the dev data fit the bounds unchanged.
-- After a month was issued, correcting the price, tax rate, rounding and policy left
-  what `owed` shows as issued exactly as issued; the change appeared only as an
-  adjustment. No rule write needs refusing because of what is on record.
-- The fourteenth hypothesis: every bound fitted in `port/Fact`. But the edge was not
-  all that changed: the core gained the kinds and the scope branch, and
-  `kura.core.owed` gained the refusal for a missing rule.
-
-Decided in the structure review (author, 2026-12-13: each as proposed):
-
-1. A missing rule is 409 on `GET .../owed` and on issuing, as the missing overpayment
-   policy already is: the request is right, the ledger lacks something the caller can
-   record. A 409 on a GET is unusual; the alternative is 404, which would say the
-   customer is not there.
-2. A price has no upper bound, and a huge one overflows in the invoice and fails
-   (read, not run). Proposed: at most 1,000,000,000 yen a month, in `port/Fact`.
-3. `kura.core.owed` now throws with the service's refusal mark (`:kura/refusal`).
-   Proposed: it stays there, since only the invoice knows which plans get a line; the
-   alternative, `kura.core` translating a plain exception, keeps the calculation free
-   of the convention at the cost of a second place that knows about missing rules.
-4. The plan-name rule also binds the sign-up and plan-change routes of issue 19: a
-   plan named "Pro" is now 400 there.
-5. Smaller, fixed after the review unless objected to: the rule route answers 200 like
-   the customer-fact route, not 201 (a rule may be a correction; goal 1 changes); the
-   403 message says "to record this fact"; ARCHITECTURE.md explains why a price
-   corrected into an issued period becomes an adjustment while a cancellation or a
-   discount that reaches one is refused.
+- `core/check-against-record` (changed): refuse what contradicts the record; now also a
+  plan with no price in force on the fact's first day. The prices it counts are those
+  known before the list, a listed price correcting one with its plan and day, plus the
+  list's own.
+- `core/check-priced` (new, private): say whether a plan has a price in force on a day,
+  by the invoice's own rule. It asks `kura.core.owed/invoice` for a one-day period with
+  the one plan and keeps only the missing-price refusal, so "in force" and its message
+  are stated once, in the invoice, and `kura.core.owed` did not change.
+- `core/record!` (changed): passes the list's prices to the check; its shortcut comment
+  now says what of the list is counted.
+- `kura.port`, the fact shapes, the schema, `kura.core.owed`, the HTTP adapter:
+  unchanged.
 
 ## Result (2026-12-13; accepted by the author the same day)
 
-`clojure -M:test`: 142 tests, 2096 assertions, 0 failures, exit 0. `clojure -M:test:pro`
-(transactor in Docker): 142 tests, 2100 assertions, 0 failures, exit 0. The README was walked against the dev Hydra and
-`clojure -M:serve` on 2026-12-13, on the dev tenant acme with a new plan, since the dev
-tenants start with rules and an empty one would need tooling (the from-empty story is in
-the tests): `team` priced at 9,000 from 3 December with `ledger:rules ledger:backdate`,
-200; a customer signed up on it; `owed` charge 9,900; issued, 9,900; a rise to 9,500 from
-3 January, 200; the issued month then has nothing to settle and the next is 10,450; the
-price corrected to 9,200 from 3 December, `owed` an adjustment of 220; the rule with
-`ledger:write` only, 403 "lacks the scope ledger:backdate and ledger:rules to record this
-rule"; a price of -1, 400; `owed` for a customer on a plan with no price, 409 naming it.
+`clojure -M:test`: 146 tests, 2126 assertions, 0 failures, exit 0. `clojure -M:test:pro` (transactor in Docker): 146 tests, 2131 assertions, 0 failures, exit 0 (run before one redundant HTTP assertion was dropped).
+The changed README commands were walked against the dev Hydra and `clojure -M:serve` on
+2026-12-13: a sign-up to the plan `unpriced`, 409 "No price for plan :unpriced is in
+force on 2026-12-13; record one taking effect on or before it first"; `owed` for the
+`team` customer over a month starting five days before `team`'s price, 409 "No price
+for plan :team is in force on 2026-11-28 ..."; the rest of the walk as before (`team`
+9,900, the rise, the adjustment of 220). The dev tenants start at `-M:serve` as before:
+the demo records its prices before its customers.
 
-Found by running the code as it stood, before building: `owed` and issuing with no price
-in force for a plan with a line, or with no tax rate, failed with a NullPointerException
-(four cases, each a 500 over HTTP); the plan names "a/b", "Pro", " x", "", "x y", "日本",
-":k", "a/" and one of 300 characters were each signed up (201), stored and shown back
-through the routes of issue 19; a price of 9,223,372,036,854,775,807 yen was recorded and
-`owed` failed with a long overflow.
+With the check in, the suite found three tests in two namespaces that record a customer
+on a plan with no price; none in the demo, the dev data or `docker/durability.clj`:
 
-1. Met. `from-an-empty-ledger-to-an-invoice`: a price and a tax rate recorded, 200 with
-   `recorded-on` and the rule as sent; a correction (same plan and day) is 200 too.
-2. Met. The same test, from a tenant made empty with `core/create-tenant!`: rules,
-   sign-up, `owed` 3,410, issued; and `from-an-empty-ledger-to-an-invoice-on-a-socket`
-   on the server's own clock. The README walks it on a new plan of a dev tenant.
-3. Met. The same test: a rise from 20 December leaves the issued period with nothing to
-   settle and prices the next at 3,850; a correction to 3,200 for 20 November, recorded
-   on 25 November, is 403 without `ledger:backdate`, then 200, `owed` shows an
-   adjustment of 100 + 10, which is issued; as known on the day of the first issue the
-   invoice is still 3,410.
-4. Met. `recording-a-rule-needs-ledger-rules-and-no-other`: no scope, `ledger:write`,
-   `ledger:issue`, and `ledger:write ledger:backdate ledger:issue` together are 403 "lacks the scope ledger:rules to record
-   this rule", a rule for a past day without `ledger:backdate` 403, with no storage
-   call; `ledger:rules` alone cannot sign up, record a customer's fact or issue.
-5. Met. `a-rule-out-of-bounds-is-400-and-nothing-is-recorded`: sixteen rules out of
-   bounds are 400 with the field and its rule named (a price of -1, 1,000,000,001, the
-   largest long, 3100.5 or "3100"; a tax rate of 101 or -1; the plan names "Pro", "a/b",
-   "", " x" and 33 characters; another tax treatment or policy; an unknown key; a
-   missing one), and only the rules in bounds are on record; 0 yen, 1,000,000,000 yen, 0
-   and 100 percent are rules. The plan-name rule is 400 on the sign-up route ("Pro",
-   "a/b", "", " x") and the plan-change route ("Pro", "a/b"), and `core/record!` refuses
-   a price of -1 for any caller. `the-largest-price-stays-exact-and-inside-a-long`: two
-   plans at the bound, tax at 100%, a 1% discount, then the price corrected to 0 and
-   the overpayment carried as credit: 2,000,000,000, 1,980,000,000 and -1,085,806,452,
-   exact; 1,000,000,001 refused.
-6. Met. `a-ledger-that-lacks-a-rule-answers-plainly`: no price, 409 "No price for plan
-   :basic is in force on 2026-11-20; record one taking effect on or before it first", on
-   `owed` and on issuing; then no tax rate, 409 "No tax rate ..."; with both, 200.
-7. Met. `each-route-refuses-the-others-kinds`: a rule on the customer-fact route and a
-   customer's fact, a sign-up or an issue on the rule route are 400 with the route's
-   message, the kind checked before the scopes; the issue 19 test that sends a price to
-   the customer-fact route passes unchanged.
-8. Met. The boundary test passes, and states what `kura.core.owed` may know
-   (`the-billing-rules-know-one-convention-of-the-service`: it requires nothing, reads
-   no clock, and names `:kura/refusal :conflict` only). The schema and `kura.port`'s
-   operations are unchanged; the fact shapes gained the bounds.
-9. Met. PRODUCT.md (the fourteenth hypothesis and its proposed verdict, the issue
-   candidates, the decision record), ARCHITECTURE.md (the route, status table, check
-   order, a table of the four scopes, the bounds, the missing-rule refusal, why a
-   corrected price is an adjustment while a cancellation or a discount reaching an
-   issued period is refused, critical points), README.md (the terms in plain words, a
-   client that may get `ledger:rules`, the walk).
+- `kura.core-test/two-writers-at-once-cannot-both-pass-a-check-only-one-should-pass`
+  (issue 19) and `kura.core-test/a-sign-up-sent-twice-at-once-under-one-key-is-one-customer`
+  (issue 20): they test the lock and the key, and prices were irrelevant to them; each
+  now records its plans' prices first.
+- `kura.adapter.http-test/a-ledger-that-lacks-a-rule-answers-plainly` (issue 22): it
+  signed a customer up on an unpriced plan to reach `owed`'s 409, which this issue
+  forbids; it now records the price from the customer's first day and meets the missing
+  price with a period that starts before it (goal 6).
+
+The generated stories (`kura.owed-properties-test`) call `kura.core.owed` directly, not
+`core/record!`, and did not change.
+
+1. Met. `kura.core-test/a-plan-without-a-price-on-the-first-day-takes-no-customer`: a
+   sign-up to a plan with no price, and to one whose price starts the day after, are
+   `:conflict` with "Refused {...}: No price for plan :team is in force on 2026-10-01;
+   record one taking effect on or before it first", nothing recorded; a plan change
+   likewise. Over HTTP, `kura.adapter.http-test/a-plan-without-a-price-takes-no-customer-over-http`:
+   409 on the sign-up and plan-change routes, the message naming plan and day.
+2. Met. The same tests: a move of a plan change to a day before its plan's price is
+   `:conflict` (409 over HTTP), and the change stays where it was.
+3. Met. The same tests: with a price from the very day, the sign-up, the plan change and
+   the move are recorded (201 and 200 over HTTP); a plan change for a customer not on
+   record is still `:not-found`, the customer checked first.
+4. Met. `a-price-in-the-same-list-counts-wherever-it-stands`: a sign-up before its price
+   in one list, and after it, are recorded; a listed price from a later day does not
+   count; a sign-up and a plan change of one customer in one list still fail as before
+   (`:not-found`): only prices are counted.
+5. Met. `a-retry-under-its-key-is-answered-before-the-price-is-asked`: through a ledger
+   that knows no price, a retry under the key is answered as the first time, and a new
+   sign-up under another key is `:conflict`.
+6. Met. `a-ledger-that-lacks-a-rule-answers-plainly`: `owed` and issuing for a period
+   starting before the plan's price are 409 naming the price; with no tax rate, 409
+   naming it; with both, 200.
+7. Met. Every test and the demo pass; three tests changed, named above with why.
+8. Met. `kura.port`, the fact shapes, the schema and `kura.core.owed` are unchanged; the
+   boundary test passes. The HTTP adapter did not change.
+9. Met. ARCHITECTURE.md (the 409 row, the section on the check and same-list prices,
+   the critical point on what a list checks), README.md (the terms paragraph, the
+   `unpriced` sign-up refused, a period before the price for `owed`'s 409), PRODUCT.md
+   (issue candidate removed and the rest renumbered, the decision record, a line under
+   the fourteenth hypothesis's "What weakens it").

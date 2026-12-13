@@ -607,6 +607,9 @@ What weakens it:
   is bounded by these (a discount is 1 to 100 percent, days by the month).
 - The shapes check one fact at a time: nothing says a plan that customers are on keeps
   a price, so a missing rule is found when asked, not when recorded.
+- Issue 22 left a gap it did not name: a customer could be signed up on a plan with no
+  price, and the 409 came only when someone asked `owed`. Issue 23 closed it as a check
+  against the record, not a shape.
 - One more kind of write checked; a list of rules read back, or rules with a scope per
   plan, would ask new questions.
 
@@ -650,20 +653,14 @@ author's decision.
    `ledger:issue`. Done in issue 22 (2026-12-13; accepted by the author):
    tenant-wide rules over HTTP (price, tax rate, policy, rounding), the scope
    `ledger:rules`, the bounds in the fact shapes. Stage 2's routes are all done.
-2. Refuse a sign-up or a plan change to a plan with no price in force on its first day
-   (asked by the author on accepting issue 22, 2026-12-13: a plan without a price need
-   not be usable). Today such a customer is recorded and `owed` answers 409 until the
-   price is recorded. To settle first: "in force on the fact's first day" or "any
-   price on record", and what it does to callers that record rules and a sign-up in
-   one list.
-3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
+2. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
    28th. Needs the ledger to remember the day.
-4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+3. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-5. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-6. Stage 3: browser view in ClojureScript sharing code with the server.
+4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+5. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -815,6 +812,11 @@ author's decision.
   key belongs to one tenant and Datomic itself refuses a second customer under it. The
   schema reaches every tenant's database at start. A retry already recorded needs no
   `ledger:backdate` (author, 2026-12-13). Keys for later facts and expiry are not done.
+- No customer on a plan without a price (issue 23, chosen by the author on 2026-12-13
+  over "any price on record": a plan with no price need not be usable). A sign-up or a
+  plan change needs its plan's price in force on its first day, and a moved plan change
+  on the day it moves to; otherwise 409, naming the plan and the day, and nothing is
+  recorded. A price in the same list counts. Accepted by the author on 2026-12-13.
 - Tenant-wide rules over HTTP (issue 22, author, 2026-12-13): one route, `POST /rules`,
   answering 200 like the customer-fact route, since a rule may be a correction. A scope
   of its own, `ledger:rules`, with `ledger:backdate` for a rule taking effect before

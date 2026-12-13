@@ -153,11 +153,13 @@ rule "$(team 9200 "$start")" "$writer"
 # "the caller lacks the scope ledger:backdate and ledger:rules to record this rule on 2026-12-13" (HTTP 403)
 rule "$(team -1 "$today")"
 # "Refused {:fact :price, ...}: {:yen [\"should be a whole number of yen from 0 to 1,000,000,000\"]}; ..." (HTTP 400)
-id4=$(curl -s -H "Authorization: Bearer $writer" -d "{\"plan\":\"unpriced\",\"from\":\"$today\"}" \
-  http://localhost:8080/customers | jq -r '."customer-id"')
-curl -s -H "Authorization: Bearer $reader" \
-  -w ' (HTTP %{http_code})\n' "http://localhost:8080/customers/$id4/owed?start=$today&end=$next&known-on=$today"
-# {"error":"No price for plan :unpriced is in force on 2026-12-13; record one taking effect on or before it first"} (HTTP 409)
+curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $writer" \
+  -d "{\"plan\":\"unpriced\",\"from\":\"$today\"}" http://localhost:8080/customers   # a plan with no price
+# {"error":"Refused {:plan :unpriced, ...}: No price for plan :unpriced is in force on 2026-12-13; record one taking effect on or before it first"} (HTTP 409)
+early=$(date -u -d "$start -5 days" +%F)   # a period that starts before team's price does
+curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" \
+  "http://localhost:8080/customers/$id3/owed?start=$early&end=$(date -u -d "$early +1 month" +%F)&known-on=$today"
+# {"error":"No price for plan :team is in force on 2026-11-28; record one taking effect on or before it first"} (HTTP 409)
 
 # a token without ledger:write reads but does not record
 curl -i -H "Authorization: Bearer $reader" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers
@@ -198,8 +200,11 @@ overpayment policy per plan and a rounding rule. A rule with the same plan and d
 the same day for a tax rate or rounding rule, corrects the one on record; one corrected
 for a day already billed shows as an adjustment to issue. A plan name is 1 to 32
 lowercase letters, digits and hyphens, starting with a letter, wherever it appears. A
-customer whose plan has no price in force, or a ledger with no tax rate, is 409 on
-`owed` and issuing, the message naming what to record. Rules are not read back; `owed`
+customer is signed up on a plan, or changed or moved onto one, only from a day its price
+is in force (409 otherwise, naming the plan and the day). A period whose first day has
+no price in force for a plan it bills, such as one starting before the customer's first
+day, or a ledger with no tax rate, is 409 on `owed` and issuing, the message naming
+what to record. Rules are not read back; `owed`
 shows under `because` the ones it used.
 
 The billing cycle is a month from the day the backend chooses, normally the sign-up day:

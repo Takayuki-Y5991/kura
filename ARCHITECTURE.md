@@ -444,7 +444,7 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 | 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`, or a rule whose token lacks `ledger:rules`, or `ledger:backdate` for one taking effect before today; the message names the missing scope and today. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
 | 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue. An unknown path. |
 | 405 | A method the path does not answer. |
-| 409 | A fact that contradicts the record, with the core's message: a sign-up on a day the customer already has a plan change, a move of a plan change that is not on record or onto a day already taken, a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP the first cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. An issue of a period that overlaps one already issued to the customer (the message names it), of a period with nothing to settle (a repeat too), or of an overpayment with no policy in force; nothing is recorded. Two issues of one period at once: one is 201, the other 409. `owed` or an issue for a period that needs a rule the ledger lacks: a price for a plan with a line, or a tax rate, in force on the period's first day (the message names it). |
+| 409 | A fact that contradicts the record, with the core's message: a sign-up or a plan change to a plan with no price in force on its first day, or a move of a plan change to a day on which its plan has none (issue 23; the message names the plan and the day); a sign-up on a day the customer already has a plan change, a move of a plan change that is not on record or onto a day already taken, a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP a sign-up on a day taken cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. An issue of a period that overlaps one already issued to the customer (the message names it), of a period with nothing to settle (a repeat too), or of an overpayment with no policy in force; nothing is recorded. Two issues of one period at once: one is 201, the other 409. `owed` or an issue for a period that needs a rule the ledger lacks: a price for a plan with a line, or a tax rate, in force on the period's first day (the message names it); since issue 23 a missing price is met only by a period that starts before the plan's price does, such as one starting before the customer's first day. |
 | 413 | A body longer than 16384 bytes. |
 | 414 | A URI longer than Jetty takes. |
 | 500 | Anything thrown after start, an `Error` too, such as the storage going away, and an `ex-info` that is not one of the core's refusals. The message says only that the service failed; the exception and its stack trace go to stderr. |
@@ -756,6 +756,24 @@ in the invoice because only it knows which plans get a line; `kura.core.owed` th
 knows one convention of the service, the refusal mark, and nothing else (the boundary
 test says so).
 
+No customer on a plan without a price (issue 23, author, 2026-12-13: "a plan with no
+price need not be usable"). A sign-up or a plan change to a plan with no price in force
+on its first day, or a move of a plan change to a day on which its plan has none, is
+refused when it is recorded (409, nothing recorded), not found when someone asks
+`owed`. The rule chosen is "in force on the fact's first day", over "any price on
+record", so a mistyped plan and a plan whose price starts later are both caught. It is
+one more check against the record in `core/check-against-record`, after the customer's
+own checks, so a plan change for a customer not on record is still 404. "In force" is
+not stated a second time: the check asks `kura.core.owed/invoice` for a one-day period
+from the fact's first day and keeps only its missing-price refusal, so the rule and the
+message are the invoice's own (a missing tax rate is not this check's business). A
+price in the same list counts, wherever it stands, since the list is one write: the
+prices known before the list, with a listed price correcting one with its plan and day,
+plus the listed ones. A retry of a keyed sign-up already recorded is answered before
+the check (issue 20), so only what would be recorded is checked. `owed` and issuing
+keep their refusal for a period whose first day has no price, which a period starting
+before the customer's first day still meets.
+
 Rules and issued periods. A rule may take effect on any day, so it may reach a period
 already issued: a price corrected for that period changes the invoice as known now, and
 the difference is an adjustment to issue, while what was issued stays as issued (its
@@ -1010,7 +1028,9 @@ now. `port/Fact` and `kura.core.owed` did not change.
   the Pro transactor (tried on Local only, 2026-12-12). Writes of one tenant wait on
   each other; reads do not take the lock. Within one list of facts,
   each fact is checked against what was recorded before the list, not against the
-  facts ahead of it. Not checked at all: that a plan has a price; that a moved plan
+  other facts in it, except the list's prices, which count for the price check wherever
+  they stand (issue 23); a sign-up and a plan change of the same customer in one list
+  still fail (the plan change finds no customer). Not checked at all: that a moved plan
   change stays on its side of a cancellation; the same key twice in one list with
   different values (Datomic's own conflict error comes through).
 - Known limits from the review of issue 17, recorded in issue 18 and not fixed:
