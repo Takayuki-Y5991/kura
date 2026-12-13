@@ -50,7 +50,8 @@
   tenants)
 
 ;; a new prefix for each system, so each test has tenants of its own, unless :prefix names one, as
-;; a test of a store made earlier in this JVM does; no halt-key!: an in-memory database ends with the JVM
+;; a test of a store made earlier in this JVM does; no halt-key!: an in-memory database ends with the JVM,
+;; so the store is never :kura/kept (kura.adapter.datomic-pro), and the operator's command refuses it
 (defmethod ig/init-key ::tenants [_ {:keys [prefix]}]
   (up-to-date!
    (->Tenants (d/client {:server-type :datomic-local :system "kura" :storage-dir :mem})

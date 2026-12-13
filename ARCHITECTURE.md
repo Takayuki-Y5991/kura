@@ -15,6 +15,7 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 ```mermaid
 flowchart LR
   C[tests, demo] -->|create-tenant!, ledger-of, owed-as-known, on-record?, record!, issue!| A[kura.core]
+  N[kura.new-tenant, in demo/: the operator's command, a process of its own] -->|ledger-of, create-tenant!| A
   H[kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!; today and an id generator as arguments| A
   W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules; Authorization: Bearer| H
   H -->|the token, to a function given by the config; back come the tenant, the scopes and the caller| J[kura.adapter.jwt: Nimbus JOSE+JWT]
@@ -31,9 +32,10 @@ flowchart LR
   L -->|client API, a database per tenant| D[(Datomic Local, in memory)]
   R -->|peer API, a database per tenant| T[(Datomic Pro: transactor in Docker, dev storage)]
   O -->|invoice and adjustment, with :because| A
-  F[config/local.edn or config/pro.edn] -.Integrant starts the tenants as :kura/tenants.-> L
+  F[config/local.edn, config/pro.edn or config/pro-kept.edn] -.Integrant starts the tenants as :kura/tenants.-> L
   F -.-> R
-  F -.with -M:serve, also the dev tenants and the server.-> H
+  F -.with -M:serve, also the server, and the dev tenants except under pro-kept.-> H
+  F -.with -M:tenant, only the tenants.-> N
   F -.the verifier, and the tenant claim's name.-> J
   subgraph dev [dev tooling, outside the service]
     Y[Ory Hydra in Docker: docker/hydra.yaml] -->|token hook, with a shared key| K[kura.token-hook, in demo/]
@@ -117,15 +119,28 @@ old value. No query mentions recorded time.
   Integrant keys: `:kura.adapter.jwt/verifier` and `:kura.adapter.jwt/tenant-claim`, the
   claim's name, held once. The only namespace that may use Nimbus.
 - `config/local.edn`, `config/pro.edn`: which storage to start, with its options, and the
-  service around it. Integrant reads them and starts each key (`ig/init-key` lives with
+  service around it. `config/pro-kept.edn` (issue 25): the same as `pro.edn` on a fixed
+  prefix, `kura-kept-`, whose databases outlast every process, and without the dev data,
+  which a lasting store would refuse at its second start (its recorded dates go back); the
+  server takes its tenants from `:kura/tenants` directly. Integrant reads them and starts each key (`ig/init-key` lives with
   each adapter). The files sit at the repository root, outside the classpath: they
-  describe this machine's two setups, not the library, and a deployment brings its own.
+  describe this machine's setups, not the library, and a deployment brings its own.
   The shape is under "HTTP" below.
 - `kura.system` (in `demo/`): the one place tests and the demo get their tenants
   (`tenants`) or a ledger (`ledger`, the tenant "default" in a new store), and the entry
-  point of `clojure -M:serve`. It reads `config/local.edn`, or the file the
+  point of `clojure -M:serve`, and the operator's command starts its store through it. It reads `config/local.edn`, or the file the
   system property `kura.config` names (the `:pro` alias sets it), and halts every
   system it started when the JVM exits.
+- `kura.new-tenant` (in `demo/`, issue 25): the operator's command that creates a tenant,
+  `clojure -M:tenant <name>` (with `-J-Dkura.config=pro-kept -M:pro` for the store that
+  lasts). Starts only `:kura/tenants`, asks `kura.core` whether the tenant exists and
+  creates it, prints one line and exits: 0 for created or already there, 1 with the
+  message on stderr for a refused name, a store it cannot reach (`kura.system`'s one
+  line), or a store that does not outlast it. That last it reads from `:kura/kept` on the
+  tenants value, which only the Pro adapter sets, for a fixed prefix; neither the core
+  nor the port knows of it. It sits beside `kura.system`, as the service's own entry
+  point does; moving both to `src/` is part of stage 2 exit condition 3. Requires
+  `kura.core` and `kura.system` only.
 - `docker/`: one Datomic Pro transactor on dev storage, built from the official zip,
   and `durability.sh`, the restart and backup/restore check (`compose.yaml`); the dev
   token issuer, Ory Hydra, in a file of its own (`hydra.yaml`).
@@ -1101,7 +1116,15 @@ start and shows its earlier writes as made by no one
   one process, so one Kura process per store. A second process would slip between a
   check and its write; the upgrade then is a transaction function that refuses a stale
   basis (the t the check read), which holds across processes and needs Kura's code on
-  the Pro transactor (tried on Local only, 2026-12-12). Writes of one tenant wait on
+  the Pro transactor (tried on Local only, 2026-12-12). The operator's command (issue
+  25) is such a second process, but it writes to no existing tenant's ledger: it creates
+  a database under a name of its own and renames it into place, which holds across
+  processes, and a running service sees the tenant on its next request, since it lists
+  the databases each time (`a-running-service-answers-for-a-tenant-the-command-created`,
+  two stores on one prefix standing in for the two processes; tried by hand with two
+  JVMs on Pro, 2026-12-13). One write it can make: its start brings every tenant's
+  schema up to date (issue 20), so a command newer than the running service changes the
+  service's databases under it; the README says to run the same version. Writes of one tenant wait on
   each other; reads do not take the lock. Within one list of facts,
   each fact is checked against what was recorded before the list, not against the
   other facts in it, except the list's prices, which count for the price check wherever

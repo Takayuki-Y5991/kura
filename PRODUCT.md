@@ -73,7 +73,9 @@ Agreed with the author on 2026-12-13, after an inventory of what the documents a
 routes without end.
 
 1. An operator can create a tenant without touching the code: one command or one
-   request, refused for a name that breaks the rule, harmless when repeated.
+   request, refused for a name that breaks the rule, harmless when repeated. Met on
+   2026-12-13 in issue 25, as built (`clojure -M:tenant <name>`, on the lasting store
+   of `config/pro-kept.edn`); accepted by the author on 2026-12-13.
 2. Every write keeps who made it: the caller the access token names is on record with
    each recorded fact, rule and issue, and can be read back with it. Every request
    leaves one log line (who, what, the answer's status), with no token and no secret
@@ -83,7 +85,10 @@ routes without end.
    backup and restore are named, and the Pro adapter takes that storage's address from
    the configuration, not only the dev transactor's. With this, the two secret-handling
    limits left from issue 17 are fixed (a password with `&` or `#`; a password printed
-   in another form than `password=`).
+   in another form than `password=`). Open from issue 25: what production runs, the
+   service (`kura.system/-main`), the operator's command (`kura.new-tenant`) and the
+   reading of the configuration, lives in `demo/` beside the tests' fixture; it moves to
+   `src/` with this condition.
 4. The whole cycle is walked once on the configuration nearest to production that this
    machine offers (`clojure -M:serve:pro`, the dev Hydra): create a tenant, record its
    rules, sign a customer up, ask what is owed, issue, correct a past fact, issue the
@@ -688,18 +693,20 @@ author's decision.
    `ledger:rules`, the bounds in the fact shapes. Stage 2's routes are all done.
    Done in issue 24 (2026-12-13; accepted by the author): who made each
    write, from the token's `sub`, read back in `owed`; a request log.
-2. Stage 2 exit 1: an operator creates a tenant.
-3. Stage 2 exit 3 and 4: the placement written down, the production storage's address
-   and the two secret-handling limits, then the walk on `-M:serve:pro`.
+   Done in issue 25 (2026-12-13; accepted by the author): an operator creates a
+   tenant with a command, on a store that lasts (`config/pro-kept.edn`).
+2. Stage 2 exit 3 and 4: the placement written down, the production storage's address
+   and the two secret-handling limits, the service's and the command's entry points
+   moved from `demo/` to `src/`, then the walk on `-M:serve:pro`.
    The candidates below are not in stage 2 (see "Stage 2 exit").
-4. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
+3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
    28th. Needs the ledger to remember the day.
-5. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-7. Stage 3: browser view in ClojureScript sharing code with the server.
+5. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+6. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 

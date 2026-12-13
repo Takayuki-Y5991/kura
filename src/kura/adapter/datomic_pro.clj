@@ -118,8 +118,10 @@
   (check-reachable host port)
   (let [fresh? (= :fresh prefix)]
     (up-to-date!
-     (cond-> (->Tenants host port password (if fresh? (str "kura-" (random-uuid) "-") prefix))
-       fresh? (assoc ::delete-on-halt true)))))
+     (-> (->Tenants host port password (if fresh? (str "kura-" (random-uuid) "-") prefix))
+         ;; :kura/kept, a store whose databases outlast this process, is read only by the operator's
+         ;; command (kura.new-tenant, issue 25), which refuses any other; the core and port never see it
+         (assoc (if fresh? ::delete-on-halt :kura/kept) true)))))
 
 (defmethod ig/halt-key! ::tenants [_ {:keys [prefix] :as tenants}]
   (when (::delete-on-halt tenants)

@@ -19,8 +19,8 @@ runs in-process, in memory. Trying the service with a token, below, also needs D
 curl and jq.
 
 ```sh
-clojure -M:test    # all tests, about 20 seconds; it ends with:
-                   # Ran 114 tests containing 1860 assertions.
+clojure -M:test    # all tests, about 30 seconds; it ends with:
+                   # Ran 160 tests containing 2234 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
 ```
@@ -256,7 +256,7 @@ means, the options not taken and what a real deployment must supply, under
 "Authentication".
 
 What the service trusts, the issuer, its key set URL and the audience `kura`, is in
-`config/local.edn` and `config/pro.edn` under `:kura.adapter.jwt/verifier`, and the
+each file under `config/` under `:kura.adapter.jwt/verifier`, and the
 claim's name `tenant` under `:kura.adapter.jwt/tenant-claim`; the dev Hydra names the
 claim once more in `docker/hydra.yaml`, where it is also told to write the granted
 scopes as one `scope` string (`STRATEGIES_JWT_SCOPE_CLAIM`; its default is a list under
@@ -269,6 +269,67 @@ local network or loopback; where there is no `docker0`, loopback. Docker Desktop
 `host.docker.internal` to the host's loopback, so on a Linux host that has both and
 runs Hydra on Docker Desktop, run `clojure -M:serve` with `KURA_HOOK_HOST=127.0.0.1`; with
 Docker Engine, as here, leave it unset. Stop Hydra with `docker compose -f docker/hydra.yaml stop`.
+
+### A new tenant, on a store that lasts
+
+The two dev tenants exist because code records them at start. An operator takes on a
+tenant with a command, `clojure -M:tenant <name>`, which creates it in the store the
+configuration names, empty, and says so in one line. Both stores above are gone when
+their process stops, so the command refuses them. `config/pro-kept.edn` names one that
+lasts: the databases under the prefix `kura-kept-` on the dev transactor, kept in its
+Docker volume until deleted by hand. It has no dev data, so the service starts on it
+with only the tenants created so far, and as often as you like. The system property
+`kura.config` chooses the file. Walked on 2026-12-13, Linux, Docker Engine:
+
+```sh
+docker compose -f docker/compose.yaml up -d   # the transactor
+export KURA_HOOK_KEY=$(head -c 32 /dev/urandom | base64)
+docker compose -f docker/hydra.yaml up -d
+clojure -J-Dkura.config=pro-kept -M:pro:serve   # Serving on port 8080; in another shell:
+
+# 1. the operator creates the tenant: one line, exit 0, and the running service answers for it
+clojure -J-Dkura.config=pro-kept -M:pro:tenant fern
+# Created tenant fern
+clojure -J-Dkura.config=pro-kept -M:pro:tenant fern    # again: nothing changes, exit 0
+# Tenant fern already exists
+clojure -J-Dkura.config=pro-kept -M:pro:tenant Fern    # on stderr, exit 1, nothing created
+# Refused tenant "Fern": a tenant's name should be 2 to 32 lowercase letters, digits or hyphens, ...
+clojure -M:tenant fern                                  # the in-memory store: on stderr, exit 1
+# Refused: the configured store does not outlast this command (it is in memory, or deleted at exit), ...
+
+# 2. the issuer's admin registers fern's backend, the tenant in the client's metadata
+secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
+  --id fern-backend --grant-type client_credentials --audience kura \
+  --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
+  --metadata '{"tenant":"fern"}' --format json | jq -r .client_secret)
+token() { curl -s -u "fern-backend:$secret" -d grant_type=client_credentials -d audience=kura \
+  ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
+
+# 3. its first rules: a price and a tax rate from the first of this month, so backdated
+today=$(date -u +%F); next=$(date -u -d "$today +1 month" +%F); first=$(date -u +%Y-%m-01)
+ruler=$(token "ledger:rules ledger:backdate")
+rule() { curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $ruler" -d "$1" http://localhost:8080/rules; }
+rule "{\"fact\":\"price\",\"plan\":\"basic\",\"yen\":3100,\"from\":\"$first\",\"tax-treatment\":\"exclusive\"}"
+# {"recorded-on":"2026-12-13","rule":{"fact":"price","plan":"basic","yen":3100,"from":"2026-12-01",...}} (HTTP 200)
+rule "{\"fact\":\"tax-rate\",\"percent\":10,\"from\":\"$first\"}"
+# {"recorded-on":"2026-12-13","rule":{"fact":"tax-rate","percent":10,"from":"2026-12-01"}} (HTTP 200)
+
+# 4. its first customer, and what it owes
+id=$(curl -s -H "Authorization: Bearer $(token ledger:write)" -H "Idempotency-Key: fern-first" \
+  -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers | jq -r '."customer-id"')
+curl -s -H "Authorization: Bearer $(token)" "http://localhost:8080/customers/$id/owed?start=$today&end=$next&known-on=$today" \
+  | jq -c '{subtotal, tax, total, action}'
+# {"subtotal":3100,"tax":310,"total":3410,"action":"charge"}
+```
+
+Stop the service and start it again on the same file: fern and its customer are still
+there. Run the command with the same version of Kura as the running service. Starting a
+store gives every tenant's database the schema attributes it lacks (see "How a schema
+change reaches every tenant" in `ARCHITECTURE.md`), and the command starts the store too,
+so a newer command would change the databases of an older service while it runs. The
+command writes nothing else to an existing tenant. To start the kept store afresh,
+delete its `kura-kept-` databases; `docker/durability.sh` deletes every database on the
+transactor.
 
 The demo records one customer's *story* (a list of dated recordings, June to October
 2026) and prints what was recorded on which date and what the ledger then answers. To

@@ -29,4 +29,7 @@
          :main-opts ["-m" "kura.demo"]}
   ;; the service on the configured storage, with the demo's story on record: clojure -M:serve[:pro]
   :serve {:extra-paths ["demo"]
-          :main-opts ["-m" "kura.system"]}}}
+          :main-opts ["-m" "kura.system"]}
+  ;; create a tenant in the configured store: clojure -J-Dkura.config=pro-kept -M:pro:tenant <name>
+  :tenant {:extra-paths ["demo"]
+           :main-opts ["-m" "kura.new-tenant"]}}}
