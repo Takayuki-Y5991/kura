@@ -259,3 +259,32 @@
     (testing "a gap is not guarded: back to the 31st, 28 to 30 March are never billed"
       (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-03-31") :end (date "2026-04-30")})))))
     (is (= #{(date "2026-01-31") (date "2026-02-28") (date "2026-03-31")} (port/issued-periods ledger "m" on)))))
+
+(deftest the-largest-price-stays-exact-and-inside-a-long
+  ;; issue 22: a price is at most 1,000,000,000 yen a month. The worst case of one period: two
+  ;; plans at the bound split by a change, tax at 100%, every line rounded; the exact amounts
+  ;; are ratios until one rounding step, and a period's total is at most about 2,000,000,000
+  (let [ledger (system/ledger)
+        on (date "2026-09-01")
+        oct {:start (date "2026-10-01") :end (date "2026-11-01")}]
+    (core/record! ledger on [{:fact :price :plan :basic :yen 999999999 :from (date "2026-01-01") :tax-treatment :exclusive}
+                             {:fact :price :plan :pro :yen 1000000000 :from (date "2026-01-01") :tax-treatment :exclusive}
+                             {:fact :tax-rate :percent 100 :from (date "2026-01-01")}
+                             {:fact :policy :plan :basic :on-overpayment :carry-credit :from (date "2026-01-01")}])
+    (core/record! ledger (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan :basic :from (date "2026-10-01")}])
+    (core/record! ledger (date "2026-10-01") [{:fact :plan-change :customer "c1" :plan :pro :from (date "2026-10-15")}])
+    (let [{:keys [invoice]} (:because (core/owed-as-known ledger "c1" oct (date "2026-10-01")))]
+      (is (= [451612903 548387097] (map :amount (:lines invoice))) "999,999,999 x 14/31 and 1,000,000,000 x 17/31, rounded half up")
+      (is (= [1000000000 1000000000 2000000000] ((juxt :subtotal :tax :total) invoice))))
+    (testing "with a 1% discount, issued, then the price of Pro corrected to 0: an overpayment carried as credit, exact"
+      (core/record! ledger (date "2026-10-01") [{:fact :discount :customer "c1" :percent 1 :from (date "2026-10-01") :until (date "2026-11-01")}])
+      (let [issued (core/issue! ledger (date "2026-10-01") "c1" oct)]
+        (is (= [447096774 542903226] (map :amount (get-in issued [:because :invoice :lines]))))
+        (is (= [990000000 990000000 1980000000 :charge] ((juxt :subtotal :tax :total :action) issued))))
+      (core/record! ledger (date "2026-10-02") [{:fact :price :plan :pro :yen 0 :from (date "2026-01-01") :tax-treatment :exclusive}])
+      (let [credit (core/issue! ledger (date "2026-10-02") "c1" oct)]
+        (is (= [-542903226 -542903226 -1085806452 :carry-credit] ((juxt :subtotal :tax :total :action) credit)))))
+    (testing "a price above the bound is refused for every caller"
+      (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
+                                                           (core/record! ledger (date "2026-10-02")
+                                                                         [{:fact :price :plan :max :yen 1000000001 :from (date "2026-12-01") :tax-treatment :exclusive}]))))))))))

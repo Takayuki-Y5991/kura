@@ -2,7 +2,8 @@
   "Only the Datomic adapters, and the client adapter's own test, may require Datomic; only the
   HTTP adapter, and its own test, may require the HTTP libraries (the dev token hook, Cheshire too); the HTTP adapter reaches the
   ledger through `kura.core` alone; only the token adapter, and its own test, may use the JWT
-  library; no billing rule and no query mentions a tenant."
+  library; no billing rule and no query mentions a tenant. `kura.core.owed` requires nothing,
+  reads no clock, and knows one thing of the service: the refusal mark `:kura/refusal`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]))
@@ -59,6 +60,16 @@
 (deftest src-knows-nothing-of-the-dev-issuer
   (doseq [file (file-seq (io/file "src")) :when (.isFile file)]
     (is (not (re-find #"(?i)hydra|token.hook" (slurp file))) (str file))))
+
+(deftest the-billing-rules-know-one-convention-of-the-service
+  (let [file "src/kura/core/owed.clj"
+        source (slurp file)
+        [_ _ & clauses] (ns-form file)]
+    (is (not-any? #(and (seq? %) (= :require (first %))) clauses) "requires no namespace")
+    (is (not (re-find #"LocalDate/now|Instant/now|Clock/|currentTimeMillis" source)) "reads no clock")
+    (testing "the only keyword of the service it names is the refusal mark, and the only refusal :conflict"
+      (is (= #{":kura/refusal"} (set (re-seq #":kura/[a-z-]+" source))))
+      (is (= #{":kura/refusal :conflict"} (set (re-seq #":kura/refusal :[a-z-]+" source)))))))
 
 (deftest no-billing-rule-and-no-query-mentions-a-tenant
   ;; the tenant is resolved at the edge into a ledger, so none can be forgotten in a query

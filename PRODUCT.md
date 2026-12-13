@@ -561,6 +561,55 @@ What weakens it:
   route of issue 16; one earlier test changed.
 - One kind of write checked; tenant-wide rules, the next, may meet other gaps.
 
+The fourteenth one [hypothesis, proposed for issue 22 on 2026-12-13]: that the core's fact
+shapes were written for callers who were trusted, and that a request needs bounds they do
+not state (a price below zero, a tax rate of 1,000 percent, a plan named anything). The
+claim to check is that every such bound can be stated in the one place facts are already
+checked (`port/Fact` and `core/record!`), so that the HTTP adapter gains a route and
+nothing else. If a bound has to live at the edge, or the storage has to change, it is
+named.
+
+- How to check: record tenant-wide rules over HTTP (issue 22), try requests out of
+  bounds against the code as it stood, and list whatever had to change outside the HTTP
+  adapter, with the reason.
+- What changes with the result: whether a later route can trust the core's shapes as
+  its only check.
+
+Verdict (issue 22, accepted by the author on 2026-12-13). The bounds
+held in one place; the edge was not all that changed.
+
+- Every bound fitted in `port/Fact` and is checked by `core/record!` for every caller:
+  a plan name (`port/Plan`: a keyword without a namespace, 1 to 32 lowercase letters,
+  digits and hyphens, starting with a letter), a price of 0 to 1,000,000,000 whole yen,
+  a tax rate of 0 to 100 whole percent. The HTTP adapter checks none. Every existing
+  test, the demo and the dev data already fitted. The storage did not change.
+- What the shapes let through, found on the way by running the code as it stood: "a/b",
+  "Pro", " x", "" and a name of 300 characters were each signed up as a plan through
+  the routes of issue 19 (201), stored as keywords and shown back; a price of
+  9,223,372,036,854,775,807 yen was recorded and `owed` then failed with a long
+  overflow, a 500. The price's upper bound was not in the first list of bounds.
+- What changed outside the HTTP adapter, with why:
+  - `kura.core.owed`: an invoice that needs a price or a tax rate not in force on the
+    period's first day failed with a NullPointerException, a 500. It now refuses with a
+    message naming the rule, marked `:kura/refusal :conflict` (409), because only the
+    invoice knows which plans get a line; the billing rules now know one convention of
+    the service.
+  - `kura.core`: which kinds of fact are rules (`rule-kinds`); `missing-scopes` gained a
+    branch for `ledger:rules`; `record-rule!`; and `check-rule!` and `check-later!`, pure
+    checks of a route's kind asked before the scopes, so a rule sent to the
+    customer-fact route is 400, not a 403 for a scope that route never needs.
+  - `kura.port`: the bounds above, in the fact shapes; no operation changed.
+
+What weakens it:
+
+- The bounds were found by trying things, not derived: the upper price bound came from
+  an overflow nobody had listed. Other numbers have no upper bound but their arithmetic
+  is bounded by these (a discount is 1 to 100 percent, days by the month).
+- The shapes check one fact at a time: nothing says a plan that customers are on keeps
+  a price, so a missing rule is found when asked, not when recorded.
+- One more kind of write checked; a list of rules read back, or rules with a scope per
+  plan, would ask new questions.
+
 ## Scenarios
 
 | Scenario | State |
@@ -598,16 +647,23 @@ author's decision.
    discounts and their corrections), the tenant from the token alone, the scopes
    `ledger:write` and `ledger:backdate`. Done in issue 20 (2026-12-13; accepted by the author on 2026-12-13):
    an idempotency key for the sign-up. Done in issue 21 (2026-12-13; accepted by the author): issuing over HTTP, a period being one month from any day, the scope
-   `ledger:issue`. Remaining: tenant-wide rules over HTTP (price, tax rate, policy,
-   rounding).
-2. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
+   `ledger:issue`. Done in issue 22 (2026-12-13; accepted by the author):
+   tenant-wide rules over HTTP (price, tax rate, policy, rounding), the scope
+   `ledger:rules`, the bounds in the fact shapes. Stage 2's routes are all done.
+2. Refuse a sign-up or a plan change to a plan with no price in force on its first day
+   (asked by the author on accepting issue 22, 2026-12-13: a plan without a price need
+   not be usable). Today such a customer is recorded and `owed` answers 409 until the
+   price is recorded. To settle first: "in force on the fact's first day" or "any
+   price on record", and what it does to callers that record rules and a sign-up in
+   one list.
+3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
    28th. Needs the ledger to remember the day.
-3. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-5. Stage 3: browser view in ClojureScript sharing code with the server.
+5. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+6. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -759,6 +815,15 @@ author's decision.
   key belongs to one tenant and Datomic itself refuses a second customer under it. The
   schema reaches every tenant's database at start. A retry already recorded needs no
   `ledger:backdate` (author, 2026-12-13). Keys for later facts and expiry are not done.
+- Tenant-wide rules over HTTP (issue 22, author, 2026-12-13): one route, `POST /rules`,
+  answering 200 like the customer-fact route, since a rule may be a correction. A scope
+  of its own, `ledger:rules`, with `ledger:backdate` for a rule taking effect before
+  today: a price corrected for a past day changes what every customer owes. The bounds
+  are in the core's fact shapes, binding every caller: a plan name of 1 to 32 lowercase
+  letters, digits and hyphens starting with a letter (sign-ups and plan changes too), a
+  price of 0 to 1,000,000,000 whole yen a month, a tax rate of 0 to 100 whole percent. A
+  missing price or tax rate is 409 on `owed` and on issuing, as a missing overpayment
+  policy is, with a message naming the rule. Rules are not read back.
 - Periods (issue 21, author, 2026-12-13): a period, for `owed` and for issuing, is one
   whole month from any day, its end the same day of the next month (31 January runs to
   28 February), else 400; a period that overlaps one already issued to the customer,

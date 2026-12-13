@@ -166,12 +166,16 @@
        adjustment))))
 
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :discount])
+(def ^:private rule-kinds
+  "The tenant-wide rules: no customer, they bind every customer of the tenant (issue 22)."
+  [:price :tax-rate :policy :rounding])
 
 (defn missing-scopes
   "The scopes a caller holding `scopes` (strings) lacks for the write on today, as a sorted set,
   empty when it may. The write is a fact to record, or :issue for issuing. Issuing needs
-  \"ledger:issue\" and only it (issue 21: it fixes an amount for good). A fact needs
-  \"ledger:write\", and \"ledger:backdate\" too for one reaching a day before today, its :from
+  \"ledger:issue\" and only it (issue 21: it fixes an amount for good). A tenant-wide rule
+  needs \"ledger:rules\" (issue 22: it changes what every customer owes), a customer's fact
+  \"ledger:write\"; either needs \"ledger:backdate\" too for one reaching a day before today, its :from
   or, for a move, its :to. Reads no ledger. With an
   idempotency key, a sign-up's backdate is left out: one already recorded under the key is
   answered as the first time, whatever its first day, so `sign-up!` asks it once it has read
@@ -181,7 +185,10 @@
    (let [{:keys [from to] :as fact} (when (map? write) write)
          backdated (and (not (and key (= :sign-up (:fact fact))))
                         (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to]))
-         needs (if (= :issue write) ["ledger:issue"] (cond-> ["ledger:write"] backdated (conj "ledger:backdate")))]
+         needs (if (= :issue write)
+                 ["ledger:issue"]
+                 (cond-> [(if (some #{(:fact fact)} rule-kinds) "ledger:rules" "ledger:write")]
+                   backdated (conj "ledger:backdate")))]
      (into (sorted-set) (remove (set scopes)) needs))))
 
 (defn check-scopes!
@@ -190,7 +197,10 @@
   ([scopes write today key]
    (when-let [missing (seq (missing-scopes scopes write today key))]
      (refuse (str "the caller lacks the scope " (str/join " and " missing)
-                  (if (= :issue write) " to issue on " " to record this fact on ") today)
+                  (cond (= :issue write) " to issue on "
+                        (some #{(:fact write)} rule-kinds) " to record this rule on "
+                        :else " to record this fact on ")
+                  today)
              {:kura/refusal :forbidden :missing (set missing)}))))
 
 (defn sign-up!
@@ -231,16 +241,36 @@
                        {:kura/refusal :conflict :details details}))
              recorded)))))))
 
-(defn record-later!
-  "Records one later fact about the customer, as recorded on today: a plan change, a move of
-  one, a cancellation or a discount, a map without :customer, which is given apart. Tenant-wide
-  rules and sign-ups are not recorded here."
-  [ledger today customer fact]
+(defn check-later!
+  "Refuses (:invalid) anything but a later fact about a customer: a plan change, a move of one,
+  a cancellation or a discount, a map without :customer, which is given apart. Pure."
+  [fact]
   (when-not (and (map? fact) (some #{(:fact fact)} later-kinds) (not (contains? fact :customer)))
     (refuse (str "Refused " (show fact) ": a later fact is a map whose :fact is one of " (pr-str later-kinds)
                  ", without :customer")
-            {:kura/refusal :invalid :fact fact}))
+            {:kura/refusal :invalid :fact fact})))
+
+(defn record-later!
+  "Records one later fact about the customer (`check-later!`), as recorded on today. Tenant-wide
+  rules and sign-ups are not recorded here."
+  [ledger today customer fact]
+  (check-later! fact)
   (record! ledger today [(assoc fact :customer customer)]))
+
+(defn check-rule!
+  "Refuses (:invalid) anything but a tenant-wide rule: a price, a tax rate, an overpayment
+  policy or a rounding rule. Pure."
+  [rule]
+  (when-not (and (map? rule) (some #{(:fact rule)} rule-kinds))
+    (refuse (str "Refused " (show rule) ": a rule is a map whose :fact is one of " (pr-str rule-kinds))
+            {:kura/refusal :invalid :fact rule})))
+
+(defn record-rule!
+  "Records one tenant-wide rule (`check-rule!`), as recorded on today. A rule with the natural
+  key of one on record corrects it. Customer facts are not recorded here."
+  [ledger today rule]
+  (check-rule! rule)
+  (record! ledger today [rule]))
 
 (def CustomerId
   "A customer id as the service makes it and as HTTP takes it: cus_ and a ULID, 26 characters

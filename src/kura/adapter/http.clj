@@ -109,7 +109,7 @@
   [body]
   (into {} (for [[k v] body :let [k (keyword k)]]
              [k (cond (not (string? v)) v
-                      (#{:fact :plan :reason} k) (keyword v)
+                      (#{:fact :plan :reason :tax-treatment :on-overpayment :mode :tax-level} k) (keyword v)
                       (#{:from :to :until :start :end} k) (try (LocalDate/parse v) (catch DateTimeParseException _ v))
                       :else v)])))
 
@@ -162,10 +162,23 @@
 
 (defn- record-fact [opts {{{:keys [customer-id]} :path} :parameters :keys [body-params] :as request}]
   (let [fact (fact-of body-params)]
+    ;; the kind first, so a rule sent here is 400, not a 403 for the rule's scope
+    (core/check-later! fact)
     (recording opts request fact nil
                (fn [ledger today _]
                  (core/record-later! ledger today customer-id fact)
                  (respond 200 {:recorded-on today :fact (assoc fact :customer customer-id)})))))
+
+(defn- record-rule
+  "Records one tenant-wide rule, in the shape of `port/Fact`: 200 with the rule as recorded, as
+  for a customer's fact, since a rule with the natural key of one on record corrects it."
+  [opts {:keys [body-params] :as request}]
+  (let [rule (fact-of body-params)]
+    (core/check-rule! rule)
+    (recording opts request rule nil
+               (fn [ledger today _]
+                 (core/record-rule! ledger today rule)
+                 (respond 200 {:recorded-on today :rule rule})))))
 
 (defn- issue
   "Issues the customer's adjustment for one month from any day, as known today: 201 with what was
@@ -222,6 +235,7 @@
              :handler #(owed opts %)}}]
      ["/customers/:customer-id/facts"
       {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]
+     ["/rules" {:post {:middleware [json-body] :handler #(record-rule opts %)}}]
      ["/customers/:customer-id/issued"
       {:post {:parameters {:path path-params} :middleware [json-body] :handler #(issue opts %)}}]]
     {:data {:coercion malli/coercion

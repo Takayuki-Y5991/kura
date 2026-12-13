@@ -1,5 +1,8 @@
 (ns kura.core.owed
-  "Pure billing arithmetic: facts and rules in, an invoice out. No database, no clock."
+  "Pure billing arithmetic: facts and rules in, an invoice out. No database, no clock, and
+  nothing of the service but one convention: an invoice that needs a rule the
+  ledger lacks is refused with an ex-info marked `:kura/refusal :conflict` (issue 22), since
+  only the invoice knows which plans get a line."
   (:import (java.math RoundingMode)
            (java.time.temporal ChronoUnit)))
 
@@ -33,6 +36,13 @@
     (long (.divide (bigdec (numerator x)) (bigdec (denominator x)) 0 ^RoundingMode (modes mode)))
     (long x)))
 
+(defn- missing
+  "Refuses an invoice that needs a rule none of which is in force on the period's first day:
+  the ledger lacks it, which the caller can mend by recording it (issue 22)."
+  [what date data]
+  (throw (ex-info (str "No " what " is in force on " date "; record one taking effect on or before it first")
+                  (assoc data :kura/refusal :conflict :missing-on date))))
+
 (defn invoice
   "Invoice for the half-open period [start end).
   changes:   [{:plan keyword :from LocalDate}]
@@ -48,7 +58,9 @@
   A discount takes its percent off each line's exact amount, before tax; it is named under
   :because :discount. Amounts stay exact until one rounding step; an :inclusive price carves
   its tax out, any other price adds it on top.
-  Each line, and the tax, carries under :because the exact inputs that produced it."
+  Each line, and the tax, carries under :because the exact inputs that produced it.
+  A line whose plan has no price in force, or lines with no tax rate in force, are refused
+  (`missing`) rather than computed."
   [{:keys [start end changes prices tax-rates roundings cancellations discounts]}]
   (let [period-days (days start end)
         cancellation (in-force cancellations start)
@@ -64,11 +76,13 @@
         lines (vec (for [[{:keys [plan from] :as change} nxt] (partition 2 1 [nil] (sort-by :from (remove ended? changes)))
                          :let [n (days (later from start) (earlier (or (:from nxt) end) end))
                                rule (price plan)]
-                         :when (pos? n)]
+                         :when (pos? n)
+                         :let [_ (when-not rule (missing (str "price for plan " plan) start {:missing :price :plan plan}))]]
                      {:plan plan :days n :amount (round (* kept (/ (* (:yen rule) n) period-days)))
                       :because {:plan-change change :price rule}}))
         ;; the rate in force on the first day taxes the whole period, as with prices; not split (S4, decided 2026-12-05)
         rate (in-force tax-rates start)
+        _ (when (and (seq lines) (not rate)) (missing "tax rate" start {:missing :tax-rate}))
         percent (:percent rate)
         inclusive? #(= :inclusive (get-in % [:because :price :tax-treatment]))
         exact-tax #(/ (* (:amount %) percent) (if (inclusive? %) (+ 100 percent) 100))

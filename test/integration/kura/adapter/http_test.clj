@@ -824,3 +824,151 @@
                              (future (post handler issuer (issued-of c1) october-period))])]
     (is (= [201 409] (sort (map :status answers))))
     (is (= #{(date "2026-10-01")} (port/issued-periods (core/ledger-of tenants "birch") c1 (date today))))))
+
+;; issue 22: tenant-wide rules over HTTP
+
+(def ^:private ruler "ledger:rules")
+(def ^:private back-ruler "ledger:rules ledger:backdate")
+(defn- empty-store
+  "A new store whose tenant birch has an empty ledger."
+  []
+  (doto (system/tenants) (core/create-tenant! "birch")))
+(defn- on-day [tenants day] (handler-of tenants {:clock (clock-at (str day "T12:00:00Z"))}))
+(defn- owed-for [handler customer start end known-on]
+  (ask handler customer (str "start=" start "&end=" end "&known-on=" known-on)))
+(def ^:private basic-price {:fact "price" :plan "basic" :yen 3100 :from today :tax-treatment "exclusive"})
+(def ^:private ten-percent {:fact "tax-rate" :percent 10 :from today})
+
+(deftest from-an-empty-ledger-to-an-invoice
+  (let [tenants (empty-store)
+        handler (on-day tenants today)
+        price (post handler ruler "/rules" basic-price)
+        tax (post handler ruler "/rules" ten-percent)
+        sign-up (post handler writer "/customers" {:plan "basic" :from today})
+        id (get-in sign-up [:body :customer-id])
+        owed (owed-for handler id today "2026-12-20" today)
+        issued (post handler issuer (issued-of id) {:start today :end "2026-12-20"})]
+    (is (= [200 200 201 200 201] (map :status [price tax sign-up owed issued])))
+    (testing "the answer is the rule as recorded"
+      (is (= {:recorded-on today :rule basic-price} (:body price)))
+      (is (= {:recorded-on today :rule ten-percent} (:body tax))))
+    (is (= ["charge" 3410] ((juxt :action :total) (:body owed))))
+    (is (= (:body owed) (get-in issued [:body :issued])))
+    (testing "a rise from a future day leaves the period issued as it was, and prices the next (S3)"
+      (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :yen 3500 :from "2026-12-20")))))
+      (is (= ["none" 0] ((juxt :action :due) (:body (owed-for handler id today "2026-12-20" today)))))
+      (is (= 3850 (get-in (owed-for handler id "2026-12-20" "2027-01-20" today) [:body :total]))))
+    (testing "a price corrected for a past day shows as an adjustment on the issued period, which is then issued"
+      (let [later (on-day tenants "2026-11-25")]
+        (is (= 403 (:status (post later ruler "/rules" (assoc basic-price :yen 3200)))) "a past day needs ledger:backdate")
+        (is (= 200 (:status (post later back-ruler "/rules" (assoc basic-price :yen 3200)))))
+        (let [adjustment (owed-for later id today "2026-12-20" "2026-11-25")]
+          (is (= ["charge" 100 110] ((juxt :action :subtotal :total) (:body adjustment))))
+          (is (= (:body adjustment) (get-in (post later issuer (issued-of id) {:start today :end "2026-12-20"}) [:body :issued]))))
+        (testing "as known on the day of the first issue, still 3,410"
+          (is (= 3410 (get-in (owed-for later id today "2026-12-20" today) [:body :because :invoice :total]))))))))
+
+(deftest from-an-empty-ledger-to-an-invoice-on-a-socket
+  (let [system (server (empty-store))
+        port (::http/port (::http/server system))
+        client (HttpClient/newHttpClient)
+        send (fn [scope method path body]
+               (let [uri (URI. (str "http://localhost:" port path (when (= :get method) (str "?" body))))
+                     builder (cond-> (.header (HttpRequest/newBuilder uri) "Authorization" (str "Bearer " (jwt-test/token "birch" scope)))
+                               (= :post method) (.POST (HttpRequest$BodyPublishers/ofString (json/generate-string body))))
+                     response (.send client (.build builder) (HttpResponse$BodyHandlers/ofString))]
+                 {:status (.statusCode response) :body (read-json (.body response))}))
+        today (LocalDate/now ZoneOffset/UTC)
+        next-month (.plusMonths today 1)]
+    (try
+      (let [price (send ruler :post "/rules" (assoc basic-price :from (str today)))
+            tax (send ruler :post "/rules" (assoc ten-percent :from (str today)))
+            sign-up (send writer :post "/customers" {:plan "basic" :from (str today)})
+            id (get-in sign-up [:body :customer-id])
+            owed (send "" :get (str "/customers/" id "/owed") (str "start=" today "&end=" next-month "&known-on=" today))
+            issued (send issuer :post (issued-of id) {:start (str today) :end (str next-month)})]
+        (is (= [200 200 201 200 201] (map :status [price tax sign-up owed issued])))
+        (is (= 3410 (get-in owed [:body :total])))
+        (is (= (:body owed) (get-in issued [:body :issued]))))
+      (finally (ig/halt! system)))))
+
+(deftest recording-a-rule-needs-ledger-rules-and-no-other
+  (let [asked (atom 0)
+        handler (handler-of (counting (empty-store) asked))]
+    (doseq [scope ["" writer issuer "ledger:write ledger:backdate ledger:issue"]]
+      (is (= [403 "the caller lacks the scope ledger:rules to record this rule on 2026-11-20"]
+             (status+error (post handler scope "/rules" basic-price)))
+          scope))
+    (is (= [403 "the caller lacks the scope ledger:backdate to record this rule on 2026-11-20"]
+           (status+error (post handler ruler "/rules" (assoc ten-percent :from "2026-01-01")))))
+    (testing "ledger:rules cannot sign up, record a customer's fact or issue"
+      (is (= 403 (:status (post handler ruler "/customers" {:plan "basic" :from today}))))
+      (is (= 403 (:status (post handler ruler (facts-of c1) {:fact "plan-change" :plan "pro" :from today}))))
+      (is (= 403 (:status (post handler ruler (issued-of c1) october-period)))))
+    (is (zero? @asked) "before any storage call")))
+
+(deftest a-rule-out-of-bounds-is-400-and-nothing-is-recorded
+  (let [tenants (empty-store)
+        handler (on-day tenants today)]
+    (doseq [[rule message] [[(assoc basic-price :yen -1) "yen: should be a whole number of yen from 0 to 1,000,000,000"]
+                            [(assoc basic-price :yen 1000000001) "yen: should be a whole number of yen from 0 to 1,000,000,000"]
+                            [(assoc basic-price :yen Long/MAX_VALUE) "yen: should be a whole number of yen from 0 to 1,000,000,000"]
+                            [(assoc basic-price :yen 3100.5) "yen: should be a whole number of yen from 0 to 1,000,000,000"]
+                            [(assoc basic-price :yen "3100") "yen: should be a whole number of yen from 0 to 1,000,000,000"]
+                            [(assoc ten-percent :percent 101) "percent: should be a whole percent from 0 to 100"]
+                            [(assoc ten-percent :percent -1) "percent: should be a whole percent from 0 to 100"]
+                            [(assoc basic-price :plan "Pro") "plan: should be a plan name"]
+                            [(assoc basic-price :plan "a/b") "plan: should be a plan name"]
+                            [(assoc basic-price :plan "") "plan: should be a plan name"]
+                            [(assoc basic-price :plan " x") "plan: should be a plan name"]
+                            [(assoc basic-price :plan (apply str "p" (repeat 32 "x"))) "plan: should be a plan name"]
+                            [(assoc basic-price :tax-treatment "other") "tax-treatment: should be either :exclusive or :inclusive"]
+                            [(assoc basic-price :colour "red") "colour: disallowed key"]
+                            [(dissoc basic-price :yen) "yen: missing required key"]
+                            [{:fact "policy" :plan "basic" :on-overpayment "keep" :from today} "on-overpayment: should be either :refund or :carry-credit"]]]
+      (let [[status error] (status+error (post handler ruler "/rules" rule))]
+        (is (= 400 status) (pr-str rule))
+        (is (str/includes? error (str "[\"" (second (str/split message #": " 2)))) (pr-str [rule error]))))
+    (testing "zero yen and zero or a hundred percent are rules; nothing out of bounds was recorded"
+      (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :yen 0)))))
+      (is (= 200 (:status (post handler ruler "/rules" (assoc ten-percent :percent 0)))))
+      (is (= 200 (:status (post handler ruler "/rules" (assoc ten-percent :percent 100 :from "2026-12-01")))))
+      (is (= 200 (:status (post handler ruler "/rules" (assoc basic-price :plan "max" :yen 1000000000)))))
+      (is (= #{[:basic 0] [:max 1000000000]} (set (map (juxt :plan :yen) (:prices (port/knowledge (core/ledger-of tenants "birch") "c1" (date today) (date today))))))))
+    (testing "the plan name binds sign-ups and plan changes too, and every caller of the core"
+      (doseq [plan ["Pro" "a/b" "" " x"]]
+        (is (re-find #":plan \[\"should be a plan name" (second (status+error (post handler writer "/customers" {:plan plan :from today})))) plan))
+      (let [id (get-in (post handler writer "/customers" {:plan "basic" :from today}) [:body :customer-id])]
+        (doseq [plan ["Pro" "a/b"]]
+          (is (re-find #":plan \[\"should be a plan name" (second (status+error (post handler writer (facts-of id) {:fact "plan-change" :plan plan :from today}))))
+              plan)))
+      (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
+                                                           (core/record! (core/ledger-of tenants "birch") (date today)
+                                                                         [{:fact :price :plan :basic :yen -1 :from (date today) :tax-treatment :exclusive}]))))))))))
+
+(deftest a-ledger-that-lacks-a-rule-answers-plainly
+  (let [tenants (empty-store)
+        handler (on-day tenants today)
+        id (get-in (post handler writer "/customers" {:plan "basic" :from today}) [:body :customer-id])
+        asked #(status+error (owed-for handler id today "2026-12-20" today))]
+    (is (= [409 "No price for plan :basic is in force on 2026-11-20; record one taking effect on or before it first"] (asked)))
+    (is (= 409 (:status (post handler issuer (issued-of id) {:start today :end "2026-12-20"}))))
+    (post handler ruler "/rules" basic-price)
+    (is (= [409 "No tax rate is in force on 2026-11-20; record one taking effect on or before it first"] (asked)))
+    (post handler ruler "/rules" ten-percent)
+    (is (= 200 (first (asked))))))
+
+(deftest each-route-refuses-the-others-kinds
+  (let [handler (handler-of (story))
+        both "ledger:write ledger:rules ledger:backdate"]
+    (testing "the customer-fact route refuses a rule"
+      (is (re-find #"a later fact is a map whose :fact is one of"
+                   (second (status+error (post handler both (facts-of c1) (dissoc basic-price :plan :yen :tax-treatment))))))
+      (is (= 400 (:status (post handler both (facts-of c1) (dissoc ten-percent :customer))))))
+    (testing "the rule route refuses a customer's fact, a sign-up and an issue"
+      (doseq [fact [{:fact "plan-change" :customer c1 :plan "pro" :from today}
+                    {:fact "sign-up" :customer c1 :plan "pro" :from today}
+                    {:fact "cancellation" :customer c1 :from today :reason "customer-request"}
+                    {:fact "issue" :start today :end "2026-12-20"}]]
+        (is (= [400 true] (update (status+error (post handler both "/rules" fact)) 1 #(boolean (re-find #"a rule is a map whose :fact is one of" %))))
+            (:fact fact))))))

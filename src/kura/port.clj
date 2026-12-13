@@ -52,6 +52,18 @@
   [:re {:error/message "should be 1 to 64 ASCII letters, digits, hyphens, underscores or dots, starting with a letter or digit"}
    #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z"])
 
+(def Plan
+  "A plan's name (issue 22): a keyword without a namespace whose name is 1 to 32 lowercase ASCII
+  letters, digits and hyphens, starting with a letter, as a tenant's name is. It is a rule of
+  every fact that names a plan, so a request cannot make a plan of any string."
+  [:fn {:error/message "should be a plan name: 1 to 32 lowercase letters, digits or hyphens, starting with a letter"}
+   #(and (simple-keyword? %) (some? (re-matches #"[a-z][a-z0-9-]{0,31}" (name %))))])
+
+(def ^:private yen
+  ;; at most 1,000,000,000 yen a month (author, 2026-12-13): the invoice then stays far inside a
+  ;; long (a period's total is at most twice that); a larger price overflowed it, a 500
+  [:int {:min 0 :max 1000000000 :error/message "should be a whole number of yen from 0 to 1,000,000,000"}])
+
 (defn- fact [kind & entries] [kind (into [:map {:closed true} [:fact [:= kind]]] entries)])
 
 (def Fact
@@ -61,12 +73,12 @@
   :plan-change-moved changes the date of the customer's plan change from :from to :to.
   A discount takes :percent off every period whose first day is in [:from :until)."
   [:multi {:dispatch :fact}
-   (fact :sign-up [:customer Customer] [:plan :keyword] [:from date])
-   (fact :plan-change [:customer Customer] [:plan :keyword] [:from date])
+   (fact :sign-up [:customer Customer] [:plan Plan] [:from date])
+   (fact :plan-change [:customer Customer] [:plan Plan] [:from date])
    (fact :plan-change-moved [:customer Customer] [:from date] [:to date])
-   (fact :price [:plan :keyword] [:yen :int] [:from date] [:tax-treatment [:enum :exclusive :inclusive]])
-   (fact :tax-rate [:percent :int] [:from date])
-   (fact :policy [:plan :keyword] [:on-overpayment [:enum :refund :carry-credit]] [:from date])
+   (fact :price [:plan Plan] [:yen yen] [:from date] [:tax-treatment [:enum :exclusive :inclusive]])
+   (fact :tax-rate [:percent [:int {:min 0 :max 100 :error/message "should be a whole percent from 0 to 100"}]] [:from date])
+   (fact :policy [:plan Plan] [:on-overpayment [:enum :refund :carry-credit]] [:from date])
    (fact :rounding [:mode [:enum :half-up :half-even :down :up]] [:tax-level [:enum :per-line :per-invoice]]
          [:from date])
    (fact :cancellation [:customer Customer] [:from date] [:reason [:enum :customer-request :policy-violation]])

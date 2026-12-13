@@ -59,10 +59,12 @@ docker compose -f docker/hydra.yaml up -d   # the dev token issuer, on localhost
 clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
 
 # the admin registers acme's backend: its tenant in the metadata, the scopes it may have;
-# Hydra draws its secret
+# Hydra draws its secret. One client here, to read clearly: each step below asks for a token
+# with only the scopes it needs. A tenant would rather give the terms (ledger:rules) to the
+# people who set prices, and issuing (ledger:issue) to its billing run, each a client of its own.
 secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
   --id acme-backend --grant-type client_credentials --audience kura \
-  --scope ledger:write --scope ledger:backdate --scope ledger:issue \
+  --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
   --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
 # what acme's backend does: trade the client's id and secret for an access token
 token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
@@ -123,6 +125,40 @@ issue "$start" "$(date -u -d "$start +45 days" +%F)"   # not one month
 issue "$end" "$(date -u -d "$end +1 month" +%F)" "$backdater"   # without ledger:issue
 # "the caller lacks the scope ledger:issue to issue on 2026-12-13" (HTTP 403)
 
+# terms: a new plan, priced over HTTP; a rule needs ledger:rules, and ledger:backdate when it
+# takes effect before today. The dev tenants start with rules, so this prices a plan of its own
+ruler=$(token "ledger:rules ledger:backdate")
+rule() { local r; r=$(curl -s -w '\n%{http_code}' -H "Authorization: Bearer ${2:-$ruler}" -d "$1" http://localhost:8080/rules)
+  echo "$(head -n1 <<<"$r" | jq -c '.error // .rule') (HTTP $(tail -n1 <<<"$r"))"; }
+team() { echo "{\"fact\":\"price\",\"plan\":\"team\",\"yen\":$1,\"from\":\"$2\",\"tax-treatment\":\"exclusive\"}"; }
+rule "$(team 9000 "$start")"
+# {"fact":"price","plan":"team","yen":9000,"from":"2026-12-03","tax-treatment":"exclusive"} (HTTP 200)
+id3=$(curl -s -H "Authorization: Bearer $backdater" -d "{\"plan\":\"team\",\"from\":\"$start\"}" \
+  http://localhost:8080/customers | jq -r '."customer-id"')
+owed3() { curl -s -H "Authorization: Bearer $reader" \
+  "http://localhost:8080/customers/$id3/owed?start=$1&end=$2&known-on=$today" | jq -c '.error // {action, total}'; }
+owed3 "$start" "$end"
+# {"action":"charge","total":9900}
+curl -s -H "Authorization: Bearer $issuer" -d "{\"start\":\"$start\",\"end\":\"$end\"}" \
+  "http://localhost:8080/customers/$id3/issued" | jq -c '{action: .issued.action, total: .issued.total}'
+# {"action":"charge","total":9900}
+rule "$(team 9500 "$end")" > /dev/null   # a rise from the next period
+owed3 "$start" "$end"; owed3 "$end" "$(date -u -d "$end +1 month" +%F)"
+# {"action":"none","total":0}      the period issued stays as it was
+# {"action":"charge","total":10450}
+rule "$(team 9200 "$start")" > /dev/null   # mis-entered: corrected from the same day, so it corrects 9000
+owed3 "$start" "$end"
+# {"action":"charge","total":220}  an adjustment on the period already issued, which can be issued
+rule "$(team 9200 "$start")" "$writer"
+# "the caller lacks the scope ledger:backdate and ledger:rules to record this rule on 2026-12-13" (HTTP 403)
+rule "$(team -1 "$today")"
+# "Refused {:fact :price, ...}: {:yen [\"should be a whole number of yen from 0 to 1,000,000,000\"]}; ..." (HTTP 400)
+id4=$(curl -s -H "Authorization: Bearer $writer" -d "{\"plan\":\"unpriced\",\"from\":\"$today\"}" \
+  http://localhost:8080/customers | jq -r '."customer-id"')
+curl -s -H "Authorization: Bearer $reader" \
+  -w ' (HTTP %{http_code})\n' "http://localhost:8080/customers/$id4/owed?start=$today&end=$next&known-on=$today"
+# {"error":"No price for plan :unpriced is in force on 2026-12-13; record one taking effect on or before it first"} (HTTP 409)
+
 # a token without ledger:write reads but does not record
 curl -i -H "Authorization: Bearer $reader" -d "{\"plan\":\"basic\",\"from\":\"$today\"}" http://localhost:8080/customers
 # HTTP/1.1 403 Forbidden
@@ -155,6 +191,16 @@ curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=k
 docker exec kura-hydra wget -q -O- --post-data '{}' http://host.docker.internal:4446/token-hook
 # wget: server returned error: HTTP/1.1 401 Unauthorized
 ```
+
+A tenant's terms are rules posted to `/rules`, each with the day it takes effect: a price
+per plan (0 to 1,000,000,000 whole yen a month), a tax rate (0 to 100 percent), an
+overpayment policy per plan and a rounding rule. A rule with the same plan and day, or
+the same day for a tax rate or rounding rule, corrects the one on record; one corrected
+for a day already billed shows as an adjustment to issue. A plan name is 1 to 32
+lowercase letters, digits and hyphens, starting with a letter, wherever it appears. A
+customer whose plan has no price in force, or a ledger with no tax rate, is 409 on
+`owed` and issuing, the message naming what to record. Rules are not read back; `owed`
+shows under `because` the ones it used.
 
 The billing cycle is a month from the day the backend chooses, normally the sign-up day:
 12 March to 12 April, then 12 April to 12 May. `owed` and issuing take exactly such a
