@@ -1,8 +1,9 @@
 (ns kura.core
   "The use cases: ask what is owed as known on a date and whether a customer is on record,
-  record facts, sign a customer up under a new id, issue an adjustment; create a tenant and find
-  its ledger; say which scopes a caller lacks to record a fact today. A refusal is an ex-info
-  whose data has :kura/refusal, one of :invalid, :forbidden, :not-found or :conflict.
+  record facts, sign a customer up under a new id, issue an adjustment, read a customer's
+  history; create a tenant and find its ledger; say which scopes a caller lacks for a request. A
+  refusal is an ex-info whose data has :kura/refusal, one of :invalid, :forbidden, :not-found or
+  :conflict.
   Storage is reached only through `kura.port`."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
@@ -220,14 +221,25 @@
        (port/record-issued! ledger recorded-on customer-id start adjustment)
        adjustment))))
 
+(defn history
+  "Every write made about the customer, in the order recorded (`port/history`). Refuses
+  (:not-found) a customer never on record: every customer comes on record with a sign-up, which
+  is the first entry, so an empty history is one."
+  [ledger customer-id]
+  (or (seq (port/history ledger customer-id))
+      (refuse (str "no customer " (pr-str customer-id) " is on record")
+              {:kura/refusal :not-found :customer-id customer-id})))
+
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount])
 (def ^:private rule-kinds
   "The tenant-wide rules: no customer, they bind every customer of the tenant."
   [:price :tax-rate :policy :rounding])
 
 (defn missing-scopes
-  "The scopes a caller holding `scopes` (strings) lacks for the write on today, as a sorted set,
-  empty when it may. The write is a fact to record, or :issue for issuing. Issuing needs
+  "The scopes a caller holding `scopes` (strings) lacks for the request on today, as a sorted set,
+  empty when it may. The request is a fact to record, :issue for issuing, or :audit for reading a
+  customer's history, which needs \"ledger:audit\" and only it (it shows other callers' names and
+  values as they stood before a correction); today does not matter to it. Issuing needs
   \"ledger:issue\" and only it (it fixes an amount for good). A tenant-wide rule
   needs \"ledger:rules\" (it changes what every customer owes), a customer's fact
   \"ledger:write\"; either needs \"ledger:backdate\" too for one reaching a day before today, its :from
@@ -240,22 +252,25 @@
    (let [{:keys [from to] :as fact} (when (map? write) write)
          backdated (and (not (and key (= :sign-up (:fact fact))))
                         (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to]))
-         needs (if (= :issue write)
-                 ["ledger:issue"]
+         needs (case write
+                 :issue ["ledger:issue"]
+                 :audit ["ledger:audit"]
                  (cond-> [(if (some #{(:fact fact)} rule-kinds) "ledger:rules" "ledger:write")]
                    backdated (conj "ledger:backdate")))]
      (into (sorted-set) (remove (set scopes)) needs))))
 
 (defn check-scopes!
-  "Refuses (:forbidden) a caller holding `scopes` that lacks any of `missing-scopes` for the write."
+  "Refuses (:forbidden) a caller holding `scopes` that lacks any of `missing-scopes` for the
+  request; the message names today for a write."
   ([scopes write today] (check-scopes! scopes write today nil))
   ([scopes write today key]
    (when-let [missing (seq (missing-scopes scopes write today key))]
      (refuse (str "the caller lacks the scope " (str/join " and " missing)
-                  (cond (= :issue write) " to issue on "
+                  (cond (= :audit write) " to read a customer's history"
+                        (= :issue write) " to issue on "
                         (some #{(:fact write)} rule-kinds) " to record this rule on "
                         :else " to record this fact on ")
-                  today)
+                  (when-not (= :audit write) today))
              {:kura/refusal :forbidden :missing (set missing)}))))
 
 (defn sign-up!

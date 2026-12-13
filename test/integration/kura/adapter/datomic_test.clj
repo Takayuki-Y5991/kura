@@ -1,10 +1,11 @@
 (ns kura.adapter.datomic-test
   "Shapes written before an attribute existed still read back: written here by hand, through
   the connection, because the port only takes today's shapes. A tenant created by several callers
-  at once gets the schema once, and is never listed before it. The Pro password is never printed."
+  at once gets the schema once, and is never listed before it. The Pro password is never printed.
+  A customer's history tells each write about it, read from the store's history."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [datomic.client.api :as d]
+            [clojure.walk :as walk]
             [integrant.core :as ig]
             [kura.adapter.datomic :as datomic]
             [kura.core :as core]
@@ -15,6 +16,7 @@
             [kura.service :as service]
             [kura.system :as system])
   (:import (clojure.lang ExceptionInfo)
+           (java.time LocalDate)
            (java.util.concurrent CyclicBarrier TimeUnit)))
 
 ;; the tests that need Datomic Pro's rename, or its password, check more when it is the storage
@@ -408,6 +410,11 @@
           @first-writer @second-writer
           (is (= [:released :first :second] @order) label))))))
 
+(defn- told
+  "The customer's history, dates as ISO strings."
+  [ledger customer]
+  (walk/postwalk #(if (instance? LocalDate %) (str %) %) (port/history ledger customer)))
+
 (def ^:private schema-without-tx-by (vec (remove #(= :tx/by (:db/ident %)) datomic/schema)))
 
 (deftest a-tenant-made-before-callers-takes-them-once-a-store-starts
@@ -418,6 +425,8 @@
                  (core/record! (date "2026-10-01") [{:fact :sign-up :customer "c1" :plan :basic :from (date "2026-10-01")}]))
         today (java.time.LocalDate/now java.time.ZoneOffset/UTC)]
     (is (empty? (ident-ids (:conn before) #{:tx/by})) "made without the attribute")
+    (is (= [{:fact :sign-up :plan :basic :from "2026-10-01" :recorded "2026-10-01"}] (told before "c1"))
+        "its history tells its writes as made by no one")
     (let [started (system/tenants {:prefix (:prefix store)})
           ledger (core/ledger-of started "old")]
       (is (= 1 (count (ident-ids (:conn ledger) #{:tx/by}))) "the start gave it the attribute")
@@ -426,24 +435,12 @@
           (is (= {:changes #{[(date "2026-10-01") nil]} :prices #{[:basic nil]} :tax-rates #{nil} :issued [] :credits []}
                  (by-of ledger known-on))
               known-on)))
+      (is (= [{:fact :sign-up :plan :basic :from "2026-10-01" :recorded "2026-10-01"}] (told ledger "c1"))
+          "and so does it after the start")
       (testing "and a write after it is signed"
         (core/record! (core/acting-as ledger "after") today [{:fact :plan-change :customer "c1" :plan :basic :from today}])
-        (is (= #{[(date "2026-10-01") nil] [today "after"]} (:changes (by-of ledger (str today)))))))))
-
-(deftest a-withdrawal-is-signed-by-its-maker-in-the-stores-history
-  ;; the service reads no withdrawal back: who made it, and its recorded date, are on the
-  ;; retracting transaction, found only through the store's history
-  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
-        history (if pro? (requiring-resolve 'datomic.api/history) d/history)]
-    (core/record! (core/acting-as ledger "desk-a") (date "2026-10-02")
-                  [{:fact :cancellation :customer "c1" :from (date "2026-10-20") :reason :customer-request}])
-    (core/record! (core/acting-as ledger "desk-b") (date "2026-10-03")
-                  [{:fact :cancellation-withdrawn :customer "c1" :from (date "2026-10-20")}])
-    (is (= #{["desk-a" (inst "2026-10-02") true] ["desk-b" (inst "2026-10-03") false]}
-           (set (datomic/q* (history (datomic/db-of (:conn ledger)))
-                            '[:find ?by ?at ?added
-                              :where [?e :cancellation/effective-from _ ?tx ?added] [?tx :tx/by ?by] [?tx :db/txInstant ?at]]
-                            []))))))
+        (is (= #{[(date "2026-10-01") nil] [today "after"]} (:changes (by-of ledger (str today)))))
+        (is (= "after" (:recorded-by (last (told ledger "c1")))))))))
 
 (deftest a-withdrawal-retracts-its-own-cancellation-and-nothing-else
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (sign-up! "c2" :basic))
@@ -466,3 +463,103 @@
             held (map holding [:cancellation/customer :cancellation/effective-from :cancellation/reason])]
         (is (apply = held))
         (is (= 2 (count (first held))))))))
+
+;; a customer's history
+
+(deftest a-customers-history-tells-each-write-in-the-words-of-the-writes
+  (let [ledger (ledger-with-rules)
+        [a b] (map #(core/acting-as ledger %) ["desk-a" "desk-b"])
+        discount (fn [percent until] {:fact :discount :customer "c1" :percent percent :from (date "2026-10-01") :until (date until)})]
+    (sign-up! a "c1" :basic)
+    (change-plan! b "2026-10-01" "c1" :pro "2026-10-01")
+    (core/record! a (date "2026-10-02") [(discount 10 "2026-11-01")])
+    (core/record! b (date "2026-10-03") [(discount 5 "2026-12-01")])
+    (change-plan! a "2026-10-04" "c1" :basic "2026-10-15")
+    (core/record! b (date "2026-10-05") [{:fact :plan-change-moved :customer "c1" :from (date "2026-10-15") :to (date "2026-10-18")}])
+    (is (= [{:fact :sign-up :plan :basic :from "2026-10-01" :recorded "2026-10-01" :recorded-by "desk-a"}
+            {:fact :plan-change :plan :pro :from "2026-10-01" :before {:plan :basic :from "2026-10-01"}
+             :recorded "2026-10-01" :recorded-by "desk-b"}
+            {:fact :discount :percent 10 :from "2026-10-01" :until "2026-11-01" :recorded "2026-10-02" :recorded-by "desk-a"}
+            {:fact :discount :percent 5 :from "2026-10-01" :until "2026-12-01"
+             :before {:percent 10 :from "2026-10-01" :until "2026-11-01"} :recorded "2026-10-03" :recorded-by "desk-b"}
+            {:fact :plan-change :plan :basic :from "2026-10-15" :recorded "2026-10-04" :recorded-by "desk-a"}
+            {:fact :plan-change-moved :from "2026-10-15" :to "2026-10-18" :before {:plan :basic :from "2026-10-15"}
+             :recorded "2026-10-05" :recorded-by "desk-b"}]
+           (told ledger "c1")))
+    (testing "a correction that changes nothing adds no entry"
+      (core/record! b (date "2026-10-06") [(discount 5 "2026-12-01")])
+      (is (= 6 (count (told ledger "c1")))))))
+
+(deftest a-withdrawal-is-signed-by-its-maker-in-the-customers-history
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+        [a b] (map #(core/acting-as ledger %) ["desk-a" "desk-b"])
+        cancel (fn [reason] [{:fact :cancellation :customer "c1" :from (date "2026-10-20") :reason reason}])
+        withdraw [{:fact :cancellation-withdrawn :customer "c1" :from (date "2026-10-20")}]]
+    (core/record! a (date "2026-10-02") (cancel :customer-request))
+    (core/record! b (date "2026-10-03") withdraw)
+    (testing "recorded again and withdrawn again on the day of the withdrawal: in recording order"
+      (core/record! a (date "2026-10-03") (cancel :policy-violation))
+      (core/record! b (date "2026-10-03") withdraw))
+    (is (= [{:fact :sign-up :plan :basic :from "2026-10-01" :recorded "2026-10-01"}
+            {:fact :cancellation :from "2026-10-20" :reason :customer-request :recorded "2026-10-02" :recorded-by "desk-a"}
+            {:fact :cancellation-withdrawn :from "2026-10-20" :before {:from "2026-10-20" :reason :customer-request}
+             :recorded "2026-10-03" :recorded-by "desk-b"}
+            {:fact :cancellation :from "2026-10-20" :reason :policy-violation :recorded "2026-10-03" :recorded-by "desk-a"}
+            {:fact :cancellation-withdrawn :from "2026-10-20" :before {:from "2026-10-20" :reason :policy-violation}
+             :recorded "2026-10-03" :recorded-by "desk-b"}]
+           (told ledger "c1")))))
+
+(deftest each-issue-of-a-period-is-an-entry-of-what-it-settled
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+        billing (core/acting-as ledger "billing")]
+    (issue! billing "2026-10-02" "c1")
+    (change-plan! ledger "2026-10-03" "c1" :pro "2026-10-15")
+    (issue! billing "2026-10-04" "c1")
+    (is (= [{:fact :issued :start "2026-10-01" :subtotal 3100 :tax 310 :total 3410 :settled-as :charge :credit-applied 0
+             :recorded "2026-10-02" :recorded-by "billing"}
+            ;; the adjustment: what was owed then, less what was issued before
+            {:fact :issued :start "2026-10-01" :subtotal 1700 :tax 170 :total 1870 :settled-as :charge :credit-applied 0
+             :recorded "2026-10-04" :recorded-by "billing"}]
+           (filter #(= :issued (:fact %)) (told ledger "c1"))))))
+
+(deftest a-list-is-told-by-kind-then-day-and-each-customer-sees-only-its-own
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (sign-up! "c2" :basic))
+        discount (fn [customer percent from until] {:fact :discount :customer customer :percent percent :from (date from) :until (date until)})]
+    (core/record! ledger (date "2026-10-02") [(discount "c1" 10 "2026-11-01" "2026-12-01")])
+    (core/record! ledger (date "2026-10-03")
+                  [(discount "c1" 20 "2026-11-01" "2026-12-01")
+                   {:fact :price :plan :pro :yen 6000 :from (date "2026-01-01") :tax-treatment :exclusive}
+                   (discount "c2" 50 "2026-10-01" "2026-11-01")
+                   {:fact :cancellation :customer "c1" :from (date "2027-01-01") :reason :customer-request}
+                   {:fact :plan-change :customer "c2" :plan :pro :from (date "2026-10-20")}
+                   (discount "c1" 5 "2026-10-15" "2026-11-01")])
+    (is (= [{:fact :sign-up :plan :basic :from "2026-10-01" :recorded "2026-10-01"}
+            {:fact :discount :percent 10 :from "2026-11-01" :until "2026-12-01" :recorded "2026-10-02"}
+            {:fact :cancellation :from "2027-01-01" :reason :customer-request :recorded "2026-10-03"}
+            {:fact :discount :percent 5 :from "2026-10-15" :until "2026-11-01" :recorded "2026-10-03"}
+            {:fact :discount :percent 20 :from "2026-11-01" :until "2026-12-01"
+             :before {:percent 10 :from "2026-11-01" :until "2026-12-01"} :recorded "2026-10-03"}]
+           (told ledger "c1")))
+    (is (= [{:fact :sign-up :plan :basic :from "2026-10-01" :recorded "2026-10-01"}
+            {:fact :plan-change :plan :pro :from "2026-10-20" :recorded "2026-10-03"}
+            {:fact :discount :percent 50 :from "2026-10-01" :until "2026-11-01" :recorded "2026-10-03"}]
+           (told ledger "c2"))
+        "nor a rule")
+    (is (empty? (told ledger "c3")) "a customer never on record")))
+
+(deftest a-plan-change-corrected-and-moved-in-one-write-is-two-entries
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (change-plan! "2026-10-02" "c1" :pro "2026-10-15"))]
+    (testing "a list of both gives the plan change two days in one write, which the store refuses"
+      (is (thrown? Exception (core/record! ledger (date "2026-10-03")
+                                           [{:fact :plan-change :customer "c1" :plan :basic :from (date "2026-10-15")}
+                                            {:fact :plan-change-moved :customer "c1" :from (date "2026-10-15") :to (date "2026-10-18")}])))
+      (is (= 2 (count (told ledger "c1")))))
+    (testing "written by hand in one transaction: the move, then the correction"
+      (let [conn (:conn ledger)
+            e (ffirst (datomic/q* (datomic/db-of conn) '[:find ?e :in $ ?from :where [?e :plan-change/effective-from ?from]]
+                                  [(inst "2026-10-15")]))]
+        (datomic/transact! conn (date "2026-10-03") [[:db/add e :plan-change/plan :basic]
+                                                     [:db/add e :plan-change/effective-from (inst "2026-10-18")]])
+        (is (= [{:fact :plan-change-moved :from "2026-10-15" :to "2026-10-18" :before {:plan :pro :from "2026-10-15"} :recorded "2026-10-03"}
+                {:fact :plan-change :plan :basic :from "2026-10-18" :before {:plan :pro :from "2026-10-15"} :recorded "2026-10-03"}]
+               (drop 2 (told ledger "c1"))))))))

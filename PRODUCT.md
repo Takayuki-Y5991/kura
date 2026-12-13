@@ -733,10 +733,9 @@ author's decision.
 4. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-5. An audit read: who withdrew a cancellation and when, and who corrected any fact and
-   when, read from the store's history without changing the stored shape. Today the
-   service reads back who recorded each fact as it stands, not the corrections and
-   withdrawals before it.
+5. The history of tenant-wide rules: who recorded or corrected a price, tax rate, policy
+   or rounding rule, and when, read as a customer's history is. A customer's history
+   leaves the rules out; `owed` shows only the rules as they stand.
 6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 7. Stage 3: browser view in ClojureScript sharing code with the server.
 
@@ -808,8 +807,8 @@ author's decision.
   attribute older databases lack, and a cancellation recorded again on its day finds the
   marked one by its key; a withdrawal entity referring to the cancellation, the same
   exclusion on every read and two cancellations with one key once one is recorded again.
-  Who withdrew it, and when, is stored on the retracting transaction but not readable
-  through the service, by decision; an audit read is a candidate above.
+  Who withdrew it, and when, is stored on the retracting transaction; since 2026-12-13
+  it is read through the customer's history (below).
 - Two ways back, decided by the author on 2026-12-13: a withdrawal also serves a customer
   who changes their mind before any unbilled time has passed (no gap); a customer back
   after a gap signs up again under a new id, since a withdrawal would bill the gap
@@ -818,6 +817,24 @@ author's decision.
   which changes the stored shape (add it when a caller needs it); a cancellation taking
   effect at period end, since a cancellation stays as decided: dated the day it is made,
   the paid period kept whole.
+- A customer's history, decided by the author on 2026-12-13:
+  `GET /customers/{id}/history` answers every write made about one customer, one entry
+  per fact in the words of the writes (the fact kinds of `port/Fact`, plus `issued` with
+  the period's first day, amounts, settlement and credit applied, no lines or reasons),
+  `before` on a correction, a move or a withdrawal, `recorded`, and `recorded-by` when
+  made by a caller. A customer never on record is 404 (its history is empty). One new
+  port operation and one new `Api` call, read from Datomic's history database; no schema
+  change, the stored shape and the other routes' answers unchanged. Rejected: one entry
+  per transaction with its list of changes, which mirrors storage but over HTTP nearly
+  always holds one fact, and for a list written by code would show only part of the
+  write; one entry per attribute with its value before and after, which makes the
+  schema's names a public contract and leaves the reader to reassemble facts, moves and
+  withdrawals. A scope of its own, `ledger:audit`, granting nothing else and granted by
+  no write scope: the history shows other callers' ids and the values a correction
+  replaced, so it is narrow first and can be widened later, not the other way. Entries
+  of one list are not marked; a correction that changes nothing has no entry; facts of
+  one list come by kind, then by day. Not done: the history of tenant-wide rules (a
+  candidate above), paging.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

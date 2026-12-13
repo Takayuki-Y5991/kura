@@ -62,7 +62,8 @@
   (t-of [_ tx] (d/tx->t tx))
   Database
   (q* [db query args] (hiding-password #(apply d/q query db args)))
-  (as-of [db t] (hiding-password #(d/as-of db t))))
+  (as-of [db t] (hiding-password #(d/as-of db t)))
+  (history [db] (hiding-password #(d/history db))))
 
 ;; the address is a char array, which prints as an opaque object, so neither the record nor an
 ;; error that carries it shows the password it holds; '*' stands where the database name goes, as

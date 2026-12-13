@@ -1,6 +1,7 @@
 (ns kura.core-test
   "The port refuses a wrong or stale write, with a message that says what was wrong and what
-  is allowed, and issues only what it computes itself; it says whether a customer is on record."
+  is allowed, and issues only what it computes itself; it says whether a customer is on record,
+  and refuses the history of one that never was."
   (:require [clojure.test :refer [deftest is testing]]
             [kura.system :as system]
             [kura.core :as core]
@@ -192,6 +193,12 @@
     (record! ledger "2026-10-05" {:fact :cancellation :customer "c1" :from (date "2026-10-05") :reason :customer-request})
     (is (true? (core/on-record? ledger "c1" (date "2026-10-05"))) "a cancelled customer stays on record")))
 
+(deftest a-history-is-read-only-for-a-customer-on-record
+  (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]
+    (is (= [:sign-up] (map :fact (core/history ledger "c1"))))
+    (refused #"^no customer \"nobody\" is on record$" (core/history ledger "nobody"))
+    (is (= :not-found (:kura/refusal (ex-data (try (core/history ledger "nobody") (catch ExceptionInfo e e))))))))
+
 ;; writes
 
 (deftest which-scopes-a-fact-needs-is-decided-without-the-ledger
@@ -211,7 +218,11 @@
       (is (= #{"ledger:backdate"} (missing #{"ledger:write"} {:fact :cancellation-withdrawn :customer "c1" :from (date "2026-11-19")})))
       (is (= #{} (missing #{"ledger:write"} {:fact :cancellation-withdrawn :customer "c1" :from today}))))
     (testing "a date that is not one is left to the shape check, which refuses the fact"
-      (is (= #{} (missing #{"ledger:write"} {:fact :sign-up :plan :basic :from "yesterday"}))))))
+      (is (= #{} (missing #{"ledger:write"} {:fact :sign-up :plan :basic :from "yesterday"}))))
+    (testing "reading a customer's history needs ledger:audit and only it, on no day"
+      (is (= #{"ledger:audit"} (core/missing-scopes #{"ledger:write" "ledger:backdate" "ledger:issue" "ledger:rules"} :audit nil)))
+      (is (= #{} (core/missing-scopes #{"ledger:audit"} :audit nil)))
+      (is (= #{"ledger:write"} (missing #{"ledger:audit"} (on "2026-11-20"))) "and it records nothing"))))
 
 (deftest a-new-customer-id-is-cus-and-a-ulid
   (let [at (fn [ms] (java.time.Clock/fixed (java.time.Instant/ofEpochMilli ms) java.time.ZoneOffset/UTC))

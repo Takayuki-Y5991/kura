@@ -16,7 +16,8 @@
   (q* [db query args] (apply d/q query db args))
   (as-of [db t] (d/as-of db t))
   ;; the client API has no tx->t; the log gives each transaction's t
-  (t-of [conn tx] (:t (first (d/tx-range conn {:start tx :limit 1})))))
+  (t-of [conn tx] (:t (first (d/tx-range conn {:start tx :limit 1}))))
+  (history [db] (d/history db)))
 
 (defrecord Tenants [client prefix]
   port/Tenants

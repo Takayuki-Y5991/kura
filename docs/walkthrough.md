@@ -1,8 +1,8 @@
 # Walking through the service
 
 This walks Kura's HTTP service by hand with curl, the whole cycle: tokens from the dev
-issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, what the
-service refuses, and a new tenant on a store that lasts. The README's
+issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, a customer's
+history, what the service refuses, and a new tenant on a store that lasts. The README's
 [Try it](../README.md#try-it) is its first steps; the rules these steps show are listed
 in the README under [The service's rules](../README.md#the-services-rules).
 
@@ -18,7 +18,8 @@ with a customer and a story recorded at start (add `:pro` to run it on the trans
 `acme` has the demo's story; `birch` has a shorter one. A tenant's backend reads what a
 customer owes, signs a customer up, records later facts (a plan change, a moved plan
 change, a cancellation, a withdrawn cancellation or a discount), records the tenant's terms (its rules, such as
-prices and tax rates) and issues a billing cycle. A request must carry an OAuth 2.0
+prices and tax rates) and issues a billing cycle; an auditor reads every write made about a
+customer. A request must carry an OAuth 2.0
 access token, a JWT whose `tenant` claim names one tenant and whose `scope` claim says
 what it may do; Kura checks it and answers for that tenant only. No path names a tenant.
 In development the tokens come from Ory Hydra in Docker, which keeps everything in
@@ -43,11 +44,12 @@ clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
 # the admin registers acme's backend: its tenant in the metadata, the scopes it may have;
 # Hydra draws its secret. One client here, to read clearly: each step below asks for a token
 # with only the scopes it needs. A tenant would rather give the terms (ledger:rules) to the
-# people who set prices, and issuing (ledger:issue) to its billing run, each a client of its own.
+# people who set prices, issuing (ledger:issue) to its billing run and customers' histories
+# (ledger:audit) to its auditors, each a client of its own.
 secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
   --id acme-backend --grant-type client_credentials --audience kura \
   --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
-  --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
+  --scope ledger:audit --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
 # what acme's backend does: trade the client's id and secret for an access token
 token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
   ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
@@ -161,6 +163,24 @@ curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" \
 # {"error":"No price for plan :team is in force on 2026-11-28; record one taking effect on or before it first"} (HTTP 409)
 ```
 
+## Read a customer's history
+
+Not run live: written from the answers the tests pin, with this run's dates and id, and the
+keys reordered for reading.
+
+```sh
+# every write made about the first customer, oldest first, in the words of the writes: its
+# sign-up, then the plan change from the same day that corrected it, with the plan before.
+# It needs ledger:audit, which grants nothing else: it shows who wrote what, and the values
+# a correction replaced
+auditor=$(token ledger:audit)
+curl -s -H "Authorization: Bearer $auditor" "http://localhost:8080/customers/$id/history" | jq -c '.history[]'
+# {"fact":"sign-up","plan":"basic","from":"2026-12-13","recorded":"2026-12-13","recorded-by":"acme-backend"}
+# {"fact":"plan-change","plan":"pro","from":"2026-12-13","before":{"plan":"basic","from":"2026-12-13"},"recorded":"2026-12-13","recorded-by":"acme-backend"}
+curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" "http://localhost:8080/customers/$id/history"
+# {"error":"the caller lacks the scope ledger:audit to read a customer's history"} (HTTP 403)
+```
+
 ## What is refused
 
 ```sh
@@ -269,7 +289,7 @@ clojure -M:tenant fern                                  # the in-memory store: o
 secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
   --id fern-backend --grant-type client_credentials --audience kura \
   --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
-  --metadata '{"tenant":"fern"}' --format json | jq -r .client_secret)
+  --scope ledger:audit --metadata '{"tenant":"fern"}' --format json | jq -r .client_secret)
 token() { curl -s -u "fern-backend:$secret" -d grant_type=client_credentials -d audience=kura \
   ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
 

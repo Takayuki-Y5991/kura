@@ -18,7 +18,8 @@
   (transact-data [conn tx-data] "Transacts tx-data, waiting for the result.")
   (q* [db query args] "Runs the query with db as its first input.")
   (as-of [db t] "The database as of t: a transaction or an instant.")
-  (t-of [conn tx] "The t of the transaction tx."))
+  (t-of [conn tx] "The t of the transaction tx.")
+  (history [db] "The database with every assertion and retraction ever made, each with its transaction."))
 
 (defn- q [query db & args] (q* db query args))
 
@@ -428,6 +429,73 @@
   [conn entries]
   (map #(dissoc % :tx) (sort-by (juxt :recorded #(t-of conn (:tx %))) entries)))
 
+(def ^:private told
+  "The attributes a customer's history tells, as the keys of the fact they belong to; the entity's
+  kind is the attribute's namespace. References (customer, lines, rules) are not told."
+  {:plan-change/plan :plan :plan-change/effective-from :from
+   :cancellation/reason :reason :cancellation/effective-from :from
+   :discount/percent :percent :discount/effective-from :from :discount/until :until
+   :issued/period-start :start :issued/subtotal :subtotal :issued/tax :tax :issued/total :total
+   :issued/settled-as :settled-as :issued/credit-applied :credit-applied})
+
+;; a list is one transaction, and its order is not stored: its facts come by kind, then by the day
+;; each names
+(def ^:private kind-rank
+  {:sign-up 0 :plan-change 0 :plan-change-moved 0 :cancellation 1 :cancellation-withdrawn 1 :discount 2 :issued 3})
+
+(defn- told-by
+  "What one write did to one entity, whose told values were `before` and are `after`, as entries
+  in the words of `port/Fact`: the fact as it would be sent, and under :before the fact as it
+  stood when the write changed one on record."
+  [before after {:keys [kind sign-up?]}]
+  (cond
+    (empty? before) [(assoc after :fact (if (and (= :plan-change kind) sign-up?) :sign-up kind))]
+    ;; every value retracted: only a withdrawal does that
+    (empty? after) [{:fact :cancellation-withdrawn :from (:from before) :before before}]
+    ;; a natural key holds its day, so only a move changes one
+    :else (cond-> []
+            (not= (:from before) (:from after))
+            (conj {:fact :plan-change-moved :from (:from before) :to (:from after) :before before})
+            (not= (dissoc before :from) (dissoc after :from))
+            (conj (assoc after :fact kind :before before)))))
+
+(defn customer-history
+  "Every write about the customer as `told-by` entries, oldest first, each with :recorded and,
+  when made by someone, :recorded-by. Read from the store's history through the entities that
+  ever named the customer, so another customer's facts and the rules never come in."
+  [conn customer-id]
+  (let [db (db-of conn)
+        h (history db)
+        datoms (q '[:find ?e ?attr ?v ?tx ?added
+                    :in $ ?cid
+                    :where [?c :customer/id ?cid]
+                    (or [?e :plan-change/customer ?c] [?e :cancellation/customer ?c]
+                        [?e :discount/customer ?c] [?e :issued/customer ?c])
+                    [?e ?a ?v ?tx ?added]
+                    [?a :db/ident ?attr]]
+                  h customer-id)
+        ;; the transaction that brought the customer on record: its plan change is the sign-up
+        signed-up (set (map first (q '[:find ?tx :in $ ?cid :where [?c :customer/id ?cid ?tx true]] h customer-id)))
+        writes (for [[[e tx] ds] (group-by (juxt first #(nth % 3)) (filter (comp told second) datoms))
+                     :let [values (fn [added?] (into {} (for [[_ a v _ op] ds :when (= added? op)]
+                                                          [(told a) (if (instance? Date v) (->date v) v)])))]]
+                 {:e e :tx tx :txs [tx] :kind (keyword (namespace (second (first ds))))
+                  :added (values true) :retracted (values false) :sign-up? (contains? signed-up tx)})
+        ;; one t per transaction: sort-by would ask for it at every comparison, a log read each on Local
+        t (memoize #(t-of conn %))]
+    (->> (sort-by (juxt :recorded (comp t :tx)) (stamped conn db writes))
+         ;; each entity's values folded through its writes, in recording order
+         (reduce (fn [[state entries] {:keys [e tx added retracted recorded recorded-by] :as w}]
+                   (let [before (get state e)
+                         after (merge (apply dissoc before (keys retracted)) added)]
+                     [(assoc state e after)
+                      (into entries (map #(cond-> (assoc % :recorded recorded :tx tx) recorded-by (assoc :recorded-by recorded-by)))
+                            (told-by before after w))]))
+                 [{} []])
+         second
+         (sort-by (juxt :recorded (comp t :tx) (comp kind-rank :fact) :from))
+         (map #(dissoc % :tx)))))
+
 (defn- entity
   "m as the entity on record that matches the where clauses on ?e, or else as a new one named
   by key, so the same key twice in one list is one entity."
@@ -529,6 +597,7 @@
               (q '[:find ?start :in $ ?cid
                    :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
                  (as-known conn known-on) customer-id))))
+  (history [_ customer-id] (customer-history conn customer-id))
   ;; both bindings hand out one connection per database (Local's client and Pro's peer cache it),
   ;; so every ledger of one database in this process shares the lock
   (alone [_ f] (locking (lock-of conn) (f)))

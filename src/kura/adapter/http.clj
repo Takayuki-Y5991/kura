@@ -1,9 +1,9 @@
 (ns kura.adapter.http
   "A tenant's ledger over HTTP, the tenant named by the caller's Bearer token alone: what a
   customer owes for a period, as known on a date, and why; a sign-up under an id the service
-  makes; a later fact about a customer. Answered as JSON from `kura.core` alone; a write is
-  recorded on today in UTC, as made by the caller the token names. Each request leaves one JSON
-  line in the request log."
+  makes; a later fact about a customer; a tenant-wide rule; an issued month; every write made
+  about a customer. Answered as JSON from `kura.core` alone; a write is recorded on today in UTC,
+  as made by the caller the token names. Each request leaves one JSON line in the request log."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -64,7 +64,7 @@
   "404, except for a customer route's path with an empty customer id: no route matches an empty
   segment, but it is an id that breaks its rule, so it is 400 with the rule's message."
   [{:keys [uri]}]
-  (if (re-matches #"/customers//(owed|facts)" uri)
+  (if (re-matches #"/customers//(owed|facts|history)" uri)
     (refuse 400 (described empty-refused))
     (refuse 404 "no such path")))
 
@@ -198,6 +198,14 @@
                    (respond 201 {:recorded-on today :issued (core/issue! ledger today customer-id period)})
                    (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " today)))))))
 
+(defn- history
+  "Every write made about the customer, in the order recorded: scope (403, before any storage
+  call), then the customer (404)."
+  [{:keys [tenants]} {{:keys [scopes] :as caller} ::caller {{:keys [customer-id]} :path} :parameters}]
+  ;; a read: no day, so no clock
+  (core/check-scopes! scopes :audit nil)
+  (with-ledger tenants caller #(respond 200 {:history (core/history % customer-id)})))
+
 (def ^:private refused-as
   "The status of each kind of refusal from the core."
   {:invalid 400 :forbidden 403 :not-found 404 :conflict 409})
@@ -266,6 +274,8 @@
                          :handler #(owed opts %)}}]
                  ["/customers/:customer-id/facts"
                   {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]
+                 ["/customers/:customer-id/history"
+                  {:get {:parameters {:path path-params} :handler #(history opts %)}}]
                  ["/rules" {:post {:middleware [json-body] :handler #(record-rule opts %)}}]
                  ["/customers/:customer-id/issued"
                   {:post {:parameters {:path path-params} :middleware [json-body] :handler #(issue opts %)}}]]

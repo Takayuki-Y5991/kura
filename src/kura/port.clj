@@ -14,6 +14,16 @@
     recorded or later than today.")
   (record-issued! [ledger recorded-on customer-id period-start adjustment]
     "Stores a result of `owed/adjustment` as issued for the period starting on period-start.")
+  ;; every write about the customer, corrections and withdrawals too, which `knowledge` cannot show:
+  ;; it reads one date's values as they stand, and two writes of one date are one value to it
+  (history [ledger customer-id]
+    "Every write made about the customer, in the order recorded, as maps in the words of `Fact`
+    without :customer: :fact (:sign-up, :plan-change, :plan-change-moved, :cancellation,
+    :cancellation-withdrawn, :discount, or :issued with :start and the amounts issued) and its
+    values; :before, the fact as it stood, when the write changed or withdrew one on record;
+    :recorded, and :recorded-by when made by someone. The facts of one list, whose order is not
+    kept, come by kind, then by :from. A correction that changes nothing has no entry. Empty for a
+    customer never on record.")
   ;; the fourth read: a late cancellation is checked against every issued period, and
   ;; `knowledge` names only one
   (issued-periods [ledger customer-id known-on]

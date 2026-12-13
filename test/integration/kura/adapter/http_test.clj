@@ -4,7 +4,8 @@
   the same customer id each get their own figures; the tenant is the token's alone, and is found,
   never created, by asking. Every request but the refused ones carries a token for birch, signed
   by the key of `kura.adapter.jwt-test`, with the scopes its test needs. Writes are recorded on
-  today by a fixed clock: 20 November 2026, in UTC."
+  today by a fixed clock: 20 November 2026, in UTC. A customer's history is told to ledger:audit
+  alone."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -285,15 +286,17 @@
                   [(status+error (ask handler (encode customer) october-on-10-nov))
                    (status+error (answer handler {:request-method :post :uri (str "/customers/" (encode customer) "/facts")
                                                   :headers {"authorization" (str "Bearer " token)}
-                                                  :body (body-of {:fact "cancellation" :from today :reason "customer-request"})}))])]
+                                                  :body (body-of {:fact "cancellation" :from today :reason "customer-request"})}))
+                   (status+error (answer handler {:request-method :get :uri (str "/customers/" (encode customer) "/history")
+                                                  :headers {"authorization" (str "Bearer " (jwt-test/token "birch" "ledger:audit"))}}))])]
     (testing "with 400, before it reaches storage: ids the core takes, lower case, I L O U, a first digit over 7"
       (doseq [customer (concat (remove empty? core-test/bad-ids) (remove #(re-matches (last core/CustomerId) %) core-test/good-ids)
                                ["cus_01jf3qa5k9d7g2h4b6c8e0s1tz" "cus_01JF3QA5K9D7G2H4B6C8E0S1TI" "cus_81JF3QA5K9D7G2H4B6C8E0S1TZ"
                                 "cus_01JF3QA5K9D7G2H4B6C8E0S1T" "cus_01JF3QA5K9D7G2H4B6C8E0S1TZZ" "CUS_01JF3QA5K9D7G2H4B6C8E0S1TZ"
                                 "cus_01JF3QA5K9D7G2H4B6C8E0S1TZ\n" "\"] [?e :customer/id ?cid]" "#=(java.lang.System/exit 0)"])]
-        (is (= [[400 message] [400 message]] (refused customer)) customer)))
+        (is (= [[400 message] [400 message] [400 message]] (refused customer)) customer)))
     (testing "an empty id too, though its segment matches no route"
-      (is (= [[400 message] [400 message]] (refused ""))))
+      (is (= [[400 message] [400 message] [400 message]] (refused ""))))
     (testing "an id of the form, not on record, is only a customer not on record"
       (is (= 404 (ffirst (refused nobody)))))))
 
@@ -1048,7 +1051,7 @@
 
 (defn- as
   "A request with a token for birch naming the caller who, with the scope given: a POST of the
-  body to the path, or a GET of the owed route when the body is a query string."
+  body to the path, or a GET of the path when the body is a query string."
   [who scope path body]
   (let [token (jwt-test/signed (assoc (jwt-test/claims "birch") "sub" who "scope" scope))]
     (if (string? body)
@@ -1101,6 +1104,73 @@
     (walk/postwalk #(do (when (and (map? %) (contains? % :recorded-by)) (swap! found conj %)) %) answer)
     (is (seq (get-in answer [:because :invoice :lines])))
     (is (empty? @found))))
+
+;; a customer's history
+
+(def ^:private auditor "ledger:audit")
+(defn- history-of [customer] (str "/customers/" customer "/history"))
+
+(deftest a-customers-history-tells-every-write-about-it
+  (let [tenants (empty-store)
+        ledger (core/ledger-of tenants "birch")
+        send (fn [day who scope path body & [key]]
+               (let [r (answer (on-day tenants day) (cond-> (as who scope path body) key (assoc-in [:headers "idempotency-key"] key)))]
+                 (is (< (:status r) 300) (pr-str r))
+                 r))
+        other "cus_01JF3QA5K9D7G2H4B6C8E0S1TY"]
+    ;; the rules and another customer, by code: no one
+    (core/record! ledger (date "2026-09-01")
+                  [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                   {:fact :price :plan :pro :yen 6200 :from (date "2026-01-01") :tax-treatment :exclusive}
+                   {:fact :tax-rate :percent 10 :from (date "2026-01-01")}
+                   {:fact :sign-up :customer other :plan :basic :from (date "2026-09-01")}])
+    (let [id (get-in (send "2026-10-01" "desk-a" writer "/customers" {:plan "basic" :from "2026-10-01"} "k1") [:body :customer-id])]
+      ;; sent again under its key by another caller: answered, nothing recorded
+      (send "2026-10-05" "desk-b" writer "/customers" {:plan "basic" :from "2026-10-01"} "k1")
+      (send "2026-10-05" "desk-a" writer (facts-of id) {:fact "plan-change" :plan "pro" :from "2026-10-15"})
+      (send "2026-10-10" "desk-a" writer (facts-of id) {:fact "plan-change-moved" :from "2026-10-15" :to "2026-10-18"})
+      (send "2026-10-12" "desk-a" writer (facts-of id) {:fact "cancellation" :from "2026-10-20" :reason "customer-request"})
+      (send "2026-10-12" "desk-b" writer (facts-of id) {:fact "cancellation" :from "2026-10-20" :reason "policy-violation"})
+      (send "2026-10-13" "desk-b" writer (facts-of id) {:fact "cancellation-withdrawn" :from "2026-10-20"})
+      (send "2026-10-13" "desk-b" back-ruler "/rules" {:fact "price" :plan "pro" :yen 6000 :from "2026-01-01" :tax-treatment "exclusive"})
+      ;; one list by code: two discounts of the customer, a plan change of another
+      (core/record! ledger (date "2026-10-13")
+                    [{:fact :discount :customer id :percent 10 :from (date "2026-10-01") :until (date "2026-11-01")}
+                     {:fact :discount :customer id :percent 5 :from (date "2026-11-01") :until (date "2026-12-01")}
+                     {:fact :plan-change :customer other :plan :pro :from (date "2026-10-20")}])
+      (send "2026-11-01" "desk-b" issuer (issued-of id) october-period)
+      (let [read-history #(answer (on-day tenants "2026-11-02") (as "auditor" auditor (history-of %) ""))]
+        (is (= {:status 200
+                :body {:history [{:fact "sign-up" :plan "basic" :from "2026-10-01" :recorded "2026-10-01" :recorded-by "desk-a"}
+                                 {:fact "plan-change" :plan "pro" :from "2026-10-15" :recorded "2026-10-05" :recorded-by "desk-a"}
+                                 {:fact "plan-change-moved" :from "2026-10-15" :to "2026-10-18"
+                                  :before {:plan "pro" :from "2026-10-15"} :recorded "2026-10-10" :recorded-by "desk-a"}
+                                 {:fact "cancellation" :from "2026-10-20" :reason "customer-request" :recorded "2026-10-12" :recorded-by "desk-a"}
+                                 {:fact "cancellation" :from "2026-10-20" :reason "policy-violation"
+                                  :before {:from "2026-10-20" :reason "customer-request"} :recorded "2026-10-12" :recorded-by "desk-b"}
+                                 {:fact "cancellation-withdrawn" :from "2026-10-20"
+                                  :before {:from "2026-10-20" :reason "policy-violation"} :recorded "2026-10-13" :recorded-by "desk-b"}
+                                 {:fact "discount" :percent 10 :from "2026-10-01" :until "2026-11-01" :recorded "2026-10-13"}
+                                 {:fact "discount" :percent 5 :from "2026-11-01" :until "2026-12-01" :recorded "2026-10-13"}
+                                 {:fact "issued" :start "2026-10-01" :subtotal 3969 :tax 397 :total 4366
+                                  :settled-as "charge" :credit-applied 0 :recorded "2026-11-01" :recorded-by "desk-b"}]}}
+               (select-keys (read-history id) [:status :body])))
+        (testing "another customer's history holds only its own facts, and no rule"
+          (is (= [{:fact "sign-up" :plan "basic" :from "2026-09-01" :recorded "2026-09-01"}
+                  {:fact "plan-change" :plan "pro" :from "2026-10-20" :recorded "2026-10-13"}]
+                 (:history (:body (read-history other))))))
+        (testing "a customer never on record"
+          (is (= [404 (str "no customer \"" nobody "\" is on record")] (status+error (read-history nobody)))))))))
+
+(deftest reading-a-history-needs-ledger-audit-before-any-storage-call
+  (let [asked (atom 0)
+        handler (handler-of (counting (story) asked))]
+    (doseq [scope ["" "ledger:write ledger:backdate ledger:issue ledger:rules" "ledger:auditor"]]
+      (is (= [403 "the caller lacks the scope ledger:audit to read a customer's history"]
+             (status+error (answer handler (as "reader" scope (history-of c1) ""))))
+          scope))
+    (is (zero? @asked))
+    (is (= 200 (:status (answer handler (as "reader" auditor (history-of c1) "")))))))
 
 (deftest every-request-leaves-one-line-with-no-token-and-no-body
   (let [tenants (story)

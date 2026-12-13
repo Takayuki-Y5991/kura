@@ -20,13 +20,13 @@ flowchart LR
   N[kura.new-tenant: the operator's command, a process of its own] -->|ledger-of, create-tenant!| A
   N -->|tenants: the store alone| S[kura.service: reads the configuration and its secrets, starts and halts the keys; -main of the service]
   X[kura.system, in demo/: the tests' and the demo's tenants and ledger] --> S
-  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!; today and an id generator as arguments| A
-  W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules; Authorization: Bearer| H
+  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!, history; today and an id generator as arguments| A
+  W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules, GET /customers/:id/history; Authorization: Bearer| H
   H -->|the token, to a function given by the config; back come the tenant, the scopes and the caller| J[kura.adapter.jwt: Nimbus JOSE+JWT]
   J -.JWKS, fetched on the first token and cached.-> I[OAuth 2.0 authorization server]
   W -->|client credentials grant| I
   A -->|plain maps| O[kura.core.owed]
-  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as| P{{kura.port}}
+  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as, history| P{{kura.port}}
   A -->|Tenants: tenant-names, open, create!| P
   P -.Ledger implemented by.-> M[kura.adapter.datomic: schema, readers, writes, Api, a lock per connection]
   P -.Tenants implemented by.-> L[kura.adapter.datomic-local]
@@ -55,8 +55,8 @@ tenant its tenant claim names, with the scopes its `scope` claim grants and the 
 its `sub` claim names, and no path names a tenant (issue 19). Every write over HTTP is
 made by a ledger acting as that caller, so the caller is on record with it (issue 24). What the caller may record is decided in `kura.core` from
 those scopes, the fact and today, before any storage call. Both bindings share one ledger record with
-one schema, one set of readers and one set of writes; they differ only in five calls
-(current database, transact, query, as-of, the t of a transaction), which go through the
+one schema, one set of readers and one set of writes; they differ only in six calls
+(current database, transact, query, as-of, the t of a transaction, the history database), which go through the
 `Api` protocol, and in how they list, open and create databases. The configuration file,
 not code, says which one runs.
 
@@ -73,14 +73,15 @@ old value. No query mentions recorded time.
   same ledger with its writes made by a caller (`acting-as`). Since issue 19: sign
   a customer up under an id it is given a way to make (`sign-up!`), record one later
   fact about a customer (`record-later!`: a plan change, a move, a cancellation, a
-  withdrawal of one or a discount), say which scopes a caller lacks to record a fact today (`missing-scopes`,
+  withdrawal of one or a discount), say which scopes a caller lacks for a request (`missing-scopes`,
   pure: it reads no ledger), and make and recognise a customer id of the form
   `cus_` + ULID (`new-customer-id` from a clock and a random source, `CustomerId`). Every
   refusal is an `ex-info` with `:kura/refusal` (`:invalid`, `:not-found`, `:conflict`).
   It reads no clock: today and the id generator come as arguments. Holds the tenant name
   rule (`Tenant`) and checks every name against it before storage sees it. The only
   namespace callers use. `may-read?` of issue 18 is gone: with the tenant taken from the
-  token alone, there is no other tenant to ask about.
+  token alone, there is no other tenant to ask about. Since 2026-12-13: read every write
+  made about a customer (`history`), refused as not found for a customer never on record.
 - `kura.core.owed`: turn facts and rules into an invoice and an adjustment. Pure; no
   database and no clock.
 - `kura.port`: what the core needs from storage, in billing terms: the `Ledger`
@@ -91,10 +92,14 @@ old value. No query mentions recorded time.
   `record-sign-up!` (issue 20) read and write a sign-up's idempotency key: the first reads
   the ledger as it is now, not as known on a date; the second stores the sign-up, its key
   and what was sent in one write. `acting-as` (issue 24) gives the same ledger, whose
-  writes are on record as made by a caller: eight operations in all.
+  writes are on record as made by a caller. `history` (2026-12-13) gives every write made
+  about a customer, corrections and withdrawals included, which `knowledge` cannot: it
+  reads one date's values as they stand, so two writes of one date are one value to it,
+  and a withdrawn cancellation is absent: nine operations in all.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
   on a date, common to both bindings: the ledger record, the schema, the readers, the
-  writes and the `Api` protocol of five calls. Requires no Datomic library; it reaches
+  writes and the `Api` protocol of six calls, `history` the sixth (2026-12-13), so the
+  shared adapter reaches Datomic's history database without `requiring-resolve`. Requires no Datomic library; it reaches
   Datomic only through `Api`. Knows nothing of tenants. Answers `alone` for both
   bindings with a lock per connection, inside this process. `up-to-date!` gives one
   database the attributes of the schema it lacks (issue 20). Since issue 24 a ledger
@@ -107,7 +112,7 @@ old value. No query mentions recorded time.
   classpath; loaded only when the configuration names it. The two bindings hold no
   query: every query is in `kura.adapter.datomic`.
 - `kura.adapter.http`: a tenant's ledger over HTTP, as JSON: the central question, a
-  sign-up and a later fact. Reads the request, asks `kura.core` and writes the answer;
+  sign-up, a later fact, a rule, issuing and a customer's history. Reads the request, asks `kura.core` and writes the answer;
   it holds no billing rule, names no scope, and requires `kura.core` only, not
   `kura.port`. It owns the clock (UTC) and the random source, and hands the core today
   and an id generator. Its Integrant key `:kura.adapter.http/server` starts Jetty on the
@@ -374,7 +379,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: the `Ledger`
-  protocol of eight operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24), the shapes of the facts as closed maps, and since
+  protocol of nine operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13), the shapes of the facts as closed maps, and since
   issue 17 the `Tenants` protocol of three. Callers use `kura.core` only. Only the two
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
@@ -403,16 +408,16 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   every new fact; a fact without it predates the attribute and keeps one fixed
   reading (a price without a tax treatment is exclusive).
 - No personal data or secrets in the repository; customers are synthetic.
-- No web interface and no payment processing. The one network service is the five
-  routes of issues 16 to 22, opened by an access token that names one tenant and grants
-  scopes: a read, a sign-up, a later fact about a customer, issuing and a tenant-wide
-  rule. No TLS, no reading rules back, no roles as named sets of scopes, no idempotency keys but
+- No web interface and no payment processing. The one network service is the six
+  routes of issues 16 to 22 and of 2026-12-13, opened by an access token that names one
+  tenant and grants scopes: a read, a sign-up, a later fact about a customer, issuing, a
+  tenant-wide rule and a customer's history. No TLS, no reading rules back, no roles as named sets of scopes, no idempotency keys but
   the sign-up's, no tenant settings or catalogue.
 - Not a tax-compliant billing system.
 
 ## HTTP (issues 16 to 22)
 
-Five routes, each answered from the ledger of the one tenant the caller's access token
+Six routes, each answered from the ledger of the one tenant the caller's access token
 names; no path names a tenant (issue 19, under "Authentication" below):
 
 ```
@@ -421,6 +426,7 @@ POST /customers                        {"plan": "basic", "from": "YYYY-MM-DD"}
 POST /customers/{customer-id}/facts    {"fact": "plan-change", "plan": "pro", "from": "YYYY-MM-DD"}
 POST /customers/{customer-id}/issued   {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}
 POST /rules                            {"fact": "price", "plan": "basic", "yen": 3100, "from": "YYYY-MM-DD", "tax-treatment": "exclusive"}
+GET  /customers/{customer-id}/history
 ```
 
 Every request carries `Authorization: Bearer <access token>`. Answers and errors are
@@ -488,6 +494,11 @@ JSON; an error is `{"error": "<plain message>"}`.
   discounted, is issued as a record of zero (201). No idempotency key: a caller that
   lost the answer reads what was issued with `owed`. "issued" is the core's own word
   for it (`issue!`, `:because :issued`).
+- `GET /customers/{customer-id}/history` (2026-12-13) answers every write made about the
+  customer, oldest first (`core/history`): 200 with `{"history": [...]}`, one entry per
+  fact in the words of the writes, under "A customer's history" below. The checks run in
+  the order customer id (400), scope `ledger:audit` (403, before any storage call),
+  customer ever on record (404: its history is empty).
 
 The recorded date of every write is today by the server's clock, in UTC (author,
 2026-12-13), never a date from the request. The service's day is the storage's: Datomic
@@ -508,12 +519,12 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 
 | Status | When |
 |---|---|
-| 200 | `GET .../owed`: the customer is on record as known on `known-on`. `POST .../facts`: the fact is recorded. `POST /rules`: the rule is recorded. |
+| 200 | `GET .../owed`: the customer is on record as known on `known-on`. `POST .../facts`: the fact is recorded. `POST /rules`: the rule is recorded. `GET .../history`: the customer was ever on record. |
 | 201 | `POST .../issued`: the period is issued; the body holds what was issued and `recorded-on`. `POST /customers`: the customer is signed up; the body names its new id. The same sign-up sent again under its `Idempotency-Key`: the same body, the first id and recorded date. |
 | 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), a period (of `owed` or of issuing) that is not one whole month from any day, its end the same day of the next month, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a customer's fact sent as a rule, a discount ending on or before its first day, a rule out of its bounds (a price below 0 or above 1,000,000,000 yen, a tax rate outside 0 to 100, a plan name that breaks its rule, in a rule, a sign-up or a plan change alike). An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
 | 401 | No Bearer token, or one that is not good: malformed, unsigned or signed with another algorithm or key, from another issuer, for another audience, expired, without a tenant claim that is one non-empty string, or (issue 24) without a `sub` claim of 1 to 255 printable ASCII characters. One message for a missing token and one for a bad one, which does not say which check failed; `WWW-Authenticate: Bearer`. |
-| 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`, or a rule whose token lacks `ledger:rules`, or `ledger:backdate` for one taking effect before today; the message names the missing scope and today. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
-| 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue. An unknown path. |
+| 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`, or a rule whose token lacks `ledger:rules`, or `ledger:backdate` for one taking effect before today; the message names the missing scope and today. A history read whose token lacks `ledger:audit`, whatever else it holds; the message names the scope, and no day. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
+| 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue, ever for a history. An unknown path. |
 | 405 | A method the path does not answer. |
 | 409 | A fact that contradicts the record, with the core's message: a sign-up or a plan change to a plan with no price in force on its first day, or a move of a plan change to a day on which its plan has none (issue 23; the message names the plan and the day); a sign-up for a customer already on record, a move of a plan change that is not on record or onto a day already taken, a plan change, or a move with either day, on or after a cancellation of the customer (a cancellation is final for its id unless withdrawn; the message says to sign the customer up again as a new customer), a cancellation dated on or before a plan change of the customer, a withdrawal of a cancellation not on record (sent again too; the message names the days on record), a withdrawal listed with a cancellation of the same customer and day (core callers only: over HTTP a list holds one fact), a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP a sign-up for a customer on record cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. An issue of a period that overlaps one already issued to the customer (the message names it), of a period with nothing to settle (a repeat too), or of an overpayment with no policy in force; nothing is recorded. Two issues of one period at once: one is 201, the other 409. `owed` or an issue for a period that needs a rule the ledger lacks: a price for a plan with a line, or a tax rate, in force on the period's first day (the message names it); since issue 23 a missing price is met only by a period that starts before the plan's price does, such as one starting before the customer's first day. |
 | 413 | A body longer than 16384 bytes. |
@@ -525,13 +536,14 @@ The checks run in this order. An unknown path or another method is answered 404 
 before any of them, without a token (author, 2026-12-12): the check guards the route,
 and the route's shape is public. Then the token (401); the path's customer id and the
 query's parameters (coercion, 400); for a POST, the body's size (413) and form (400),
-then the scopes (403), all before any storage call; for a GET, the period (400). Then
+then the scopes (403), all before any storage call; for `owed`, the period (400); for a
+history, the scope (403). Then
 whether the token's tenant exists (403), and last what the core says of the customer
 and the fact (400, 404, 409). A malformed fact therefore costs one tenant lookup before
 its 400: the shape check is inside `core/record!`, which needs the ledger. Path
 parameters are percent-decoded before the id rule. An empty customer id matches no
-route, so the not-found handler answers `/customers//owed` and `/customers//facts` as
-400 with the rule's message, and any other path as 404.
+route, so the not-found handler answers `/customers//owed`, `/customers//facts` and
+`/customers//history` as 400 with the rule's message, and any other path as 404.
 
 Refusals stay `ex-info`s (author, 2026-12-13, after the prototype): `kura.core` throws
 one with a plain message and `:kura/refusal` in its data, `:invalid`, `:not-found` or
@@ -746,8 +758,8 @@ appears (an operator, support), it gets routes of its own under `/tenants/{tenan
 
 What a caller may do within its tenant is the token's `scope` claim, a space-separated
 string (RFC 8693, RFC 9068), read by `kura.adapter.jwt` into a set. A `scope` that is
-missing, or not a string, grants nothing: such a token may still read. Four scopes,
-each for one kind of write; none implies another:
+missing, or not a string, grants nothing: such a token may still read `owed`. Five
+scopes, each for one kind of write or for the audit read; none implies another:
 
 | Scope | May | Cannot |
 |---|---|---|
@@ -756,6 +768,7 @@ each for one kind of write; none implies another:
 | `ledger:issue` | issue a period | record anything else |
 | `ledger:rules` | record a tenant-wide rule | sign up, record a customer's fact, issue |
 | `ledger:backdate` | together with `ledger:write` or `ledger:rules`: a fact or rule reaching a day before today | anything alone |
+| `ledger:audit` | read a customer's history | write anything |
 
 - `ledger:write`: record a sign-up or a later fact.
 - `ledger:backdate`, as well: record a fact that reaches a day before today, that is,
@@ -773,8 +786,14 @@ each for one kind of write; none implies another:
   issued: the ledger working as designed, and the most far-reaching write there is.
   Which kinds of fact are rules is the core's knowledge (`rule-kinds`), so the HTTP
   adapter names no scope; the 403 says "to record this rule".
+- `ledger:audit` (author, 2026-12-13): read a customer's history, and nothing else. The
+  history shows other callers' ids and the values a correction replaced, which `owed`
+  never shows, so it is narrow first: no write scope grants it, and it grants no write.
+  `core/missing-scopes` takes `:audit` beside `:issue`, so the scopes stay named in one
+  place and the HTTP adapter still names none; the 403 says "to read a customer's
+  history" without a day, since today does not bear on a read.
 
-Reading needs no scope: any good token of the tenant reads, as in issue 18. The decision
+Reading `owed` needs no scope: any good token of the tenant reads, as in issue 18. The decision
 is `core/missing-scopes`, a pure function of the caller's scopes, the fact and today,
 which reads no ledger; the HTTP adapter asks it, through `core/check-scopes!`, before it
 looks the tenant up, and answers 403 with the missing scope and today. One exception
@@ -960,6 +979,91 @@ for the handler, so tests collect lines without printing them.
 {"at":"2026-12-13T08:01:02.345Z","method":"POST","route":"/customers","path":"/customers","tenant":"acme","caller":"acme-backend","status":201,"ms":12}
 ```
 
+## A customer's history (2026-12-13)
+
+`GET /customers/{customer-id}/history` answers who recorded, corrected or withdrew what
+about one customer, and when, read through the service instead of the database. One entry
+per fact, in the words of the write that made it: the fact kinds of `port/Fact` without
+`customer` (`sign-up`, `plan-change`, `plan-change-moved`, `cancellation`,
+`cancellation-withdrawn`, `discount`), plus `issued` with the period's first day
+(`start`), `subtotal`, `tax`, `total`, `settled-as` and `credit-applied`, no lines and no
+reasons (`owed` shows those). Each entry has `recorded` and, when made by a caller,
+`recorded-by`. A correction is the same kind of fact again with `before`, the fact as it
+stood; a move and a withdrawal carry `before` too:
+
+```
+{"history": [
+  {"fact": "sign-up", "plan": "basic", "from": "2026-10-01", "recorded": "2026-10-01", "recorded-by": "desk-a"},
+  {"fact": "plan-change-moved", "from": "2026-10-15", "to": "2026-10-18",
+   "before": {"plan": "pro", "from": "2026-10-15"}, "recorded": "2026-10-10", "recorded-by": "desk-a"},
+  {"fact": "cancellation", "from": "2026-10-20", "reason": "policy-violation",
+   "before": {"from": "2026-10-20", "reason": "customer-request"}, "recorded": "2026-10-12", "recorded-by": "desk-b"},
+  {"fact": "cancellation-withdrawn", "from": "2026-10-20",
+   "before": {"from": "2026-10-20", "reason": "policy-violation"}, "recorded": "2026-10-13", "recorded-by": "desk-b"},
+  {"fact": "discount", "percent": 10, "from": "2026-10-01", "until": "2026-11-01", "recorded": "2026-10-13"}]}
+```
+
+(trimmed; the whole scenario is `a-customers-history-tells-every-write-about-it` in
+`test/integration/kura/adapter/http_test.clj`). The port returns the same maps with
+`LocalDate`s and keywords.
+
+It cannot be composed from `knowledge`, which reads one date's values as they stand: two
+writes of one date (a cancellation and its same-day correction) are one value to it, and
+a withdrawn cancellation is absent. So the port has a ninth operation, `history`, and the
+`Api` a sixth call, `history` (`datomic.client.api/history` on Local, `datomic.api/history`
+on Pro, wrapped in `hiding-password` as `as-of` is). No schema change: the stored
+shape and the answers of the other routes are as they were.
+
+How it is read (`customer-history` in `kura.adapter.datomic`): one query of the history
+database for every datom of every entity whose `:plan-change/customer`,
+`:cancellation/customer`, `:discount/customer` or `:issued/customer` ever named the
+customer, with its transaction and whether it was added; a second for the transaction
+that asserted `:customer/id`. Only the told attributes are kept (plan, reason, percent,
+the days, the issued amounts), not references (customer, lines, rules), so another
+customer's facts and the rules never come in, even from the same list. Datoms are
+grouped by entity and transaction, each group one write; `stamped` gives each its
+recorded date and caller, as the readers do; writes are put in recording order (the
+date, then the transaction's t, read once per transaction) and folded per entity, so
+each write sees the entity's values before it:
+
+| What the write did to the entity | Entry |
+|---|---|
+| created a plan change, in the transaction that brought the customer on record | `sign-up` |
+| created a plan change, cancellation, discount or issued entry | `plan-change`, `cancellation`, `discount`, `issued` |
+| changed the day (`effective-from`): only a move does, a natural key holding its day | `plan-change-moved`, `from` and `to` |
+| changed another value: a correction by natural key | the same kind, the new values, `before` |
+| retracted every told value: only a withdrawal does | `cancellation-withdrawn`, `from`, `before` |
+
+What the history cannot tell:
+
+- A sign-up and a first plan change are both stored as a plan change; the one written
+  with the customer's `:customer/id` is the sign-up. A record made before the sign-up
+  fact existed, whose first fact was sent as a plan change, shows a sign-up.
+- A correction that changes nothing (the same values sent again) adds no datom, so it
+  has no entry: its transaction, with its date and caller, names no entity of the
+  customer.
+- The order inside one list is not stored: a list is one transaction, so its facts come
+  by kind (plan changes, cancellations, discounts, issued), then by `from`. Which entries
+  came from one list is not marked either: they share a date and caller, as two writes
+  of one caller on one date do. Over HTTP a write is one fact, so this is about code
+  that holds the ledger.
+- A same-day correction and a move are told apart by the attribute changed, not by the
+  date. A list that both corrects and moves one plan change would give two entries, the
+  move then the correction; the store refuses such a list (two days for one attribute in
+  one transaction), so only a transaction written by hand has one
+  (`a-plan-change-corrected-and-moved-in-one-write-is-two-entries`).
+- A wrong cancellation day put right by withdrawing then cancelling shows as a
+  withdrawal and a new cancellation, which is what was recorded; one recorded again
+  after a withdrawal is a new entity, so it has no `before`.
+- The idempotency key and what a sign-up sent are not told: the request log never holds
+  the key, and the history does not show it either.
+
+Cost: four queries (two on the history database, two for the stamps) and one t per
+distinct transaction, then one pass. 402 entries (400 corrections of one discount) took
+13 ms on Local in memory in the prototype. Query results are a vector on Local and a set
+on Pro; nothing depends on their order. No paging, and the history of tenant-wide rules
+is not read (candidates in PRODUCT.md).
+
 ## How a schema change reaches every tenant (issue 20)
 
 When a store starts (`ig/init-key` of `kura.adapter.datomic-local/tenants` and
@@ -1122,9 +1226,8 @@ start and shows its earlier writes as made by no one
   a sign-up for a customer already on record are refused (409); a customer returning
   after a gap signs up again under a new id. `:sign-up` is its own fact at the port but is stored
   as a plan change; if scheduled plan changes are added, it must become its own stored
-  fact. A cancellation is withdrawn (`:cancellation-withdrawn`), but the
-  withdrawal itself, who made it and when, is readable only through the store's history,
-  not through the service (an audit read is a candidate in PRODUCT.md).
+  fact. A cancellation is withdrawn (`:cancellation-withdrawn`); the withdrawal itself,
+  who made it and when, is read through the customer's history (`GET .../history`).
 - The as-known date stays a required parameter of the read route, though the service
   has a clock since issue 19. A default of "today" is a small change, not made.
 - Entity ids are not exposed over HTTP. If a route ever takes one, a public
@@ -1137,8 +1240,9 @@ start and shows its earlier writes as made by no one
   newly recorded, with its `:to` free and both days before any cancellation: that one is
   moved again; a withdrawal sent again is refused alike, unless a cancellation is on its
   day again); roles as named sets of scopes; creating a tenant; TLS; an OpenAPI
-  document; listing customers or reading a customer's facts back; listing writes by
-  caller or by day.
+  document; listing customers or reading a customer's facts back as they stand (the
+  history tells the writes, not the result); listing writes by caller or by day; the
+  history of tenant-wide rules; paging a history.
 - Who made a write (issue 24) is what the issuer wrote in `sub`, trusted as the tenant
   claim is: an issuer that gives two clients one `sub` makes them one caller. It is kept
   on the write's transaction and cannot be corrected; a write made below HTTP, by code

@@ -12,11 +12,12 @@ tests and a demo, built to show what Clojure and Datomic do well. It is not for 
 billing.
 
 Each tenant has a ledger of its own, a database. The service (`kura.adapter.http`) has
-five routes: a tenant's backend signs a customer up (`POST /customers`), records later
+six routes: a tenant's backend signs a customer up (`POST /customers`), records later
 facts about a customer (`POST /customers/:customer-id/facts`), records the tenant's
 terms (`POST /rules`), reads what a customer owes for a month
 (`GET /customers/:customer-id/owed`) and issues it
-(`POST /customers/:customer-id/issued`). Each request carries an OAuth 2.0 access token
+(`POST /customers/:customer-id/issued`); an auditor reads every write made about a
+customer (`GET /customers/:customer-id/history`). Each request carries an OAuth 2.0 access token
 that names the tenant and what the caller may do (`kura.adapter.jwt`). Kura runs on
 Datomic Local, in memory, for the tests, the demo and development, and on Datomic Pro,
 on dev storage or PostgreSQL.
@@ -110,7 +111,7 @@ clojure -M:serve   # Serving on port 8080 - Ctrl-C to stop; in another shell:
 secret=$(docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 \
   --id acme-backend --grant-type client_credentials --audience kura \
   --scope ledger:write --scope ledger:backdate --scope ledger:issue --scope ledger:rules \
-  --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
+  --scope ledger:audit --metadata '{"tenant":"acme"}' --format json | jq -r .client_secret)
 token() { curl -s -u "acme-backend:$secret" -d grant_type=client_credentials -d audience=kura \
   ${1:+-d "scope=$1"} http://localhost:4444/oauth2/token | jq -r .access_token; }
 writer=$(token ledger:write); backdater=$(token "ledger:write ledger:backdate"); reader=$(token)
@@ -161,6 +162,23 @@ choice of means, the options not taken and what a real deployment must supply, u
   shows it as `recorded-by` beside `recorded` on each fact and rule under `because`, and
   on each issued entry; a correction shows who corrected, and what was issued keeps who
   issued it. The dev data, recorded by code at start, shows no `recorded-by`.
+- **A customer's history.** `GET /customers/:customer-id/history` needs the scope
+  `ledger:audit`, and that scope grants nothing else: it shows other callers' ids and
+  values as they stood before a correction. It answers every write made about the
+  customer, oldest first, one entry per fact in the words of the write (`sign-up`,
+  `plan-change`, `plan-change-moved`, `cancellation`, `cancellation-withdrawn`,
+  `discount`) or `issued`, with `recorded`, `recorded-by` when made by a caller, and
+  `before`, the fact as it stood, on a correction, a move or a withdrawal:
+
+  ```
+  {"history":[{"fact":"sign-up","plan":"basic","from":"2026-10-01","recorded":"2026-10-01","recorded-by":"acme-backend"},
+              ...,
+              {"fact":"cancellation-withdrawn","from":"2026-10-20","before":{"from":"2026-10-20","reason":"customer-request"},"recorded":"2026-10-13","recorded-by":"acme-backend"}]}
+  ```
+
+  A correction that changes nothing has no entry. Facts recorded in one list (by code,
+  never over HTTP) are not marked as such, and come by kind, then by day. Rules have no
+  history here. A customer never on record is 404.
 - **The request log.** The service prints one line of JSON per request on standard
   output, beside "Serving on port 8080", never with the token, the body or the
   `Idempotency-Key`:
@@ -197,8 +215,7 @@ choice of means, the options not taken and what a real deployment must supply, u
   id; the old id keeps its history, and linking the two is the caller's job. A withdrawal
   would bill the gap: cancelled 20 October and back 5 December, November would be owed.
   A wrong day is put right by withdrawing it, then cancelling on the right day, as two
-  writes. Who withdrew it, and when, is kept in the store but not read back by the
-  service.
+  writes. Who withdrew it, and when, shows in the customer's history.
 - **What the service trusts.** The issuer, its key set URL and the audience `kura` are in
   each file under `config/` but `pro-sql.edn` (the store alone) under
   `:kura.adapter.jwt/verifier`, and the claim's name `tenant` under
@@ -501,7 +518,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 - Synthetic data, in memory by default. Over HTTP, a database per tenant, opened by an
   access token that names the tenant and grants scopes: reading what is owed, signing a
   customer up, recording later facts about a customer, recording tenant-wide rules
-  (prices, tax rates) and issuing. Not over HTTP: creating a tenant (a command,
+  (prices, tax rates), issuing and reading a customer's history. Not over HTTP: creating a tenant (a command,
   `clojure -M:tenant`), TLS or payments. Only a sign-up takes an `Idempotency-Key`: sent
   again under it, it is answered as the first time; without one, a sign-up retried after
   a lost answer makes a second customer. No other write takes a key; an issue sent again
