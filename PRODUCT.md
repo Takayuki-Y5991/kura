@@ -5,7 +5,7 @@ with a database each, authentication by an OAuth 2.0 access token that names one
 and every route the billing cycle needs: rules, sign-up, later facts, what is owed,
 issuing (issues 15 to 23, 2026-12-11 to 2026-12-13, each accepted by the author). What
 is left of stage 2 is under "Stage 2 exit"; condition 3 was met in issue 26 (2026-12-13,
-accepted by the author on 2026-12-13), so condition 4 is next.
+accepted by the author on 2026-12-13) and condition 4 was walked on 2026-12-13 (accepted by the author): all four conditions of the stage 2 exit are met.
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -103,7 +103,19 @@ routes without end.
    machine offers (`clojure -M:serve:pro`, the dev Hydra): create a tenant, record its
    rules, sign a customer up, ask what is owed, issue, correct a past fact, issue the
    adjustment, and read who did each. Run and read by the assistant itself, not only
-   reported by an agent.
+   reported by an agent. Walked on 2026-12-13 on `config/pro-kept.edn` (the kept store on
+   the dev transactor, `-M:pro:serve`) with the dev Hydra, and accepted by the
+   author: a token for a tenant not yet created is answered 403; the `tenant` command
+   creates it (exit 0; again, exit 0; a bad name, exit 1) and the running service then
+   answers; three clients, one per duty, record the rules (pricing), sign a customer up
+   from ten days ago (backend) and issue (billing): 3,410 yen; a plan change from five
+   days ago is recorded and the adjustment issued: 2,860 yen (6,270 as known now less
+   3,410 issued), then 409, nothing left; a caller without the scope is 403 for rules and
+   for issuing; `owed` names who recorded each price, the tax rate, each plan change and
+   each issue; after the service restarts the period is still settled (0 owed); the
+   request log's 15 lines name tenant, caller and status and hold no token or secret.
+   Not walked: a second tenant's token against this one's customer (covered by tests
+   only), PostgreSQL storage, the production sample configuration with a real issuer.
 
 Not in stage 2, each its own issue if it is ever wanted: reading back (customers,
 rules, what was issued) and an OpenAPI document; a `Location` header; idempotency keys
