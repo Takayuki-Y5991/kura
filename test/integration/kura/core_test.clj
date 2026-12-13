@@ -2,7 +2,11 @@
   "The port refuses a wrong or stale write, with a message that says what was wrong and what
   is allowed, and issues only what it computes itself; it says whether a customer is on record,
   and refuses the history of one that never was."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.clojure-test :refer [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [kura.system :as system]
             [kura.core :as core]
             [kura.issued-test :refer [adjustment change-plan! issue! ledger-with-rules october sign-up!]]
@@ -379,9 +383,9 @@
     (testing "a listed price from a later day does not count"
       (is (= :conflict (first (refusal ledger "2026-10-02" [{:fact :sign-up :customer "c3" :plan :max :from (date "2026-10-02")}
                                                             (price :max "2026-10-03")])))))
-    (testing "only prices count: a sign-up and a plan change in one list are each checked against the record before it"
-      (is (= :not-found (first (refusal ledger "2026-10-02" [{:fact :sign-up :customer "c4" :plan :team :from (date "2026-10-02")}
-                                                             {:fact :plan-change :customer "c4" :plan :lite :from (date "2026-10-10")}])))))))
+    (testing "a plan change meets the sign-up ahead of it in the list"
+      (is (= :recorded (refusal ledger "2026-10-02" [{:fact :sign-up :customer "c4" :plan :team :from (date "2026-10-02")}
+                                                     {:fact :plan-change :customer "c4" :plan :lite :from (date "2026-10-10")}]))))))
 
 (defn- priceless
   "The ledger, knowing no price: as if the plan had lost its price after a sign-up."
@@ -511,7 +515,7 @@
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
         corrected (assoc cancelled-on-20-october :reason :policy-violation)]
     (record! ledger "2026-10-03" cancelled-on-20-october)
-    (is (= [:conflict "Refused {:fact :cancellation-withdrawn, :customer \"c1\", :from 2026-10-20}: a cancellation of c1 from 2026-10-20 is in the same list; send the withdrawal and the cancellation as two writes"]
+    (is (= [:conflict "Refused {:fact :cancellation, :customer \"c1\", :from 2026-10-20, :reason :policy-violation}: {:fact :cancellation-withdrawn, :customer \"c1\", :from 2026-10-20} ahead of it in the same list names [:cancellation \"c1\" 2026-10-20] too, and one write cannot hold both; send them as separate writes"]
            (refusal ledger "2026-10-04" [(withdrawal "2026-10-20") corrected])))
     (is (= :conflict (first (refusal ledger "2026-10-04" [corrected (withdrawal "2026-10-20")]))) "in either order")
     (is (= [{:from (date "2026-10-20") :reason :customer-request :recorded (date "2026-10-03")}] (cancellations ledger "2026-10-04"))
@@ -545,3 +549,137 @@
       (is (= [[[:basic 30]] 3410 :charge] (owed ledger "2026-10-04" november)))
       (is (= [[] 0 :none] (owed ledger "2026-10-04" december)))
       (is (= [[] 0 :none] (owed ledger "2026-10-03" november)) "as known before, the wrong day stands"))))
+
+;; one list against its facts sent one by one
+
+(def ^:private day "2026-10-05")
+(defn- pc [c plan from] {:fact :plan-change :customer c :plan plan :from (date from)})
+(defn- mv [c from to] {:fact :plan-change-moved :customer c :from (date from) :to (date to)})
+(defn- cancel [c from reason] {:fact :cancellation :customer c :from (date from) :reason reason})
+(defn- withdraw [c from] {:fact :cancellation-withdrawn :customer c :from (date from)})
+
+(defn- base!
+  "c1 signed up on Basic from 1 October, on Pro from the 15th, cancelled from the 20th when asked;
+  all recorded on `day`, so many customers can share one ledger."
+  [ledger c1 cancelled?]
+  (doto ledger
+    (core/record! (date day) (cond-> [{:fact :sign-up :customer c1 :plan :basic :from (date "2026-10-01")} (pc c1 :pro "2026-10-15")]
+                               cancelled? (conj (cancel c1 "2026-10-20" :customer-request))))))
+
+(defn- record-of
+  "What is on record for the customers as known on `day`, and the rules, without ids and stamps."
+  [ledger & customers]
+  (for [c customers]
+    (-> (port/knowledge ledger c (date "2026-10-01") (date day))
+        (select-keys [:changes :cancellations :discounts :prices :tax-rates :policies :roundings])
+        (update-vals #(set (map (fn [x] (dissoc x :id :recorded :recorded-by)) %))))))
+
+(deftest a-list-is-checked-as-its-facts-sent-one-by-one
+  (testing "a plan change after a cancellation ahead of it in the list is refused, as the second of two writes is"
+    (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))
+          facts [cancelled-on-20-october (pc "c1" :pro "2026-10-25")]
+          refused [:conflict (str "Refused {:fact :plan-change, :customer \"c1\", :plan :pro, :from 2026-10-25}: c1 is cancelled from 2026-10-20" final)]]
+      (is (= refused (refusal ledger day facts)))
+      (is (= [] (cancellations ledger day)) "nothing recorded")
+      (is (= [:recorded refused] (map #(refusal ledger day [%]) facts)) "as two writes")))
+  (testing "a plan change on the day a move ahead of it takes a plan change to: one natural key, refused as separate writes"
+    (let [ledger (base! (ledger-with-rules) "c1" false)
+          before (record-of ledger "c1")
+          facts [(mv "c1" "2026-10-15" "2026-10-18") (pc "c1" :basic "2026-10-18")]]
+      (is (= [:conflict "Refused {:fact :plan-change, :customer \"c1\", :plan :basic, :from 2026-10-18}: {:fact :plan-change-moved, :customer \"c1\", :from 2026-10-15, :to 2026-10-18} ahead of it in the same list names [:plan-change \"c1\" 2026-10-18] too, and one write cannot hold both; send them as separate writes"]
+             (refusal ledger day facts)))
+      (is (= before (record-of ledger "c1")) "nothing recorded")
+      (is (= [:recorded :recorded] (map #(refusal ledger day [%]) facts)) "as two writes: the moved plan change corrected")
+      (is (= [[:basic (date "2026-10-01")] [:basic (date "2026-10-18")]] (sort (map (juxt :plan :from) (customer-facts ledger "c1")))))))
+  (testing "what the facts ahead leave counts: a sign-up and a plan change; a withdrawal and a plan change after its day"
+    (let [ledger (base! (ledger-with-rules) "c1" true)]
+      (is (= :recorded (refusal ledger day [{:fact :sign-up :customer "c2" :plan :basic :from (date "2026-10-01")} (pc "c2" :pro "2026-10-10")
+                                            (withdraw "c1" "2026-10-20") (pc "c1" :basic "2026-10-25")])))
+      (is (= [#{(date "2026-10-01") (date "2026-10-10")} #{(date "2026-10-01") (date "2026-10-15") (date "2026-10-25")}]
+             (map #(set (map :from (customer-facts ledger %))) ["c2" "c1"])))
+      (is (= [] (cancellations ledger day))))))
+
+(def ^:private separate-writes
+  "Lists whose facts, sent one by one, are each recorded, but which one write cannot hold."
+  [["a plan change corrected, then moved" [(pc "c1" :basic "2026-10-15") (mv "c1" "2026-10-15" "2026-10-18")]]
+   ["a plan change moved, then one recorded on its old day" [(mv "c1" "2026-10-15" "2026-10-18") (pc "c1" :basic "2026-10-15")]]
+   ["a plan change moved, then moved again" [(mv "c1" "2026-10-15" "2026-10-18") (mv "c1" "2026-10-18" "2026-10-19")]]
+   ["a plan change corrected twice" [(pc "c1" :basic "2026-10-18") (pc "c1" :pro "2026-10-18")]]
+   ["a sign-up, then its plan corrected" [{:fact :sign-up :customer "c2" :plan :basic :from (date "2026-10-01")} (pc "c2" :pro "2026-10-01")]]
+   ["a sign-up, then moved" [{:fact :sign-up :customer "c2" :plan :basic :from (date "2026-10-01")} (mv "c2" "2026-10-01" "2026-10-03")]]
+   ["a cancellation, then withdrawn" [(withdraw "c1" "2026-10-20") (cancel "c1" "2026-10-25" :customer-request) (withdraw "c1" "2026-10-25")]]
+   ["a cancellation corrected, then withdrawn" [(cancel "c1" "2026-10-20" :policy-violation) (withdraw "c1" "2026-10-20")]]
+   ["a cancellation withdrawn, then recorded again" [(withdraw "c1" "2026-10-20") (cancel "c1" "2026-10-20" :customer-request)]]
+   ["a cancellation corrected twice" [(cancel "c1" "2026-10-20" :policy-violation) (cancel "c1" "2026-10-20" :customer-request)]]
+   ["a discount corrected twice" [(discount "c1" 10 "2026-10-01" "2026-11-01") (discount "c1" 20 "2026-10-01" "2026-11-01")]]
+   ["a price corrected twice" [(price :team "2026-11-01") (assoc (price :team "2026-11-01") :yen 3200)]]
+   ["a policy corrected twice" [{:fact :policy :plan :team :on-overpayment :refund :from (date "2026-11-01")}
+                                {:fact :policy :plan :team :on-overpayment :carry-credit :from (date "2026-11-01")}]]
+   ["a tax rate corrected twice" [{:fact :tax-rate :percent 8 :from (date "2026-11-01")} {:fact :tax-rate :percent 9 :from (date "2026-11-01")}]]
+   ["a rounding rule corrected twice" [{:fact :rounding :mode :up :tax-level :per-line :from (date "2026-11-01")}
+                                       {:fact :rounding :mode :down :tax-level :per-line :from (date "2026-11-01")}]]])
+
+(deftest a-list-one-write-cannot-hold-is-refused-as-separate-writes
+  (doseq [[label facts] separate-writes]
+    (testing label
+      (let [[one-by-one listed straight] (repeatedly 3 #(base! (ledger-with-rules) "c1" true))
+            before (record-of listed "c1" "c2")
+            [kind message] (refusal listed day facts)]
+        (is (every? #{:recorded} (map #(refusal one-by-one day [%]) facts)) "sent one by one, each is recorded")
+        (is (= :conflict kind))
+        (is (str/ends-with? message "send them as separate writes"))
+        (is (= before (record-of listed "c1" "c2")) "nothing recorded")
+        ;; why: the store alone, given the list as one write, fails unmarked or records otherwise
+        (let [thrown (try (port/record! straight (date day) facts) nil (catch Exception e e))]
+          (is (if thrown
+                (nil? (:kura/refusal (ex-data thrown)))
+                (not= (record-of one-by-one "c1" "c2") (record-of straight "c1" "c2")))))))))
+
+(deftest equal-facts-twice-in-one-list-are-one-write
+  (let [[one-by-one listed] (repeatedly 2 #(base! (ledger-with-rules) "c1" false))
+        facts [(pc "c1" :basic "2026-10-18") (pc "c1" :basic "2026-10-18") (price :team "2026-11-01") (price :team "2026-11-01")]]
+    (is (= :recorded (refusal listed day facts)))
+    (run! #(refusal one-by-one day [%]) facts)
+    (is (= (record-of one-by-one "c1") (record-of listed "c1")))))
+
+(def ^:private days (mapv #(date (str "2026-10-" %)) ["01" "10" "15" "18" "20" "25"]))
+
+(def ^:private customer-fact
+  (gen/let [kind (gen/elements [:sign-up :plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount])
+            customer (gen/frequency [[3 (gen/return "c1")] [1 (gen/return "c2")]])
+            plan (gen/elements [:basic :pro])
+            [^LocalDate from to] (gen/vector (gen/elements days) 2)
+            reason (gen/elements [:customer-request :policy-violation])
+            percent (gen/elements [10 20])]
+    (case kind
+      (:sign-up :plan-change) {:fact kind :customer customer :plan plan :from from}
+      :plan-change-moved {:fact kind :customer customer :from from :to to}
+      :cancellation {:fact kind :customer customer :from from :reason reason}
+      :cancellation-withdrawn {:fact kind :customer customer :from from}
+      :discount {:fact kind :customer customer :percent percent :from from :until (.plusMonths from 1)})))
+
+(def ^:private shared (delay (ledger-with-rules)))
+(def ^:private trial (atom 0))
+
+(defspec ^{:doc "A list of customer facts is recorded as its facts sent one by one, in order, on the same
+  day, would be, or nothing is recorded: refused as the first refused fact is, or as separate writes.
+  c1 is on record (cancelled or not), c2 is not; each trial has customers of its own in one ledger."}
+  a-list-records-what-its-facts-sent-one-by-one-would 500
+  (prop/for-all [cancelled? gen/boolean
+                 facts (gen/vector customer-fact 1 4)]
+    (let [n (swap! trial inc)
+          as (fn [side] (fn [c] (str side n "-" c)))
+          sent (fn [side] (mapv #(update % :customer (as side)) facts))
+          plain (fn [side message] (some-> message (str/replace (str side n "-") "")))
+          ledger @shared
+          customers (fn [side] (map (as side) ["c1" "c2"]))
+          _ (run! #(base! ledger ((as %) "c1") cancelled?) ["l" "s"])
+          before (apply record-of ledger (customers "l"))
+          listed (refusal ledger day (sent "l"))
+          one-by-one (some #(let [r (refusal ledger day [%])] (when (vector? r) r)) (sent "s"))]
+      (if (vector? listed)
+        (and (= before (apply record-of ledger (customers "l")))
+             (or (str/ends-with? (second listed) "send them as separate writes")
+                 (= (update one-by-one 1 (partial plain "s")) (update listed 1 (partial plain "l")))))
+        (and (nil? one-by-one)
+             (= (apply record-of ledger (customers "s")) (apply record-of ledger (customers "l"))))))))

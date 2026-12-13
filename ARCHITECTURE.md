@@ -397,6 +397,15 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   effective date; tax rate and rounding rule: effective date), and recording a fact
   whose key is on record corrects it. Moving a plan change to another day is its own
   fact, and so is withdrawing a cancellation. Accepted cost: a mistaken duplicate is taken as a correction.
+  A list (written by code; over HTTP a list holds one fact) is checked fact by fact against
+  the record as the facts ahead of it leave it, so it records what its facts sent one by
+  one would, or nothing. The adapter writes the whole list against the record before it,
+  so a fact naming a natural key an earlier fact of the list names (a move names both its
+  days) is refused (409) unless the two are equal: correcting, moving or withdrawing what
+  the same list wrote, or a withdrawal and a cancellation of one day, would fail in the
+  store or, for a plan change on a moved one's new day, store two under one key. They are
+  sent as separate writes (2026-12-13; `separate-writes` in
+  `kura.core-test` lists the cases, each checked against the store alone).
 - Wiring: Integrant, introduced in issue 15 (2026-12-11) when the second adapter
   appeared. It chooses and starts the storage from an edn file, and since issue 16 the
   HTTP server in the same system.
@@ -526,7 +535,7 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 | 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`, or a rule whose token lacks `ledger:rules`, or `ledger:backdate` for one taking effect before today; the message names the missing scope and today. A history read whose token lacks `ledger:audit`, whatever else it holds; the message names the scope, and no day. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
 | 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue, ever for a history. An unknown path. |
 | 405 | A method the path does not answer. |
-| 409 | A fact that contradicts the record, with the core's message: a sign-up or a plan change to a plan with no price in force on its first day, or a move of a plan change to a day on which its plan has none (issue 23; the message names the plan and the day); a sign-up for a customer already on record, a move of a plan change that is not on record or onto a day already taken, a plan change, or a move with either day, on or after a cancellation of the customer (a cancellation is final for its id unless withdrawn; the message says to sign the customer up again as a new customer), a cancellation dated on or before a plan change of the customer, a withdrawal of a cancellation not on record (sent again too; the message names the days on record), a withdrawal listed with a cancellation of the same customer and day (core callers only: over HTTP a list holds one fact), a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP a sign-up for a customer on record cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. An issue of a period that overlaps one already issued to the customer (the message names it), of a period with nothing to settle (a repeat too), or of an overpayment with no policy in force; nothing is recorded. Two issues of one period at once: one is 201, the other 409. `owed` or an issue for a period that needs a rule the ledger lacks: a price for a plan with a line, or a tax rate, in force on the period's first day (the message names it); since issue 23 a missing price is met only by a period that starts before the plan's price does, such as one starting before the customer's first day. |
+| 409 | A fact that contradicts the record, with the core's message: a sign-up or a plan change to a plan with no price in force on its first day, or a move of a plan change to a day on which its plan has none (issue 23; the message names the plan and the day); a sign-up for a customer already on record, a move of a plan change that is not on record or onto a day already taken, a plan change, or a move with either day, on or after a cancellation of the customer (a cancellation is final for its id unless withdrawn; the message says to sign the customer up again as a new customer), a cancellation dated on or before a plan change of the customer, a withdrawal of a cancellation not on record (sent again too; the message names the days on record), a fact naming the natural key of an earlier fact in its list, unless the two are equal (core callers only: over HTTP a list holds one fact; the message says to send them as separate writes), a cancellation dated on or before the first day of an issued period, a discount that would change an issued period. Over HTTP a sign-up for a customer on record cannot happen, since every sign-up gets a new id; a test reaches it with an id generator that repeats. An `Idempotency-Key` sent again with another plan or first day; nothing is recorded, and the message shows what was first sent. An issue of a period that overlaps one already issued to the customer (the message names it), of a period with nothing to settle (a repeat too), or of an overpayment with no policy in force; nothing is recorded. Two issues of one period at once: one is 201, the other 409. `owed` or an issue for a period that needs a rule the ledger lacks: a price for a plan with a line, or a tax rate, in force on the period's first day (the message names it); since issue 23 a missing price is met only by a period that starts before the plan's price does, such as one starting before the customer's first day. |
 | 413 | A body longer than 16384 bytes. |
 | 414 | A URI longer than Jetty takes. |
 | 500 | Anything thrown after start, an `Error` too, such as the storage going away, and an `ex-info` that is not one of the core's refusals. The message says only that the service failed; the exception and its stack trace go to stderr. |
@@ -869,7 +878,8 @@ own checks, so a plan change for a customer not on record is still 404. "In forc
 not stated a second time: the check asks `kura.core.owed/invoice` for a one-day period
 from the fact's first day and keeps only its missing-price refusal, so the rule and the
 message are the invoice's own (a missing tax rate is not this check's business). A
-price in the same list counts, wherever it stands, since the list is one write: the
+price in the same list counts, wherever it stands, since the list is one write (the one
+fact a list's order does not bind): the
 prices known before the list, with a listed price correcting one with its plan and day,
 plus the listed ones. A retry of a keyed sign-up already recorded is answered before
 the check (issue 20), so only what would be recorded is checked. `owed` and issuing
@@ -1049,8 +1059,9 @@ What the history cannot tell:
   that holds the ledger.
 - A same-day correction and a move are told apart by the attribute changed, not by the
   date. A list that both corrects and moves one plan change would give two entries, the
-  move then the correction; the store refuses such a list (two days for one attribute in
-  one transaction), so only a transaction written by hand has one
+  move then the correction; such a list is refused as separate writes (the store would
+  refuse it too: two days for one attribute in one transaction), so only a transaction
+  written by hand has one
   (`a-plan-change-corrected-and-moved-in-one-write-is-two-entries`).
 - A wrong cancellation day put right by withdrawing then cancelling shows as a
   withdrawal and a new cancellation, which is what was recorded; one recorded again
@@ -1330,17 +1341,13 @@ start and shows its earlier writes as made by no one
   schema up to date (issue 20), so a command newer than the running service changes the
   service's databases under it; the README says to run the same version. Writes of one tenant wait on
   each other; reads do not take the lock. Within one list of facts,
-  each fact is checked against what was recorded before the list, not against the
-  other facts in it, except the list's prices, which count for the price check wherever
-  they stand (issue 23); a sign-up and a plan change of the same customer in one list
-  still fail (the plan change finds no customer), and a cancellation and a plan change on
-  or after it in one list both pass (neither is on record for the other; over HTTP a
-  list holds one fact). A withdrawal and a cancellation of the same customer and day in
-  one list are refused (409) before they reach Datomic, which would refuse a datom both
-  retracted and asserted; with a cancellation of another day the list is taken, and a
-  plan change after the withdrawn cancellation in the same list is refused, the
-  cancellation being still on record for it. Not checked at all: the same key twice in one list with
-  different values (Datomic's own conflict error comes through).
+  each fact is checked against the record as the facts ahead of it leave it (`after` in
+  `core/record!`, a fold over the customer's plan changes, cancellations and discounts),
+  so a list records what its facts sent one by one would, or nothing; the list's prices
+  alone count wherever they stand. A fact naming a natural key an earlier fact of the
+  list names is refused unless equal (the correction note above), since the adapter
+  writes the whole list against the record before it. Issued periods are read from the
+  record, a list of facts issuing none.
 - Known limits from the review of issue 17, recorded in issue 18 and not fixed (the two
   about the Pro password were settled in issue 26, above):
   - On Local, `tenant-names` takes the creation lock on every request, so requests wait

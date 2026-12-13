@@ -68,12 +68,13 @@
   the customer (a cancellation is final for its id unless withdrawn), a
   cancellation dated on or before a plan change of the customer, a cancellation dated on
   or before the first day of a period already issued, which would empty that period, and a
-  discount that ends on or before its first day or would change the discount of an issued period."
-  ([ledger recorded-on f] (check-against-record ledger recorded-on f []))
-  ([ledger recorded-on {:keys [fact customer from to plan] :as f} listed-prices]
+  discount that ends on or before its first day or would change the discount of an issued period.
+  `known` is the customer's knowledge the fact meets: as recorded, or as a list's earlier facts leave it."
+  ([ledger recorded-on {:keys [customer from] :as f}]
+   (check-against-record ledger recorded-on f [] (when customer (port/knowledge ledger customer from recorded-on))))
+  ([ledger recorded-on {:keys [fact customer from to plan] :as f} listed-prices known]
   (when customer
-    (let [known (port/knowledge ledger customer from recorded-on)
-          starts (set (map :from (:changes known)))
+    (let [starts (set (map :from (:changes known)))
           ;; the prices after this list: a listed price corrects one on record with its plan and day
           prices (concat (remove (fn [p] (some #(= (select-keys % [:plan :from]) (select-keys p [:plan :from])) listed-prices))
                                  (:prices known))
@@ -146,27 +147,52 @@
       (when (= :plan-change-moved fact)
         (check-priced prices (:plan (first (filter #(= from (:from %)) (:changes known)))) to f))))))
 
+(defn- natural-keys
+  "The natural keys a fact writes or names (`port/Fact`); a move names its two days."
+  [{:keys [fact customer plan from to]}]
+  (case fact
+    (:sign-up :plan-change) [[:plan-change customer from]]
+    :plan-change-moved [[:plan-change customer from] [:plan-change customer to]]
+    (:cancellation :cancellation-withdrawn) [[:cancellation customer from]]
+    (:price :policy) [[fact plan from]]
+    [[fact customer from]]))
+
+(defn- after
+  "The customer's knowledge as the fact leaves it, in what `check-against-record` reads."
+  [known {:keys [fact from to] :as f}]
+  (let [put (fn [k v] (update known k #(conj (vec (remove (fn [x] (= from (:from x))) %)) v)))]
+    (case fact
+      (:sign-up :plan-change) (put :changes (select-keys f [:plan :from]))
+      :plan-change-moved (update known :changes (partial map #(if (= from (:from %)) (assoc % :from to) %)))
+      :cancellation (put :cancellations (select-keys f [:from :reason]))
+      :cancellation-withdrawn (update known :cancellations (partial remove #(= from (:from %))))
+      :discount (put :discounts (select-keys f [:percent :from :until])))))
+
 (defn record!
-  "Validates facts and stores them as recorded on the date, all or nothing. A fact whose
-  natural key is on record corrects it (see `port/Fact`). Refuses (:conflict) a withdrawal
-  listed with a cancellation of the same customer and :from: they are two writes."
+  "Validates facts and stores them as recorded on the date, all or nothing, as one write. A fact
+  whose natural key is on record corrects it (see `port/Fact`). Each fact is checked against the
+  record as the facts ahead of it in the list leave it, so a list records what its facts sent
+  one by one would, or nothing; only the list's prices count wherever they stand. Refuses
+  (:conflict) a fact naming a natural key an earlier fact of the list names, unless the two are
+  equal: one transaction cannot hold both, so they are separate writes."
   [ledger recorded-on facts]
   (run! check-shape facts)
-  ;; the list is one transaction, in which Datomic refuses a datom both retracted and asserted
-  (let [cancelled (set (map (juxt :customer :from) (filter #(= :cancellation (:fact %)) facts)))]
-    (when-let [f (first (filter #(and (= :cancellation-withdrawn (:fact %)) (cancelled ((juxt :customer :from) %))) facts))]
-      (refuse (str "Refused " (show f) ": a cancellation of " (:customer f) " from " (:from f)
-                   " is in the same list; send the withdrawal and the cancellation as two writes")
-              {:kura/refusal :conflict :fact f})))
   ;; the check and the write as one step: no other writer of the ledger between them (`port/alone`)
   (port/alone
    ledger
    (fn []
-     ;; shortcut: each fact is checked against what was recorded before this list, not against
-     ;; other facts in it, except the list's prices, which count wherever they stand (the list
-     ;; is one write); check in order if a caller needs, say, a sign-up and a move in one list
      (let [listed-prices (map #(dissoc % :fact) (filter #(= :price (:fact %)) facts))]
-       (run! #(check-against-record ledger recorded-on % listed-prices) facts))
+       (reduce (fn [{:keys [known named]} {:keys [customer] :as f}]
+                 (let [k (when customer (or (known customer) (port/knowledge ledger customer (:from f) recorded-on)))]
+                   (check-against-record ledger recorded-on f listed-prices k)
+                   ;; the adapter writes the whole list against the record before it
+                   (when-let [[key earlier] (some #(when-let [e (named %)] (when (not= e f) [% e])) (natural-keys f))]
+                     (refuse (str "Refused " (show f) ": " (show earlier) " ahead of it in the same list names "
+                                  (show key) " too, and one write cannot hold both; send them as separate writes")
+                             {:kura/refusal :conflict :fact f :with earlier}))
+                   {:known (cond-> known customer (assoc customer (after k f)))
+                    :named (into named (map #(vector % f)) (natural-keys f))}))
+               {:known {} :named {}} facts))
      (port/record! ledger recorded-on facts))))
 
 (defn check-month!

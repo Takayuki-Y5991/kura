@@ -549,7 +549,7 @@
 
 (deftest a-plan-change-corrected-and-moved-in-one-write-is-two-entries
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (change-plan! "2026-10-02" "c1" :pro "2026-10-15"))]
-    (testing "a list of both gives the plan change two days in one write, which the store refuses"
+    (testing "a list of both would give the plan change two days in one write: refused, to be sent as separate writes"
       (is (thrown? Exception (core/record! ledger (date "2026-10-03")
                                            [{:fact :plan-change :customer "c1" :plan :basic :from (date "2026-10-15")}
                                             {:fact :plan-change-moved :customer "c1" :from (date "2026-10-15") :to (date "2026-10-18")}])))

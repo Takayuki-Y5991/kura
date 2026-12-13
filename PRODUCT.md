@@ -726,6 +726,7 @@ author's decision.
    42.7.11 under `:pro`): the suite, a kept store across restarts, backup and restore;
    the password rule on PostgreSQL (percent-encode once; a raw `#` refused at start).
 2. Stage 2 exit 4: the whole cycle walked once on `-M:serve:pro` with the dev Hydra.
+   The history step of `docs/walkthrough.md` has not been run live yet.
    The candidates below are not in stage 2 (see "Stage 2 exit").
 3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
@@ -738,6 +739,8 @@ author's decision.
    leaves the rules out; `owed` shows only the rules as they stand.
 6. Stage 3: renewal and payment-retry workflow defined as data, resumable.
 7. Stage 3: browser view in ClojureScript sharing code with the server.
+8. `/customers//issued` (empty id) is 404 "no such path", while `/customers//owed`,
+   `/facts` and `/history` are 400 with the id rule's message. Give the empty id one answer.
 
 ## Decision record
 
@@ -983,6 +986,10 @@ author's decision.
   README, not beside the routes in ARCHITECTURE.md, since a caller looks there first; the
   full curl walk is in `docs/walkthrough.md`. Not checked after the move: how the pages
   render on GitHub.
+- A list of facts written by code is checked in order, as its facts sent one by one would
+  be (its prices still count wherever they stand); a fact naming the natural key of an
+  earlier fact in the list, unless equal, is refused (409) to be sent as a separate write
+  (2026-12-13, awaiting the author's acceptance).
 - Policies attach per pricing plan. An overpayment follows the policy of the plan
   the period was paid under.
 - Rule logic as data starts with named choices picked by data (first one: refund or

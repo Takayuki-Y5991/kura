@@ -531,8 +531,9 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   in force on its first day, or a move of a plan change to a day its plan has none; a
   cancellation that would empty a period already issued; a plan change, or either day of a
   move, on or after a cancellation, and a cancellation on or before a plan change; a
-  withdrawal of a cancellation not on record, or listed with a cancellation of the same
-  customer and day; a discount outside 1 to 100 percent, ending on or before its first day, or changing the
+  withdrawal of a cancellation not on record; in a list written by code, a fact naming
+  the natural key of an earlier fact in the list unless the two are equal (sent as
+  separate writes instead); a discount outside 1 to 100 percent, ending on or before its first day, or changing the
   discount of a period already issued; a recorded date out of order or in the future.
 
 ## Where to read next
