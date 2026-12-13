@@ -165,8 +165,7 @@ curl -s -w ' (HTTP %{http_code})\n' -H "Authorization: Bearer $reader" \
 
 ## Read a customer's history
 
-Not run live: written from the answers the tests pin, with this run's dates and id, and the
-keys reordered for reading.
+Run on 2026-12-13, the keys of each entry reordered for reading.
 
 ```sh
 # every write made about the first customer, oldest first, in the words of the writes: its

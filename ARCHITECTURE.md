@@ -16,35 +16,35 @@ See PRODUCT.md. One local user; readers of the repository are the second audienc
 
 ```mermaid
 flowchart LR
-  C[tests, demo] -->|create-tenant!, ledger-of, owed-as-known, on-record?, record!, issue!| A[kura.core]
-  N[kura.new-tenant: the operator's command, a process of its own] -->|ledger-of, create-tenant!| A
-  N -->|tenants: the store alone| S[kura.service: reads the configuration and its secrets, starts and halts the keys; -main of the service]
-  X[kura.system, in demo/: the tests' and the demo's tenants and ledger] --> S
-  H[kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout] -->|check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!, history; today and an id generator as arguments| A
-  W[HTTP client: a tenant's backend] -->|GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules, GET /customers/:id/history; Authorization: Bearer| H
-  H -->|the token, to a function given by the config; back come the tenant, the scopes and the caller| J[kura.adapter.jwt: Nimbus JOSE+JWT]
-  J -.JWKS, fetched on the first token and cached.-> I[OAuth 2.0 authorization server]
-  W -->|client credentials grant| I
-  A -->|plain maps| O[kura.core.owed]
-  A -->|Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as, history| P{{kura.port}}
-  A -->|Tenants: tenant-names, open, create!| P
-  P -.Ledger implemented by.-> M[kura.adapter.datomic: schema, readers, writes, Api, a lock per connection]
-  P -.Tenants implemented by.-> L[kura.adapter.datomic-local]
-  P -.Tenants implemented by.-> R[kura.adapter.datomic-pro]
-  L -.extends the Api of.-> M
-  R -.extends the Api of.-> M
-  L -->|client API, a database per tenant| D[(Datomic Local, in memory)]
-  R -->|peer API, a database per tenant, at the configured address| T[(Datomic Pro: transactors in Docker, on dev storage or on PostgreSQL)]
-  O -->|invoice and adjustment, with :because| A
-  F[config/local.edn, pro.edn, pro-kept.edn, pro-sql.edn, pro-sql-kept.edn, or production.edn from production.sample.edn] -.read by kura.service; Integrant starts the tenants as :kura/tenants.-> L
+  C["tests, demo"] -->|"create-tenant!, ledger-of, owed-as-known, on-record?, record!, issue!"| A["kura.core"]
+  N["kura.new-tenant: the operator's command, a process of its own"] -->|"ledger-of, create-tenant!"| A
+  N -->|"tenants: the store alone"| S["kura.service: reads the configuration and its secrets, starts and halts the keys; -main of the service"]
+  X["kura.system, in demo/: the tests' and the demo's tenants and ledger"] --> S
+  H["kura.adapter.http: Ring on Jetty, reitit, Cheshire; one JSON line per request to stdout"] -->|"check-scopes!, check-month!, check-later!, check-rule!, ledger-of, acting-as, on-record?, owed-as-known, sign-up!, record-later!, record-rule!, issue!, history; today and an id generator as arguments"| A
+  W["HTTP client: a tenant's backend"] -->|"GET /customers/:id/owed, POST /customers, POST /customers/:id/facts, POST /customers/:id/issued, POST /rules, GET /customers/:id/history; Authorization: Bearer"| H
+  H -->|"the token, to a function given by the config; back come the tenant, the scopes and the caller"| J["kura.adapter.jwt: Nimbus JOSE+JWT"]
+  J -.->|"JWKS, fetched on the first token and cached"| I["OAuth 2.0 authorization server"]
+  W -->|"client credentials grant"| I
+  A -->|"plain maps"| O["kura.core.owed"]
+  A -->|"Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as, history"| P{{"kura.port"}}
+  A -->|"Tenants: tenant-names, open, create!"| P
+  P -.->|"Ledger implemented by"| M["kura.adapter.datomic: schema, readers, writes, Api, a lock per connection"]
+  P -.->|"Tenants implemented by"| L["kura.adapter.datomic-local"]
+  P -.->|"Tenants implemented by"| R["kura.adapter.datomic-pro"]
+  L -.->|"extends the Api of"| M
+  R -.->|"extends the Api of"| M
+  L -->|"client API, a database per tenant"| D[("Datomic Local, in memory")]
+  R -->|"peer API, a database per tenant, at the configured address"| T[("Datomic Pro: transactors in Docker, on dev storage or on PostgreSQL")]
+  O -->|"invoice and adjustment, with :because"| A
+  F["config/local.edn, pro.edn, pro-kept.edn, pro-sql.edn, pro-sql-kept.edn, or production.edn from production.sample.edn"] -.->|"read by kura.service; Integrant starts the tenants as :kura/tenants"| L
   F -.-> R
-  F -.with -M:serve or -M:service, also the server; the dev tenants only with -M:serve, which has demo/ on its path.-> H
-  F -.with -M:tenant, only the tenants.-> N
-  F -.the verifier, and the tenant claim's name.-> J
-  subgraph dev [dev tooling, outside the service]
-    Y[Ory Hydra in Docker: docker/hydra.yaml] -->|token hook, with a shared key| K[kura.token-hook, in demo/]
+  F -.->|"with -M:serve or -M:service, also the server; the dev tenants only with -M:serve, which has demo/ on its path"| H
+  F -.->|"with -M:tenant, only the tenants"| N
+  F -.->|"the verifier, and the tenant claim's name"| J
+  subgraph dev ["dev tooling, outside the service"]
+    Y["Ory Hydra in Docker: docker/hydra.yaml"] -->|"token hook, with a shared key"| K["kura.token-hook, in demo/"]
   end
-  I -.in dev.-> Y
+  I -.->|"in dev"| Y
 ```
 
 A tenant is a Datomic database. `kura.core` turns a tenant's name into that tenant's

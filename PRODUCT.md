@@ -726,7 +726,6 @@ author's decision.
    42.7.11 under `:pro`): the suite, a kept store across restarts, backup and restore;
    the password rule on PostgreSQL (percent-encode once; a raw `#` refused at start).
 2. Stage 2 exit 4: the whole cycle walked once on `-M:serve:pro` with the dev Hydra.
-   The history step of `docs/walkthrough.md` has not been run live yet.
    The candidates below are not in stage 2 (see "Stage 2 exit").
 3. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
    to the month's end after a short month, as Stripe does, instead of drifting to the
