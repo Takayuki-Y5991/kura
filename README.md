@@ -186,13 +186,16 @@ choice of means, the options not taken and what a real deployment must supply, u
   sends it as a form; that is fine).
 - **A customer id.** One that is not `cus_` and a ULID is 400; a customer not on record
   is 404.
-- **A cancellation is final, unless withdrawn as a mistake.** It ends the customer's id: a
+- **A cancellation is final, unless withdrawn.** It ends the customer's id: a
   plan change, or either day of a move, dated on or after it is 409, and so is a
-  cancellation dated on or before one of the customer's plan changes. A customer who
-  returns is signed up again with `POST /customers`, under a new id; the old id keeps its
-  history. A cancellation recorded by mistake is withdrawn with
+  cancellation dated on or before one of the customer's plan changes. A cancellation
+  recorded by mistake, or one the customer takes back before any unbilled time has passed,
+  is withdrawn with
   `{"fact": "cancellation-withdrawn", "from": "<its day>"}` on the same route: from then on
   it counts for nothing and the id goes on, while the ledger as known before still has it.
+  A customer who returns after a gap is signed up again with `POST /customers`, under a new
+  id; the old id keeps its history, and linking the two is the caller's job. A withdrawal
+  would bill the gap: cancelled 20 October and back 5 December, November would be owed.
   A wrong day is put right by withdrawing it, then cancelling on the right day, as two
   writes. Who withdrew it, and when, is kept in the store but not read back by the
   service.
@@ -396,9 +399,10 @@ An explanation, read back from an issued credit (demo step 7, lines elided):
   paid under: the plan in force on its first day.
 - A cancellation, for a customer request or a policy violation (both bill the same),
   keeps the paid period whole: no refund, no credit. Periods that start on or after it
-  are not charged. It is final for the customer's id: a customer who returns is signed up
-  again, under a new id. One recorded by mistake is withdrawn, and counts for nothing from
-  then on.
+  are not charged. It is final for the customer's id unless withdrawn: one recorded by
+  mistake, or taken back with no gap, is withdrawn and counts for nothing from then on. A
+  customer who returns after a gap is signed up again, under a new id, since a withdrawal
+  would bill the gap.
 
 ## Two kinds of change
 

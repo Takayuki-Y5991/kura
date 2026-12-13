@@ -181,9 +181,10 @@ curl -i -H "Authorization: Bearer $backdater" \
 # HTTP/1.1 409 Conflict
 # {"error":"Refused {:fact :cancellation, ...}: periods from (2026-07-01 2026-08-01 ...) are already issued to ..."}
 # a cancellation is final for its id: a plan change, or either day of a move, on or after it
-# is 409, and so is a cancellation on or before a plan change; a customer who returns is
-# signed up again with POST /customers, under a new id. One recorded by mistake is withdrawn
-# by naming its day; a day with none is 409
+# is 409, and so is a cancellation on or before a plan change. One recorded by mistake, or
+# one the customer takes back with no gap, is withdrawn by naming its day; a day with none is
+# 409. A customer back after a gap is signed up again with POST /customers, under a new id:
+# a withdrawal would bill the gap
 curl -i -H "Authorization: Bearer $writer" -d "{\"fact\":\"cancellation-withdrawn\",\"from\":\"$today\"}" \
   "http://localhost:8080/customers/$id/facts"
 # HTTP/1.1 409 Conflict

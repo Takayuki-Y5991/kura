@@ -416,7 +416,7 @@
     [(mapv (juxt :plan :days) (:lines invoice)) total action]))
 (def ^:private cancelled-on-20-october {:fact :cancellation :customer "c1" :from (date "2026-10-20") :reason :customer-request})
 (def ^:private final
-  ", and a cancellation is final: a plan change, or either day of a move, is dated before it; to bill the customer again, sign them up again as a new customer")
+  ", and a cancellation is final: a plan change, or either day of a move, is dated before it; withdraw the cancellation if the customer goes on without a gap, or sign them up again as a new customer")
 
 (deftest a-plan-change-on-or-after-a-cancellation-is-refused
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic))]

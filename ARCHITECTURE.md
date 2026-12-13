@@ -348,9 +348,10 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   dated on or before its first day ends every earlier plan change; one dated inside
   the period is ignored. No refund or credit arises, there is no reversal of the charge. A
   cancellation is final for its customer id (author, 2026-12-13): a customer who returns
-  is signed up again under a new id, so the write check refuses a plan change, or a
-  move's day, on or after a cancellation, and a cancellation on or before a plan change.
-  One recorded by mistake is withdrawn (author, 2026-12-13): the later fact
+  after a gap is signed up again under a new id (linking the two ids is the caller's), so
+  the write check refuses a plan change, or a move's day, on or after a cancellation, and a
+  cancellation on or before a plan change. One recorded by mistake, or taken back with no
+  gap, is withdrawn (author, 2026-12-13; after a gap a withdrawal would bill the gap): the later fact
   `:cancellation-withdrawn {:customer :from}` names it by its natural key, as a move names
   a plan change, and is 409 when none is on that day. The adapter writes it as retractions
   of the cancellation's own three datoms (customer, effective date, reason as it stands),
@@ -1118,10 +1119,10 @@ start and shows its earlier writes as made by no one
   sign-up (`owed/invoice`), so records stored before 2026-12-13 with one read as a
   return, as they did. No new one can be recorded: such a plan change, a move with
   either day on or after a cancellation, a cancellation on or before a plan change, and
-  a sign-up for a customer already on record are refused (409); a returning customer
-  signs up again under a new id. `:sign-up` is its own fact at the port but is stored
+  a sign-up for a customer already on record are refused (409); a customer returning
+  after a gap signs up again under a new id. `:sign-up` is its own fact at the port but is stored
   as a plan change; if scheduled plan changes are added, it must become its own stored
-  fact. A mistaken cancellation is withdrawn (`:cancellation-withdrawn`), but the
+  fact. A cancellation is withdrawn (`:cancellation-withdrawn`), but the
   withdrawal itself, who made it and when, is readable only through the store's history,
   not through the service (an audit read is a candidate in PRODUCT.md).
 - The as-known date stays a required parameter of the read route, though the service

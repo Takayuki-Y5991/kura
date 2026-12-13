@@ -810,6 +810,14 @@ author's decision.
   exclusion on every read and two cancellations with one key once one is recorded again.
   Who withdrew it, and when, is stored on the retracting transaction but not readable
   through the service, by decision; an audit read is a candidate above.
+- Two ways back, decided by the author on 2026-12-13: a withdrawal also serves a customer
+  who changes their mind before any unbilled time has passed (no gap); a customer back
+  after a gap signs up again under a new id, since a withdrawal would bill the gap
+  (cancelled 20 October, back 5 December: November owed). Linking the old and new id is
+  the caller's job; Kura stores no link. Rejected for now: a "previous id" on the sign-up,
+  which changes the stored shape (add it when a caller needs it); a cancellation taking
+  effect at period end, since a cancellation stays as decided: dated the day it is made,
+  the paid period kept whole.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

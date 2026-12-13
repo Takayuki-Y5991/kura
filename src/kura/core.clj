@@ -109,7 +109,7 @@
         (when (some #(not (.isBefore ^LocalDate % cancelled)) (remove nil? [from to]))
           (refuse (str "Refused " (show f) ": " customer " is cancelled from " cancelled
                        ", and a cancellation is final: a plan change, or either day of a move, is dated before it;"
-                       " to bill the customer again, sign them up again as a new customer")
+                       " withdraw the cancellation if the customer goes on without a gap, or sign them up again as a new customer")
                   {:kura/refusal :conflict :fact f :cancelled cancelled})))
       (when (= :cancellation fact)
         (when-let [issued (seq (sort (remove #(.isBefore ^LocalDate % from)

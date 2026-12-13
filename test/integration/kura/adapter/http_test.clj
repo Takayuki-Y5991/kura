@@ -446,7 +446,8 @@
     (testing "a plan change for the cancelled id is refused"
       (is (= [409 (str "Refused {:fact :plan-change, :plan :pro, :from " today ", :customer \"" c1 "\"}: " c1
                        " is cancelled from " today ", and a cancellation is final: a plan change, or either day of a move,"
-                       " is dated before it; to bill the customer again, sign them up again as a new customer")]
+                       " is dated before it; withdraw the cancellation if the customer goes on without a gap,"
+                       " or sign them up again as a new customer")]
              (status+error (post handler writer (facts-of c1) {:fact "plan-change" :plan "pro" :from today})))))
     (testing "a sign-up makes a new id, billed in full; the old id owes nothing from today"
       (let [{:keys [status body]} (post handler writer "/customers" {:plan "pro" :from today})]

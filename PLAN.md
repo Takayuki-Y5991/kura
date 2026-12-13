@@ -126,3 +126,6 @@ Converged (2026-12-13), awaiting the author's acceptance. Not committed.
 - `clojure -M:test`: 181 tests, 2501 assertions, 0 failures, exit 0. `clojure -M:test:pro`
   on the dev transactor: 181 tests, 2540 assertions, 0 failures, exit 0 (the first Pro run
   of the previous item too). `clojure -M:demo`: output identical to HEAD's.
+- Follow-up (author, 2026-12-13), wording only: a withdrawal is also for a no-gap return,
+  a return after a gap is a new id. README, ARCHITECTURE, walkthrough, PRODUCT (one
+  decision line) and the plan-change 409 message say so; tests pin the new message.
