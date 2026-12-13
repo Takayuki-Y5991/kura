@@ -692,3 +692,7 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 `src/kura/adapter/jwt.clj`.
 
 "Kura" is a working title.
+
+## License
+
+MIT; see `LICENSE`.
