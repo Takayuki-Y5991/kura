@@ -1,7 +1,8 @@
 (ns kura.adapter.http
-  "The ledger's central question over HTTP: what a tenant's customer owes for a period, as known
-  on a date, and why. Read-only; one route, answered as JSON from `kura.core` alone, to a caller
-  whose Bearer token names that tenant."
+  "A tenant's ledger over HTTP, the tenant named by the caller's Bearer token alone: what a
+  customer owes for a period, as known on a date, and why; a sign-up under an id the service
+  makes; a later fact about a customer. Answered as JSON from `kura.core` alone; a write is
+  recorded on today in UTC."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -13,10 +14,11 @@
             [reitit.ring :as ring]
             [reitit.ring.coercion :as coercion]
             [ring.adapter.jetty :as jetty]
-            [ring.middleware.params :refer [wrap-params]])
+            [ring.middleware.params :refer [assoc-query-params]])
   (:import (java.io PrintWriter)
            (java.nio ByteBuffer)
-           (java.time LocalDate)
+           (java.security SecureRandom)
+           (java.time Clock LocalDate)
            (java.time.format DateTimeParseException)
            (org.eclipse.jetty.http HttpFields$Mutable HttpHeader HttpStatus)
            (org.eclipse.jetty.server Response Server ServerConnector)
@@ -51,86 +53,158 @@
   [errors]
   (str/join "; " (for [[k [message]] errors] (str (name k) ": " message))))
 
-(def ^:private path-params [:map [:tenant core/Tenant] [:customer-id core/Customer]])
+(def ^:private path-params [:map [:customer-id core/CustomerId]])
 
-;; what each rule says of an empty name or id
-(def ^:private empty-refused (me/humanize (m/explain path-params {:tenant "" :customer-id ""})))
+;; what the rule says of an empty id
+(def ^:private empty-refused (me/humanize (m/explain path-params {:customer-id ""})))
 
 (defn- not-found
-  "404, except for the route's path with an empty tenant or customer id: no route matches an empty
-  segment, but it is a name or id that breaks its rule, so it is 400 with the rule's message.
-  Only empty segments are judged here; any other would have matched the route."
+  "404, except for a customer route's path with an empty customer id: no route matches an empty
+  segment, but it is an id that breaks its rule, so it is 400 with the rule's message."
   [{:keys [uri]}]
-  (if-let [empty-ones (seq (for [[k id] (map vector [:tenant :customer-id]
-                                             (rest (re-matches #"/tenants/([^/]*)/customers/([^/]*)/owed" uri)))
-                                 :when (= "" id)]
-                             k))]
-    (refuse 400 (described (select-keys empty-refused empty-ones)))
+  (if (re-matches #"/customers//(owed|facts)" uri)
+    (refuse 400 (described empty-refused))
     (refuse 404 "no such path")))
 
 (defn- authenticated
-  "Middleware: a request whose Bearer token names a tenant (`tenant-of`, a function from the token
-  to the tenant or nil) goes on with that tenant as ::caller; any other is 401, before parameters
-  are read and before storage. The token is neither logged nor echoed."
-  [tenant-of]
+  "Middleware: a request whose Bearer token is good (`caller-of`, a function from the token to
+  {:tenant :scopes} or nil) goes on with that caller as ::caller; any other is 401, before
+  parameters are read and before storage. The token is neither logged nor echoed."
+  [caller-of]
   (fn [handler]
     (fn [request]
       (let [token (some->> (get-in request [:headers "authorization"]) (re-matches #"(?i)Bearer +(\S+)") second)]
-        (if-let [caller (some-> token tenant-of)]
+        (if-let [caller (some-> token caller-of)]
           (handler (assoc request ::caller caller))
           (assoc-in (refuse 401 (if token "the access token is not valid" "a Bearer access token is required"))
                     [:headers "WWW-Authenticate"] "Bearer"))))))
 
-(defn- owed [tenants {caller ::caller
-                      {{:keys [tenant customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
-  (cond
-    ;; before the tenant is looked up, with one answer, so whether that tenant exists stays unknown
-    (not (core/may-read? caller tenant)) (refuse 403 "the access token does not open this tenant's ledger")
-    ;; the period next, so a malformed request costs no storage call
-    (not (.isAfter ^LocalDate end start)) (refuse 400 (str "end " end " should be after start " start))
-    :else
-    (if-let [ledger (core/ledger-of tenants tenant)]
-      ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
-      (if (core/on-record? ledger customer-id known-on)
-        (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))
-        (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on)))
-      (refuse 404 (str "no tenant " (pr-str tenant))))))
+(defn- query-params
+  "Middleware: the query string's parameters, and only those: Ring's `wrap-params` would also read
+  a form-encoded body, as curl's -d sends, and leave nothing for `json-body`."
+  [handler]
+  (fn [request] (handler (assoc-query-params request "UTF-8"))))
+
+(def ^:private body-limit
+  "The most bytes of a request body read: a fact is a few hundred."
+  16384)
+
+(defn- json-body
+  "Middleware: the body, a JSON object of at most `body-limit` bytes, as :body-params with string
+  keys; a longer body is 413, before it is parsed, and anything else 400."
+  [handler]
+  (fn [request]
+    (let [^bytes bytes (if-let [^java.io.InputStream in (:body request)] (.readNBytes in (inc body-limit)) (byte-array 0))]
+      (if (> (alength bytes) body-limit)
+        (refuse 413 (str "the body is longer than " body-limit " bytes"))
+        (let [body (try (json/parse-string (String. bytes "UTF-8")) (catch Exception _ nil))]
+          (if (map? body)
+            (handler (assoc request :body-params body))
+            (refuse 400 "the body should be a JSON object")))))))
+
+(defn- fact-of
+  "A JSON object as a fact, the inverse of `to-json`: keys as keywords, the names under fact, plan
+  and reason as keywords, and from, to and until as dates when they read as one. The core refuses
+  whatever is still not a fact."
+  [body]
+  (into {} (for [[k v] body :let [k (keyword k)]]
+             [k (cond (not (string? v)) v
+                      (#{:fact :plan :reason} k) (keyword v)
+                      (#{:from :to :until} k) (try (LocalDate/parse v) (catch DateTimeParseException _ v))
+                      :else v)])))
+
+(def ^:private tenant? (m/validator core/Tenant))
+
+(def ^:private no-tenant
+  ;; a good token for a tenant this service does not have: the issuer's mistake, not a missing customer
+  (refuse 403 "the access token names a tenant this service does not have"))
+
+(defn- with-ledger
+  "Calls f with the caller's tenant's ledger, or answers 403 when there is none. A tenant claim
+  that breaks the name rule names none either."
+  [tenants {:keys [tenant]} f]
+  (if-let [ledger (when (tenant? tenant) (core/ledger-of tenants tenant))] (f ledger) no-tenant))
+
+(defn- owed [{:keys [tenants]} {caller ::caller
+                                {{:keys [customer-id]} :path {:keys [start end known-on]} :query} :parameters}]
+  ;; the period first, so a malformed request costs no storage call
+  (if-not (.isAfter ^LocalDate end start)
+    (refuse 400 (str "end " end " should be after start " start))
+    (with-ledger tenants caller
+      (fn [ledger]
+        ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
+        (if (core/on-record? ledger customer-id known-on)
+          (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))
+          (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on)))))))
+
+(defn- recording
+  "Records with `record` (a function of the ledger and today) when the caller's scopes allow the
+  fact today, read from the clock; else 403, before any storage call."
+  [{:keys [tenants ^Clock clock]} {{:keys [scopes] :as caller} ::caller} fact record]
+  (let [today (LocalDate/now clock)]
+    (if-let [missing (seq (core/missing-scopes scopes fact today))]
+      (refuse 403 (str "the access token lacks the scope " (str/join " and " missing) " to record this fact on " today))
+      (with-ledger tenants caller #(record % today)))))
+
+(defn- sign-up [{:keys [new-id] :as opts} {:keys [body-params] :as request}]
+  (let [details (fact-of body-params)]
+    (recording opts request (assoc details :fact :sign-up)
+               (fn [ledger today] (respond 201 {:customer-id (core/sign-up! ledger today new-id details)
+                                                :recorded-on today})))))
+
+(defn- record-fact [opts {{{:keys [customer-id]} :path} :parameters :keys [body-params] :as request}]
+  (let [fact (fact-of body-params)]
+    (recording opts request fact
+               (fn [ledger today]
+                 (core/record-later! ledger today customer-id fact)
+                 (respond 200 {:recorded-on today :fact (assoc fact :customer customer-id)})))))
+
+(def ^:private refused-as
+  "The status of each kind of refusal from the core."
+  {:invalid 400 :not-found 404 :conflict 409})
 
 (defn- errors
-  "A parameter the coercion refused, as 400 with each parameter named; a service this one depends
-  on being unavailable (an ex-info of :type :kura/unavailable, such as the token issuer's key set
-  not fetched), as 503; anything else thrown, as 500. The last two with a plain message, and the
-  stack trace on stderr."
+  "A parameter the coercion refused, as 400 with each parameter named; a refusal from the core
+  (an ex-info whose :kura/refusal is one of `refused-as`) as its status, with the core's message; a
+  service this one depends on being unavailable (an ex-info of :type :kura/unavailable, such as
+  the token issuer's key set not fetched), as 503; anything else thrown, as 500. The last two
+  with a plain message, and the stack trace on stderr."
   [handler]
   (fn [request]
     (try (handler request)
          ;; Throwable, so that not even an Error reaches the servlet container, whose page is HTML
          (catch Throwable e
-           (case (:type (ex-data e))
-             :reitit.coercion/request-coercion (refuse 400 (described (me/humanize (ex-data e))))
-             (do (.printStackTrace e (PrintWriter. ^java.io.Writer *err* true))
-                 (if (= :kura/unavailable (:type (ex-data e)))
-                   (refuse 503 "a service this one depends on is unavailable; try again later")
-                   (refuse 500 "the service failed to answer; the cause is in its error output"))))))))
+           (let [data (ex-data e)]
+             (cond
+               (= :reitit.coercion/request-coercion (:type data)) (refuse 400 (described (me/humanize data)))
+               (refused-as (:kura/refusal data)) (refuse (refused-as (:kura/refusal data)) (ex-message e))
+               :else
+               (do (.printStackTrace e (PrintWriter. ^java.io.Writer *err* true))
+                   (if (= :kura/unavailable (:type data))
+                     (refuse 503 "a service this one depends on is unavailable; try again later")
+                     (refuse 500 "the service failed to answer; the cause is in its error output")))))))))
 
 (defn handler
-  "The Ring handler answering from the tenants' ledgers, each request from the ledger of the
-  tenant its path names, if its Bearer token names that tenant: `tenant-of` takes the token and
-  gives the tenant, or nil for a token that is not good (`kura.adapter.jwt/verifier`). A name
-  that is not a `core/Tenant`, or an id that is not a `core/Customer`, is refused with 400 before
-  it reaches storage, as a malformed date is: it names no tenant or customer, whichever exist."
-  [tenants tenant-of]
+  "The Ring handler answering from the ledger of the tenant the request's Bearer token names.
+  Options: :tenants; :caller-of, which takes the token and gives {:tenant :scopes}, or nil for a
+  token that is not good (`kura.adapter.jwt/verifier`); :clock, a java.time.Clock in UTC, whose
+  today is the recorded date of every write and the day a backdated fact is before; :new-id, a function of
+  no arguments giving a new customer id. A customer id that is not a `core/CustomerId` is
+  refused with 400 before it reaches storage, as a malformed date is."
+  [{:keys [caller-of] :as opts}]
   (ring/ring-handler
    (ring/router
-    ["/tenants/:tenant/customers/:customer-id/owed"
-     {:get {:parameters {:path path-params
-                         :query [:map [:start date] [:end date] [:known-on date]]}
-            :handler #(owed tenants %)}}]
+    [["/customers" {:post {:middleware [json-body] :handler #(sign-up opts %)}}]
+     ["/customers/:customer-id/owed"
+      {:get {:parameters {:path path-params :query [:map [:start date] [:end date] [:known-on date]]}
+             :handler #(owed opts %)}}]
+     ["/customers/:customer-id/facts"
+      {:post {:parameters {:path path-params} :middleware [json-body] :handler #(record-fact opts %)}}]]
     {:data {:coercion malli/coercion
-            :middleware [errors (authenticated tenant-of) wrap-params coercion/coerce-request-middleware]}})
+            :middleware [errors (authenticated caller-of) query-params coercion/coerce-request-middleware]}})
    (ring/create-default-handler
     {:not-found not-found
-     :method-not-allowed (constantly (refuse 405 "only GET is answered"))})))
+     :method-not-allowed (constantly (refuse 405 "this method is not answered on this path"))})))
 
 (defn- json-errors
   "Jetty's error handler, for what Jetty refuses before the handler sees it, such as a path with
@@ -156,10 +230,15 @@
         (body status)))))
 
 (defmethod ig/init-key ::server
-  ;; :port 0 takes a free port; the one bound is read back as ::port, for tests; :tenant-of is the
-  ;; token verifier, `:kura.adapter.jwt/verifier` in the configuration
-  [_ {:keys [tenants tenant-of port]}]
-  (let [^Server server (jetty/run-jetty (handler tenants tenant-of) {:port port :join? false
+  ;; :port 0 takes a free port; the one bound is read back as ::port, for tests; :caller-of is the
+  ;; token verifier, `:kura.adapter.jwt/verifier` in the configuration. The service's day is UTC's,
+  ;; as the storage's is
+  [_ {:keys [tenants caller-of port]}]
+  (let [clock (Clock/systemUTC)
+        random (SecureRandom.)
+        ^Server server (jetty/run-jetty (handler {:tenants tenants :caller-of caller-of :clock clock
+                                                  :new-id #(core/new-customer-id clock random)})
+                                        {:port port :join? false
                                                            :configurator #(.setErrorHandler ^Server % (json-errors))})]
     {::server server ::port (.getLocalPort ^ServerConnector (first (.getConnectors server)))}))
 

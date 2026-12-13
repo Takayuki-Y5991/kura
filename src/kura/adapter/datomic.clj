@@ -6,7 +6,9 @@
   (:require [clojure.set :as set]
             [kura.port :as port])
   (:import (java.time LocalDate ZoneOffset)
-           (java.util Date)))
+           (java.util Date)
+           (java.util.concurrent ConcurrentHashMap)
+           (java.util.function Function)))
 
 (defprotocol Api
   "The calls where Datomic's client API, used on Datomic Local, and the peer API differ,
@@ -440,6 +442,12 @@
       [(entity db [:rounding from] [['?e :rounding/effective-from from]]
                {:rounding/mode (:mode f) :rounding/tax-level (:tax-level f) :rounding/effective-from from})])))
 
+;; shortcut: one lock per connection inside this process, so one Kura process per store; a second
+;; process slips between a check and its write. The upgrade: a transaction function that refuses a
+;; stale basis (the check's t), which holds across processes but needs Kura's code on the Pro transactor
+(defonce ^:private locks (ConcurrentHashMap.))
+(defn- lock-of [conn] (.computeIfAbsent ^ConcurrentHashMap locks conn (reify Function (apply [_ _] (Object.)))))
+
 (defrecord DatomicLedger [conn]
   port/Ledger
   (knowledge [_ customer-id period-start known-on]
@@ -460,4 +468,7 @@
     (set (map (comp ->date first)
               (q '[:find ?start :in $ ?cid
                    :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
-                 (as-known conn known-on) customer-id)))))
+                 (as-known conn known-on) customer-id))))
+  ;; both bindings hand out one connection per database (Local's client and Pro's peer cache it),
+  ;; so every ledger of one database in this process shares the lock
+  (alone [_ f] (locking (lock-of conn) (f))))

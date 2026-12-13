@@ -46,7 +46,10 @@
                                  (JWTClaimsSet/parse ^java.util.Map claims))
                  (.sign (RSASSASigner. key))))))
 
-(defn token "A good token for the tenant." [tenant] (signed (claims tenant)))
+(defn token
+  "A good token for the tenant, with the scope claim given, if any."
+  ([tenant] (signed (claims tenant)))
+  ([tenant scope] (signed (assoc (claims tenant) "scope" scope))))
 
 (defn bad-tokens
   "Tokens for the tenant that are not good, by what is wrong with each."
@@ -73,11 +76,24 @@
                                             (.sign (RSASSASigner. the-key))))
      "the tenant as a list of one" (signed (assoc good "tenant" [tenant]))}))
 
+(defn- tenant-of [token] (:tenant ((verifier) token)))
+
 (deftest a-good-token-names-its-tenant
-  (is (= "acme" ((verifier) (token "acme"))))
+  (is (= {:tenant "acme" :scopes #{}} ((verifier) (token "acme"))))
   (testing "whatever the scope, and within the clock skew of its expiry"
-    (is (= "acme" ((verifier) (signed (assoc (claims "acme") "scope" "ledger:read tenant:birch")))))
-    (is (= "acme" ((verifier) (signed (assoc (claims "acme") "exp" (- (now) 10))))))))
+    (is (= "acme" (tenant-of (signed (assoc (claims "acme") "scope" "ledger:read tenant:birch")))))
+    (is (= "acme" (tenant-of (signed (assoc (claims "acme") "exp" (- (now) 10))))))))
+
+(deftest a-good-token-grants-the-words-of-its-scope-claim
+  (doseq [[scope scopes] {"ledger:write ledger:backdate" #{"ledger:write" "ledger:backdate"}
+                          "  ledger:write  " #{"ledger:write"}
+                          "" #{}
+                          ;; Hydra's default list form, and other types, grant nothing
+                          ["ledger:write"] #{}
+                          42 #{}}]
+    (is (= {:tenant "acme" :scopes scopes} ((verifier) (signed (assoc (claims "acme") "scope" scope)))) (pr-str scope)))
+  (testing "a scope claim makes no bad token good"
+    (is (nil? ((verifier) (signed (-> (claims "acme") (assoc "scope" "ledger:write") (dissoc "tenant"))))))))
 
 (deftest a-token-that-is-not-good-names-no-tenant
   (doseq [[what bad] (bad-tokens "acme")]
@@ -88,13 +104,13 @@
     (is (nil? ((verifier) (signed (dissoc (claims "acme") "tenant")))) "missing")
     (doseq [value ["" [] ["acme"] ["acme" "birch"] 42 true {"name" "acme"} nil]]
       (is (nil? ((verifier) (signed (assoc (claims "acme") "tenant" value)))) (pr-str value))))
-  (testing "a scope naming a tenant opens nothing: scopes are not read"
+  (testing "a scope naming a tenant opens nothing: the tenant is read from its claim alone"
     (is (nil? ((verifier) (signed (-> (claims "acme") (dissoc "tenant") (assoc "scope" "tenant:acme")))))))
   (testing "the claim's name comes from the configuration, a namespaced one too"
     (let [namespaced (-> (claims "acme") (dissoc "tenant") (assoc "https://kura.example/tenant" "acme"))]
-      (is (= "acme" ((verifier "https://kura.example/tenant") (signed namespaced))))
+      (is (= "acme" (:tenant ((verifier "https://kura.example/tenant") (signed namespaced)))))
       (is (nil? ((verifier) (signed namespaced))) "and only that name")
-      (is (= "acme" ((verifier "urn:kura:tenant") (signed (assoc (claims "birch") "urn:kura:tenant" "acme"))))))))
+      (is (= "acme" (:tenant ((verifier "urn:kura:tenant") (signed (assoc (claims "birch") "urn:kura:tenant" "acme")))))))))
 
 (def key-set-down
   "A key source that cannot be read, as when the issuer is unreachable."
@@ -123,7 +139,7 @@
                                                        :jwks (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/jwks.json")}
                                                       opts)))]
     (try
-      (is (= "acme" ((verifier-with {}) (token "acme"))) "the default, 2000 ms, waits for it")
+      (is (= "acme" (:tenant ((verifier-with {}) (token "acme")))) "the default, 2000 ms, waits for it")
       (is (= {:type :kura/unavailable}
              (try ((verifier-with {:jwks-timeout-ms 100}) (token "acme")) (catch clojure.lang.ExceptionInfo e (ex-data e))))
           "100 ms does not")

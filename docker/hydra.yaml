@@ -26,6 +26,9 @@ services:
       URLS_SELF_ISSUER: http://localhost:4444/
       # Kura verifies the token itself with the JWKS, so the access token is a signed JWT
       STRATEGIES_ACCESS_TOKEN: jwt
+      # the granted scopes as one space-separated `scope` claim, which Kura reads; Hydra's default
+      # is a list under `scp` (strategies.jwt.scope_claim: list, string or both)
+      STRATEGIES_JWT_SCOPE_CLAIM: string
       # kura.token-hook (demo/) adds the tenant claim from the client's metadata; while it is
       # not running, refuses the key, or finds no tenant, Hydra issues no token
       OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:4446/token-hook

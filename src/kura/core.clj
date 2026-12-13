@@ -1,14 +1,16 @@
 (ns kura.core
   "The use cases: ask what is owed as known on a date and whether a customer is on record,
-  record facts, issue an adjustment; create a tenant and find its ledger; say whether a caller
-  may read a tenant.
+  record facts, sign a customer up under a new id, issue an adjustment; create a tenant and find
+  its ledger; say which scopes a caller lacks to record a fact today. A refusal is an ex-info
+  whose data has :kura/refusal, one of :invalid, :not-found or :conflict.
   Storage is reached only through `kura.port`."
   (:require [clojure.walk :as walk]
             [kura.core.owed :as owed]
             [kura.port :as port]
             [malli.core :as m]
             [malli.error :as me])
-  (:import (java.time LocalDate)))
+  (:import (java.time Clock LocalDate)
+           (java.util Random)))
 
 (defn owed-as-known
   "What is left to settle for the customer's period {:start :end}, as known on the date: the
@@ -38,10 +40,10 @@
       (if-let [ks (kinds kind)]
         (refuse (str "Refused " (show fact) ": " (pr-str (me/humanize explained))
                      "; a " kind " fact has exactly the keys " (pr-str ks))
-                {:fact fact :errors (me/humanize explained)})
+                {:kura/refusal :invalid :fact fact :errors (me/humanize explained)})
         (refuse (str "Unknown fact " (pr-str kind) " in " (show fact) "; a fact is a map whose :fact is one of "
                      (pr-str (keys kinds)))
-                {:fact fact})))))
+                {:kura/refusal :invalid :fact fact})))))
 
 (defn- check-against-record
   "Refuses a fact that contradicts what is on record: a sign-up on a day the customer already
@@ -57,21 +59,22 @@
         :sign-up (when (starts from)
                    (refuse (str "Refused " (show f) ": " customer " already has a plan change from " from
                                 "; to correct its plan, record a :plan-change with that date")
-                           {:fact f}))
-        (:plan-change :cancellation :discount) (when (empty? starts)
-                                                 (refuse (str "Refused " (show f) ": no customer " (pr-str customer)
-                                                              " is on record; record a :sign-up first")
-                                                         {:fact f}))
-        :plan-change-moved (cond
-                             (not (starts from))
-                             (refuse (str "Refused " (show f) ": " customer " has no plan change from " from
-                                          " to move; its plan changes start on " (show (sort starts)))
-                                     {:fact f})
-                             (starts to)
-                             (refuse (str "Refused " (show f) ": " customer " already has a plan change from " to
-                                          "; move it to a day with none")
-                                     {:fact f}))
+                           {:kura/refusal :conflict :fact f}))
+        (:plan-change :plan-change-moved :cancellation :discount)
+        (when (empty? starts)
+          (refuse (str "Refused " (show f) ": no customer " (pr-str customer) " is on record; record a :sign-up first")
+                  {:kura/refusal :not-found :fact f}))
         nil)
+      (when (= :plan-change-moved fact)
+        (cond
+          (not (starts from))
+          (refuse (str "Refused " (show f) ": " customer " has no plan change from " from
+                       " to move; its plan changes start on " (show (sort starts)))
+                  {:kura/refusal :conflict :fact f})
+          (starts to)
+          (refuse (str "Refused " (show f) ": " customer " already has a plan change from " to
+                       "; move it to a day with none")
+                  {:kura/refusal :conflict :fact f})))
       (when (= :cancellation fact)
         (when-let [issued (seq (sort (remove #(.isBefore ^LocalDate % from)
                                              (port/issued-periods ledger customer recorded-on))))]
@@ -80,12 +83,12 @@
           (refuse (str "Refused " (show f) ": periods from " (show issued) " are already issued to " customer
                        ", and a cancellation dated on or before a period's first day would empty it;"
                        " a cancellation is dated after the first day of the last issued period")
-                  {:fact f :issued issued})))
+                  {:kura/refusal :conflict :fact f :issued issued})))
       (when (= :discount fact)
         (when-not (.isAfter ^LocalDate (:until f) from)
           (refuse (str "Refused " (show f) ": :until " (:until f) " is not after :from " from
                        "; :until is the first day no longer covered")
-                  {:fact f}))
+                  {:kura/refusal :invalid :fact f}))
         ;; a new discount, or a correction of the one with the same first day
         (let [after (conj (remove #(= from (:from %)) (:discounts known)) (select-keys f [:percent :from :until]))
               applying #(select-keys (owed/discount-on % %2) [:from :percent])]
@@ -93,19 +96,21 @@
                                                 (port/issued-periods ledger customer recorded-on))))]
             (refuse (str "Refused " (show f) ": it would change the discount of periods from " (show changed)
                          ", already issued to " customer "; a discount is given only for periods not yet issued")
-                    {:fact f :issued changed})))))))
+                    {:kura/refusal :conflict :fact f :issued changed})))))))
 
 (defn record!
   "Validates facts and stores them as recorded on the date, all or nothing. A fact whose
   natural key is on record corrects it (see `port/Fact`)."
   [ledger recorded-on facts]
   (run! check-shape facts)
-  ;; shortcut: each fact is checked against what was recorded before this list, not against
-  ;; earlier facts in it; check in order if a caller needs, say, a sign-up and a move in one list
-  (run! #(check-against-record ledger recorded-on %) facts)
-  ;; shortcut: the checks run before the transaction, so a second writer could slip in between;
-  ;; move them into the transaction when stage 2 has more than one writer
-  (port/record! ledger recorded-on facts))
+  ;; the check and the write as one step: no other writer of the ledger between them (`port/alone`)
+  (port/alone
+   ledger
+   (fn []
+     ;; shortcut: each fact is checked against what was recorded before this list, not against
+     ;; earlier facts in it; check in order if a caller needs, say, a sign-up and a move in one list
+     (run! #(check-against-record ledger recorded-on %) facts)
+     (port/record! ledger recorded-on facts))))
 
 (defn issue!
   "Computes the customer's adjustment for the period {:start :end} as known on recorded-on,
@@ -113,18 +118,70 @@
   be issued. Refuses an adjustment with nothing to settle, except a period with lines and
   nothing issued yet, such as a free one: that is issued as a record of zero."
   [ledger recorded-on customer-id {:keys [start] :as period}]
-  (let [{:keys [action] {:keys [invoice issued]} :because :as adjustment}
-        (owed-as-known ledger customer-id period recorded-on)]
-    (when (and (contains? #{:none nil} action)
-               (not (and (= :none action) (seq (:lines invoice)) (empty? issued))))
-      (refuse (str "Nothing to issue: " customer-id "'s period from " start
-                   (if action
-                     (str " is settled as known on " recorded-on)
-                     " is overpaid, but no overpayment policy is in force for its plan; record a :policy first"))
-              {:customer-id customer-id :period-start start :action action}))
-    ;; shortcut: as in record!, a second writer between asking and storing goes unseen
-    (port/record-issued! ledger recorded-on customer-id start adjustment)
-    adjustment))
+  ;; asking and storing as one step, as in record!
+  (port/alone
+   ledger
+   (fn []
+     (let [{:keys [action] {:keys [invoice issued]} :because :as adjustment}
+           (owed-as-known ledger customer-id period recorded-on)]
+       (when (and (contains? #{:none nil} action)
+                  (not (and (= :none action) (seq (:lines invoice)) (empty? issued))))
+         (refuse (str "Nothing to issue: " customer-id "'s period from " start
+                      (if action
+                        (str " is settled as known on " recorded-on)
+                        " is overpaid, but no overpayment policy is in force for its plan; record a :policy first"))
+                 {:kura/refusal :conflict :customer-id customer-id :period-start start :action action}))
+       (port/record-issued! ledger recorded-on customer-id start adjustment)
+       adjustment))))
+
+(def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :discount])
+
+(defn sign-up!
+  "Signs a new customer up as recorded on today, under an id from `new-id` (a function of no
+  arguments, such as `new-customer-id` closed over a clock), and returns the id. `details` is the
+  rest of the sign-up, {:plan :from}: the id and the kind of fact are not the caller's to give."
+  [ledger today new-id details]
+  (when (or (not (map? details)) (contains? details :fact) (contains? details :customer))
+    (refuse (str "Refused " (show details) ": a sign-up is a map of exactly the keys [:plan :from];"
+                 " the customer's id is made here")
+            {:kura/refusal :invalid :details details}))
+  (let [id (new-id)]
+    (record! ledger today [(assoc details :fact :sign-up :customer id)])
+    id))
+
+(defn record-later!
+  "Records one later fact about the customer, as recorded on today: a plan change, a move of
+  one, a cancellation or a discount, a map without :customer, which is given apart. Tenant-wide
+  rules and sign-ups are not recorded here."
+  [ledger today customer fact]
+  (when-not (and (map? fact) (some #{(:fact fact)} later-kinds) (not (contains? fact :customer)))
+    (refuse (str "Refused " (show fact) ": a later fact is a map whose :fact is one of " (pr-str later-kinds)
+                 ", without :customer")
+            {:kura/refusal :invalid :fact fact}))
+  (record! ledger today [(assoc fact :customer customer)]))
+
+(defn missing-scopes
+  "The scopes a caller holding `scopes` (strings) lacks to record the fact on today, as a sorted
+  set, empty when it may: \"ledger:write\" for any fact, and \"ledger:backdate\" too for one
+  reaching a day before today, its :from or, for a move, its :to. Reads no ledger."
+  [scopes {:keys [from to]} ^LocalDate today]
+  (let [backdated (some #(and (instance? LocalDate %) (.isBefore ^LocalDate % today)) [from to])]
+    (into (sorted-set) (remove (set scopes)) (cond-> ["ledger:write"] backdated (conj "ledger:backdate")))))
+
+(def CustomerId
+  "A customer id as the service makes it and as HTTP takes it: cus_ and a ULID, 26 characters
+  of Crockford's base32, upper case, the first 0 to 7. Every one is also a `Customer`."
+  [:re {:error/message "should be cus_ followed by a ULID: 26 characters of 0-9 and A-Z without I, L, O or U, upper case"}
+   #"^cus_[0-7][0-9A-HJKMNP-TV-Z]{25}\z"])
+
+(def ^:private crockford "0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+(defn new-customer-id
+  "A new `CustomerId`: the clock's millisecond in its first 48 bits and 80 bits from `random`."
+  [^Clock clock ^Random random]
+  (let [bits (.or (.shiftLeft (BigInteger/valueOf (.millis clock)) 80) (BigInteger. 80 random))]
+    (apply str "cus_" (for [i (range 25 -1 -1)]
+                        (.charAt ^String crockford (.intValue (.and (.shiftRight bits (* 5 i)) (BigInteger/valueOf 31))))))))
 
 (def Tenant
   "A tenant's name: 2 to 32 lowercase letters, digits and hyphens, starting with a letter and not
@@ -144,13 +201,7 @@
   (when-not (tenant? tenant)
     (refuse (str "Refused tenant " (pr-str tenant) ": a tenant's name "
                  (-> Tenant second :error/message))
-            {:tenant tenant})))
-
-(defn may-read?
-  "Whether a caller whose checked credential names the tenant `caller` may read the ledger of
-  `tenant`: its own and no other. One credential, one tenant, read only; roles come with writes."
-  [caller tenant]
-  (= caller tenant))
+            {:kura/refusal :invalid :tenant tenant})))
 
 (defn ledger-of
   "The tenant's ledger, or nil when no tenant of that name exists; asking creates nothing.

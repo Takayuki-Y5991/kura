@@ -1,9 +1,10 @@
 (ns kura.adapter.http-test
-  "The central question over HTTP, asked of the story of `kura.slice-test` and answered with its
-  hand-computed figures: through the Ring handler, and through a real socket. Two tenants
-  with a customer c1 each get their own figures; a tenant is found, never created, by asking.
-  Every request but the refused ones carries a token for the tenant it asks, signed by the key
-  of `kura.adapter.jwt-test`; the refusals of a missing, bad or other tenant's token are below."
+  "A tenant's ledger over HTTP, asked of the story of `kura.slice-test` and answered with its
+  hand-computed figures: through the Ring handler, and through a real socket. Two tenants with
+  the same customer id each get their own figures; the tenant is the token's alone, and is found,
+  never created, by asking. Every request but the refused ones carries a token for birch, signed
+  by the key of `kura.adapter.jwt-test`, with the scopes its test needs. Writes are recorded on
+  today by a fixed clock: 20 November 2026, in UTC."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -18,31 +19,58 @@
             [kura.slice-test :refer [date issued-10-nov issued-31-oct]]
             [kura.system :as system])
   (:import (java.net ConnectException URI)
-           (java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers)))
+           (java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers)
+           (java.security SecureRandom)
+           (java.time Clock Instant LocalDate ZoneOffset)))
+
+(def ^:private c1
+  "The customer of the stories here, in the form the service makes."
+  "cus_01JF3QA5K9D7G2H4B6C8E0S1TZ")
 
 (defn- story
   "A new store whose tenant birch holds S1 of `kura.slice-test` (`demo/short-story`): c1 on Basic
   from 1 October, moved to Pro from 15 October on 10 November."
   []
-  (doto (system/tenants) (-> (core/create-tenant! "birch") demo/short-story)))
+  (let [tenants (system/tenants)]
+    (binding [demo/customer c1] (demo/short-story (core/create-tenant! tenants "birch")))
+    tenants))
+
+(defn- with-acme
+  "The tenants, with acme added, holding the demo's story for a customer of the same id as birch's."
+  [tenants]
+  (binding [demo/customer c1] (demo/story (core/create-tenant! tenants "acme")))
+  tenants)
+
+(def ^:private today "2026-11-20")
+(defn- clock-at [instant] (Clock/fixed (Instant/parse instant) ZoneOffset/UTC))
+(def ^:private fixed-clock (clock-at "2026-11-20T12:00:00Z"))
 
 (defn- read-json [s] (json/parse-string s true))
 ;; the expected figures as they come back through JSON: keywords as strings
 (defn- as-json [x] (read-json (json/generate-string x)))
 
-(defn- handler-of [tenants] (http/handler tenants (jwt-test/verifier)))
+(defn- handler-of
+  ([tenants] (handler-of tenants {}))
+  ([tenants opts]
+   (http/handler (merge {:tenants tenants :caller-of (jwt-test/verifier) :clock fixed-clock
+                         :new-id #(core/new-customer-id fixed-clock (SecureRandom.))}
+                        opts))))
 
 (defn- answer [handler request] (update (handler request) :body read-json))
 (defn- request
-  "The GET of the route for the tenant and customer, with the token as Bearer, if any."
-  [token tenant customer query]
-  {:request-method :get :uri (str "/tenants/" tenant "/customers/" customer "/owed") :query-string query
+  "The GET of the owed route for the customer, with the token as Bearer, if any."
+  [token customer query]
+  {:request-method :get :uri (str "/customers/" customer "/owed") :query-string query
    :headers (if token {"authorization" (str "Bearer " token)} {})})
 (defn- ask
-  "Asks with a token for the tenant asked, or with the token given."
-  ([handler customer query] (ask handler "birch" customer query))
-  ([handler tenant customer query] (ask handler (jwt-test/token tenant) tenant customer query))
-  ([handler token tenant customer query] (answer handler (request token tenant customer query))))
+  "Asks with a token for birch, or with the token given."
+  ([handler customer query] (ask handler (jwt-test/token "birch") customer query))
+  ([handler token customer query] (answer handler (request token customer query))))
+(defn- status+error [response] ((juxt :status (comp :error :body)) response))
+(defn- body-of
+  "A body as Ring gives it: a stream of the map as JSON, or of a string as it is."
+  [body]
+  (java.io.ByteArrayInputStream. (.getBytes ^String (if (string? body) body (json/generate-string body)) "UTF-8")))
 
 (def ^:private october-on-10-nov "start=2026-10-01&end=2026-11-01&known-on=2026-11-10")
 
@@ -52,7 +80,7 @@
   (let [handler (handler-of (story))
         october "start=2026-10-01&end=2026-11-01&known-on="]
     (testing "as known on 10 November, Basic 14 days (1400) + Pro 17 days (3400) + tax 480 = 5280"
-      (let [{:keys [status headers body]} (ask handler "c1" (str october "2026-11-10"))]
+      (let [{:keys [status headers body]} (ask handler c1 (str october "2026-11-10"))]
         (is (= 200 status))
         (is (= "application/json" (headers "Content-Type")))
         (is (= (as-json issued-10-nov) (figures (get-in body [:because :invoice]))))
@@ -64,28 +92,34 @@
           (is (= {:percent 10 :from "2026-01-01" :recorded "2026-09-01"}
                  (get-in body [:because :invoice :because :tax-rate]))))))
     (testing "the earlier as-known date gives the earlier answer: a full month of Basic, 3410"
-      (let [{:keys [status body]} (ask handler "c1" (str october "2026-10-31"))]
+      (let [{:keys [status body]} (ask handler c1 (str october "2026-10-31"))]
         (is (= 200 status))
         (is (= (as-json issued-31-oct) (figures (get-in body [:because :invoice]))))
-        (is (= 3410 (:total body)))))))
+        (is (= 3410 (:total body)))))
+    (testing "reading needs no scope"
+      (is (= 200 (:status (ask handler (jwt-test/token "birch" "") c1 october-on-10-nov)))))))
+
+(def ^:private nobody "cus_01JF3QZZZZZZZZZZZZZZZZZZZZ")
 
 (deftest a-request-it-cannot-read-is-refused-with-the-parameter-named
   (let [handler (handler-of (story))
-        refused (fn [customer query] ((juxt :status (comp :error :body)) (ask handler customer query)))]
-    (is (= [400 "start: missing required key"] (refused "c1" "end=2026-11-01&known-on=2026-11-10")))
+        refused (fn [customer query] (status+error (ask handler customer query)))]
+    (is (= [400 "start: missing required key"] (refused c1 "end=2026-11-01&known-on=2026-11-10")))
     (is (= [400 "known-on: should be a date like 2026-10-01"]
-           (refused "c1" "start=2026-10-01&end=2026-11-01&known-on=2026-13-01")))
+           (refused c1 "start=2026-10-01&end=2026-11-01&known-on=2026-13-01")))
     (is (= [400 "end 2026-10-01 should be after start 2026-10-01"]
-           (refused "c1" "start=2026-10-01&end=2026-10-01&known-on=2026-11-10")))
+           (refused c1 "start=2026-10-01&end=2026-10-01&known-on=2026-11-10")))
     (testing "a customer not on record, or not yet on record on the as-known date"
-      (is (= [404 "no customer \"nobody\" is on record as known on 2026-11-10"]
-             (refused "nobody" "start=2026-10-01&end=2026-11-01&known-on=2026-11-10")))
-      (is (= [404 "no customer \"c1\" is on record as known on 2026-09-30"]
-             (refused "c1" "start=2026-10-01&end=2026-11-01&known-on=2026-09-30"))))
-    (testing "an unknown path, and a write"
-      (is (= [404 "no such path"] ((juxt :status (comp :error :body)) (answer handler {:request-method :get :uri "/customers"}))))
-      (is (= [405 "only GET is answered"]
-             ((juxt :status (comp :error :body)) (answer handler {:request-method :post :uri "/tenants/birch/customers/c1/owed"})))))))
+      (is (= [404 (str "no customer \"" nobody "\" is on record as known on 2026-11-10")]
+             (refused nobody october-on-10-nov)))
+      (is (= [404 (str "no customer \"" c1 "\" is on record as known on 2026-09-30")]
+             (refused c1 "start=2026-10-01&end=2026-11-01&known-on=2026-09-30"))))
+    (testing "an unknown path, and a method a path does not answer"
+      (is (= [404 "no such path"] (status+error (answer handler {:request-method :get :uri "/tenants/birch/customers/c1/owed"}))))
+      (doseq [[method uri] [[:post (str "/customers/" c1 "/owed")] [:get "/customers"] [:get (str "/customers/" c1 "/facts")]
+                            [:delete "/customers"]]]
+        (is (= [405 "this method is not answered on this path"] (status+error (answer handler {:request-method method :uri uri})))
+            (str method " " uri))))))
 
 (deftest a-failure-after-start-is-answered-500-without-its-cause
   ;; a peer's message can carry the database URI, password included: it must stay on stderr
@@ -93,31 +127,34 @@
         gone (reify port/Tenants (tenant-names [_] #{"birch"}) (open [_ _] ledger))
         printed (java.io.StringWriter.)
         {:keys [status body]} (binding [*err* printed]
-                                (ask (handler-of gone) "c1" "start=2026-10-01&end=2026-11-01&known-on=2026-11-10"))]
+                                (ask (handler-of gone) c1 "start=2026-10-01&end=2026-11-01&known-on=2026-11-10"))]
     (is (= 500 status))
     (is (= {:error "the service failed to answer; the cause is in its error output"} body))
     (is (str/includes? (str printed) "IllegalStateException: storage at datomic:dev://localhost:4334/") "the cause, on stderr")
     (is (str/includes? (str printed) "\tat ") "with its stack trace"))
+  (testing "an ex-info from elsewhere is a failure, whatever its data: only the core's refusals have a status"
+    (let [foreign (reify port/Tenants (tenant-names [_] (throw (ex-info "conflict in a library" {:kind :conflict :type :conflict}))))]
+      (is (= 500 (binding [*err* (java.io.StringWriter.)] (:status (ask (handler-of foreign) c1 october-on-10-nov)))))))
   (testing "an Error too, which would otherwise reach the servlet container and its HTML page"
     (let [broken (reify port/Tenants (tenant-names [_] (throw (AssertionError. "broken"))))]
       (is (= [500 "the service failed to answer; the cause is in its error output"]
              (binding [*err* (java.io.StringWriter.)]
-               ((juxt :status (comp :error :body)) (ask (handler-of broken) "c1" october-on-10-nov))))))))
+               (status+error (ask (handler-of broken) c1 october-on-10-nov))))))))
 
 (deftest a-ratio-is-never-written-as-a-decimal
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"A ratio reached the JSON writer: 1/3"
                         (#'http/to-json {:because {:amount 1/3}}))))
 
+(defn- server [tenants] (ig/init {::http/server {:tenants tenants :caller-of (jwt-test/verifier) :port 0}}))
+
 (deftest the-server-answers-on-a-socket-and-frees-it-when-halted
-  (let [system (ig/init {::http/server {:tenants (story) :tenant-of (jwt-test/verifier) :port 0}})
+  (let [system (server (story))
         port (::http/port (::http/server system))
         client (HttpClient/newHttpClient)
-        get! #(.send client (cond-> (HttpRequest/newBuilder
-                                     (URI. (str "http://localhost:" port "/tenants/birch/customers/c1/owed"
-                                                "?start=2026-10-01&end=2026-11-01&known-on=2026-10-31")))
-                              % (.header "Authorization" (str "Bearer " %))
-                              true .build)
-                     (HttpResponse$BodyHandlers/ofString))]
+        send! #(.send client (cond-> %2 %1 (.header "Authorization" (str "Bearer " %1)) true .build)
+                      (HttpResponse$BodyHandlers/ofString))
+        get! #(send! % (HttpRequest/newBuilder (URI. (str "http://localhost:" port "/customers/" c1 "/owed"
+                                                          "?start=2026-10-01&end=2026-11-01&known-on=2026-10-31"))))]
     (try
       (let [response (get! (jwt-test/token "birch"))]
         (is (= 200 (.statusCode response)))
@@ -127,6 +164,15 @@
           (is (= 401 (.statusCode response)))
           (is (= "Bearer" (.orElse (.firstValue (.headers response) "WWW-Authenticate") nil)))
           (is (= {:error "a Bearer access token is required"} (read-json (.body response))))))
+      (testing "a sign-up on the server's own clock, today in UTC, under a new id"
+        (let [today (str (LocalDate/now ZoneOffset/UTC))
+              response (send! (jwt-test/token "birch" "ledger:write")
+                              (.POST (HttpRequest/newBuilder (URI. (str "http://localhost:" port "/customers")))
+                                     (HttpRequest$BodyPublishers/ofString (json/generate-string {:plan "basic" :from today}))))
+              body (read-json (.body response))]
+          (is (= 201 (.statusCode response)))
+          (is (re-matches #"cus_[0-9A-Z]{26}" (:customer-id body)))
+          (is (= today (:recorded-on body)))))
       (finally (ig/halt! system)))
     (is (thrown? ConnectException (get! nil)))))
 
@@ -145,29 +191,27 @@
 
 (deftest what-jetty-refuses-itself-is-answered-in-the-same-json-shape
   ;; only a socket shows these: Jetty refuses them before the handler, which the tests above call
-  (let [system (ig/init {::http/server {:tenants (story) :tenant-of (jwt-test/verifier) :port 0}})
+  (let [system (server (story))
         port (::http/port (::http/server system))
         malformed {:error "the request is malformed, such as a path with an encoded slash, a control character, or an empty or dot segment"}]
     (try
-      (doseq [path ["/tenants/a%2Fb/customers/c1/owed" "/tenants/birch%0A/customers/c1/owed"
-                    "/tenants/birch%00/customers/c1/owed" "/tenants/birch/customers/%2E%2E/owed"
-                    "/tenants/birch/customers//owed" "/tenants//customers/c1/owed"]]
+      (doseq [path ["/customers/a%2Fb/owed" "/customers/c1%0A/owed" "/customers/c1%00/owed"
+                    "/customers/%2E%2E/owed" "/customers//owed"]]
         (is (= [400 "application/json" malformed] (raw port (str "GET " path "?" october-on-10-nov " HTTP/1.1"))) path))
       (testing "with no part of the request in the answer"
         (is (= [414 "application/json" {:error "the URI is too long"}]
-               (raw port (str "GET /tenants/" (apply str (repeat 20000 "a")) "/customers/c1/owed HTTP/1.1")))))
+               (raw port (str "GET /customers/" (apply str (repeat 20000 "a")) "/owed HTTP/1.1")))))
       (testing "for any method, and for a request Jetty cannot parse at all"
-        (is (= [400 "application/json" malformed] (raw port "PUT /tenants/a%2Fb/customers/c1/owed HTTP/1.1")))
-        (is (= [400 "application/json" malformed] (raw port "GET /tenants HTTP/1.1\r\nBad Header"))))
+        (is (= [400 "application/json" malformed] (raw port "PUT /customers/a%2Fb/owed HTTP/1.1")))
+        (is (= [400 "application/json" malformed] (raw port "GET /customers HTTP/1.1\r\nBad Header"))))
       (testing "a literal dot segment reaches the handler, and no route"
         (is (= [404 "application/json" {:error "no such path"}]
-               (raw port (str "GET /tenants/birch/customers/../customers/c1/owed?" october-on-10-nov " HTTP/1.1")))))
+               (raw port (str "GET /customers/../customers/" c1 "/owed?" october-on-10-nov " HTTP/1.1")))))
       (finally (ig/halt! system)))))
 
 (deftest two-tenants-each-answer-from-their-own-ledger
-  (let [tenants (doto (story) (-> (core/create-tenant! "acme") demo/story))
-        handler (handler-of tenants)
-        asked (fn [tenant] (:body (ask handler tenant "c1" october-on-10-nov)))]
+  (let [handler (handler-of (with-acme (story)))
+        asked (fn [tenant] (:body (ask handler (jwt-test/token tenant) c1 october-on-10-nov)))]
     (testing "birch's c1, S1: Basic 14 days (1400) + Pro 17 days (3400) + tax 480 = 5280, none issued"
       (is (= {:total 5280 :action "charge" :due 5280} (select-keys (asked "birch") [:total :action :due])))
       (is (= 5280 (get-in (asked "birch") [:because :invoice :total]))))
@@ -178,39 +222,35 @@
       (is (= [["made" 2626 "2026-09-13"] ["used" 2626 "2026-10-01"]]
              (map (juxt :kind :amount :recorded) (get-in (asked "acme") [:because :credits])))))))
 
-(deftest a-tenant-is-found-never-created-by-asking
+(defn- counting
+  "The tenants, counting every call to storage into the atom."
+  [tenants asked]
+  (reify port/Tenants
+    (tenant-names [_] (swap! asked inc) (port/tenant-names tenants))
+    (open [_ tenant] (swap! asked inc) (port/open tenants tenant))))
+
+(deftest a-good-token-for-a-tenant-not-here-is-403-and-creates-none
   (let [tenants (story)
         handler (handler-of tenants)
-        refused (fn [tenant] ((juxt :status (comp :error :body)) (ask handler tenant "c1" october-on-10-nov)))]
-    (testing "an unknown tenant is 404, and asking adds no database"
-      (is (= [404 "no tenant \"ghost\""] (refused "ghost")))
+        refused [403 "the access token names a tenant this service does not have"]]
+    (testing "for a read and for a write, the same answer"
+      (is (= refused (status+error (ask handler (jwt-test/token "ghost") c1 october-on-10-nov))))
+      (is (= refused (status+error (answer handler {:request-method :post :uri "/customers"
+                                                    :headers {"authorization" (str "Bearer " (jwt-test/token "ghost" "ledger:write"))}
+                                                    :body (body-of {:plan "basic" :from today})})))))
+    (testing "a tenant claim that breaks the name rule names no tenant either, and reaches no storage"
+      (let [asked (atom 0)]
+        (doseq [claim ["Birch" "a" "birch\n" "x?password=y"]]
+          (is (= refused (status+error (ask (handler-of (counting tenants asked)) (jwt-test/token claim) c1 october-on-10-nov)))
+              claim))
+        (is (zero? @asked))))
+    (is (= #{"birch"} (port/tenant-names tenants)) "asking adds no database")
+    (testing "and through the core, which every caller passes, a name that breaks the rule is refused"
+      (doseq [bad ["acme\n" "" nil "a/b" "x?password=y" ".." "birch\u0000" "аcme" "ACME" :acme
+                   (apply str (repeat 33 "a"))]]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Refused tenant" (core/ledger-of tenants bad)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Refused tenant" (core/create-tenant! tenants bad))))
       (is (= #{"birch"} (port/tenant-names tenants))))
-    (testing "a name that is not a tenant name is 400, before it reaches storage"
-      (doseq [bad ["Acme" "1acme" "-acme" "acme-" "a" (apply str (repeat 33 "a")) (apply str (repeat 1000 "a"))
-                   "ac_me" "a.b" "BIRCH" ".." "%2E%2E"
-                   ;; percent-encoded: a slash, a question mark, a newline, a NUL; Jetty refuses all
-                   ;; but the question mark with its own 400 page, so the handler holds without it
-                   "a%2Fb" "birch%3Fx" "birch%0A" "birch%00"
-                   ;; look-alikes: a Cyrillic a, a fullwidth a
-                   "%D0%B0cme" "%EF%BD%81cme"]]
-        (is (= [400 (str "tenant: " (-> core/Tenant second :error/message))] (refused bad)) bad))
-      (testing "an encoded slash stays inside the segment, so the route is the same and the name is refused"
-        (is (= 400 (first (refused "x%2F..%2Fbirch")))))
-      (testing "the name is checked after decoding: birch with an encoded b is birch"
-        (is (= 200 (:status (ask handler (jwt-test/token "birch") "%62irch" "c1" october-on-10-nov)))))
-      (testing "and through the core, which every caller passes, a trailing newline too"
-        (doseq [bad ["acme\n" "" nil "a/b" "x?password=y" ".." "birch\u0000" "\u0430cme" "ACME" :acme
-                     (apply str (repeat 33 "a"))]]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Refused tenant" (core/ledger-of tenants bad)))
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Refused tenant" (core/create-tenant! tenants bad)))))
-      (is (= #{"birch"} (port/tenant-names tenants))))
-    (testing "an empty name too, though its segment matches no route, and with an empty id, both"
-      (is (= [400 (str "tenant: " (-> core/Tenant second :error/message))] (refused "")))
-      (is (= [400 (str "tenant: " (-> core/Tenant second :error/message) "; customer-id: "
-                       (-> core/Customer second :error/message))]
-             ((juxt :status (comp :error :body)) (ask handler "" "" october-on-10-nov))))
-      (testing "but not a path of another shape"
-        (is (= [404 "no such path"] ((juxt :status (comp :error :body)) (answer handler {:request-method :get :uri "/tenants//customers//owed/x"}))))))
     (testing "the longest and shortest names pass"
       (is (nil? (core/ledger-of tenants (apply str "a" (repeat 31 "b")))))
       (is (nil? (core/ledger-of tenants "ab"))))))
@@ -219,47 +259,37 @@
   (let [tenants (story)
         again (core/create-tenant! tenants "birch")]
     (is (= #{"birch"} (port/tenant-names tenants)))
-    (is (= 5280 (:total (core/owed-as-known again "c1" {:start (date "2026-10-01") :end (date "2026-11-01")}
+    (is (= 5280 (:total (core/owed-as-known again c1 {:start (date "2026-10-01") :end (date "2026-11-01")}
                                             (date "2026-11-10")))))))
 
-(deftest a-customer-id-that-breaks-the-rule-is-refused
+(deftest a-customer-id-is-cus-and-a-ulid-on-every-route
   (let [handler (handler-of (story))
+        token (jwt-test/token "birch" "ledger:write ledger:backdate")
         encode #(str/replace (java.net.URLEncoder/encode ^String % "UTF-8") "+" "%20")
-        refused (fn [customer] ((juxt :status (comp :error :body)) (ask handler (encode customer) october-on-10-nov)))]
-    (testing "with 400, before it reaches storage, the hostile-looking ones too"
-      (doseq [customer (concat (remove empty? core-test/bad-ids)
-                               ["c1\"" "\"] [?e :customer/id ?cid] [(ground \"c1\") ?cid" "?x" "_" "[:find ?e :where [?e]]"
-                                "c1' OR '1'='1" "#=(java.lang.System/exit 0)"])]
-        (is (= [400 (str "customer-id: " (-> core/Customer second :error/message))] (refused customer)) customer)))
+        message (str "customer-id: " (-> core/CustomerId second :error/message))
+        refused (fn [customer]
+                  [(status+error (ask handler (encode customer) october-on-10-nov))
+                   (status+error (answer handler {:request-method :post :uri (str "/customers/" (encode customer) "/facts")
+                                                  :headers {"authorization" (str "Bearer " token)}
+                                                  :body (body-of {:fact "cancellation" :from today :reason "customer-request"})}))])]
+    (testing "with 400, before it reaches storage: ids the core takes, lower case, I L O U, a first digit over 7"
+      (doseq [customer (concat (remove empty? core-test/bad-ids) (remove #(re-matches (last core/CustomerId) %) core-test/good-ids)
+                               ["cus_01jf3qa5k9d7g2h4b6c8e0s1tz" "cus_01JF3QA5K9D7G2H4B6C8E0S1TI" "cus_81JF3QA5K9D7G2H4B6C8E0S1TZ"
+                                "cus_01JF3QA5K9D7G2H4B6C8E0S1T" "cus_01JF3QA5K9D7G2H4B6C8E0S1TZZ" "CUS_01JF3QA5K9D7G2H4B6C8E0S1TZ"
+                                "cus_01JF3QA5K9D7G2H4B6C8E0S1TZ\n" "\"] [?e :customer/id ?cid]" "#=(java.lang.System/exit 0)"])]
+        (is (= [[400 message] [400 message]] (refused customer)) customer)))
     (testing "an empty id too, though its segment matches no route"
-      (is (= [400 (str "customer-id: " (-> core/Customer second :error/message))] (refused ""))))
-    (testing "every good id is only a customer not on record"
-      (doseq [customer core-test/good-ids :when (not= "c1" customer)]
-        (is (= 404 (first (refused customer))) customer)))))
-
-(deftest a-hostile-customer-id-is-only-a-value
-  ;; the customer id reaches Datomic only as a query input, never as part of a query; these
-  ;; follow the rule, so they reach it
-  (let [handler (handler-of (story))]
-    (doseq [customer ["OR-1.1_--" "c1.." "find.where" "nil"]]
-      (is (= [404 (str "no customer " (pr-str customer) " is on record as known on 2026-11-10")]
-             ((juxt :status (comp :error :body)) (ask handler customer october-on-10-nov)))
-          customer))))
+      (is (= [[400 message] [400 message]] (refused ""))))
+    (testing "an id of the form, not on record, is only a customer not on record"
+      (is (= 404 (ffirst (refused nobody)))))))
 
 (deftest a-malformed-period-costs-no-storage-call
   (let [asked (atom 0)
         counting (reify port/Tenants (tenant-names [_] (swap! asked inc) #{"birch"}) (open [_ _] (swap! asked inc) nil))]
-    (is (= 400 (:status (ask (handler-of counting) "c1" "start=2026-10-01&end=2026-10-01&known-on=2026-11-10"))))
+    (is (= 400 (:status (ask (handler-of counting) c1 "start=2026-10-01&end=2026-10-01&known-on=2026-11-10"))))
     (is (zero? @asked))))
 
-;; issue 18: who may read which tenant
-
-(defn- counting
-  "The tenants, counting every call to storage into the atom."
-  [tenants asked]
-  (reify port/Tenants
-    (tenant-names [_] (swap! asked inc) (port/tenant-names tenants))
-    (open [_ tenant] (swap! asked inc) (port/open tenants tenant))))
+;; issue 18: who sent the request
 
 (deftest a-request-without-a-token-is-401-and-costs-no-storage-call
   (let [asked (atom 0)
@@ -267,11 +297,12 @@
         required {:status 401 :headers {"Content-Type" "application/json" "WWW-Authenticate" "Bearer"}
                   :body {:error "a Bearer access token is required"}}]
     (doseq [authorization [nil "" "Bearer" "Bearer " "Basic YWNtZTpzZWNyZXQ=" (jwt-test/token "birch")]]
-      (is (= required (answer handler (cond-> (request nil "birch" "c1" october-on-10-nov)
+      (is (= required (answer handler (cond-> (request nil c1 october-on-10-nov)
                                         authorization (assoc-in [:headers "authorization"] authorization))))
           (pr-str authorization)))
-    (testing "before the parameters are read: a malformed request without a token is 401 too"
-      (is (= 401 (:status (ask handler nil "Birch" "c 1" "start=x")))))
+    (testing "before the parameters are read: a malformed request without a token is 401 too, a write too"
+      (is (= 401 (:status (ask handler nil "c 1" "start=x"))))
+      (is (= 401 (:status (answer handler {:request-method :post :uri "/customers" :body (body-of "not json")})))))
     (is (zero? @asked))))
 
 (deftest a-token-that-is-not-good-is-401-says-not-why-and-is-never-printed
@@ -279,7 +310,7 @@
         handler (handler-of (counting (story) asked))]
     (doseq [[what token] (jwt-test/bad-tokens "birch")]
       (let [out (java.io.StringWriter.)
-            response (binding [*out* out *err* out] (handler (request token "birch" "c1" october-on-10-nov)))]
+            response (binding [*out* out *err* out] (handler (request token c1 october-on-10-nov)))]
         (is (= {:status 401 :headers {"Content-Type" "application/json" "WWW-Authenticate" "Bearer"}
                 :body "{\"error\":\"the access token is not valid\"}"}
                response)
@@ -287,40 +318,21 @@
         (is (= "" (str out)) (str what ": nothing printed, so no token in a log"))))
     (is (zero? @asked))
     (testing "the bearer scheme is case-insensitive, and a token naming no tenant or two is not good"
-      (is (= 200 (:status (handler (assoc-in (request nil "birch" "c1" october-on-10-nov)
+      (is (= 200 (:status (handler (assoc-in (request nil c1 october-on-10-nov)
                                              [:headers "authorization"] (str "bearer " (jwt-test/token "birch")))))))
       (doseq [tenant ["" ["birch" "acme"]]]
         (is (= 401 (:status (ask handler (jwt-test/signed (assoc (jwt-test/claims "birch") "tenant" tenant))
-                                 "birch" "c1" october-on-10-nov)))
+                                 c1 october-on-10-nov)))
             (pr-str tenant))))))
-
-(deftest another-tenant-is-403-the-same-whether-it-exists-or-not
-  (let [tenants (doto (story) (-> (core/create-tenant! "acme") demo/story))
-        asked (atom 0)
-        handler (handler-of (counting tenants asked))
-        as-birch (fn [tenant customer] (handler (request (jwt-test/token "birch") tenant customer october-on-10-nov)))
-        refused {:status 403 :headers {"Content-Type" "application/json"}
-                 :body "{\"error\":\"the access token does not open this tenant's ledger\"}"}]
-    (testing "acme exists and has a c1; ghost does not exist: the answers are byte for byte the same"
-      (is (= refused (as-birch "acme" "c1")))
-      (is (= refused (as-birch "ghost" "c1")))
-      (is (= refused (as-birch "acme" "nobody")))
-      (testing "a name that breaks the rule names no tenant: 400, whatever the token"
-        (is (= 400 (:status (as-birch "acme-" "c1"))))))
-    (testing "before the tenant is looked up"
-      (is (zero? @asked)))
-    (testing "and the token's own tenant still answers"
-      (is (= 200 (:status (as-birch "birch" "c1"))))
-      (is (= 200 (:status (handler (request (jwt-test/token "acme") "acme" "c1" october-on-10-nov))))))))
 
 (deftest an-issuer-whose-key-set-cannot-be-fetched-is-503
   (let [asked (atom 0)
-        handler (http/handler (counting (story) asked)
-                              (jwt/verifier {:issuer jwt-test/issuer :audience jwt-test/audience :jwks jwt-test/key-set-down
-                                             :tenant-claim "tenant"}))
+        handler (http/handler {:tenants (counting (story) asked)
+                               :caller-of (jwt/verifier {:issuer jwt-test/issuer :audience jwt-test/audience
+                                                         :jwks jwt-test/key-set-down :tenant-claim "tenant"})})
         token (jwt-test/token "birch")
         err (java.io.StringWriter.)
-        response (binding [*err* err] (handler (request token "birch" "c1" october-on-10-nov)))]
+        response (binding [*err* err] (handler (request token c1 october-on-10-nov)))]
     (is (= {:status 503 :headers {"Content-Type" "application/json"}
             :body "{\"error\":\"a service this one depends on is unavailable; try again later\"}"}
            response))
@@ -329,21 +341,173 @@
     (is (zero? @asked))))
 
 (deftest the-tenant-comes-from-the-token-alone
-  (let [tenants (doto (story) (-> (core/create-tenant! "acme") demo/story))
-        handler (handler-of tenants)
+  (let [handler (handler-of (with-acme (story)))
         birch (jwt-test/claims "birch")
-        status (fn [token & {:keys [headers query]}]
-                 (:status (handler (-> (request token "acme" "c1" (str october-on-10-nov query))
-                                       (update :headers merge headers)))))]
-    (testing "a birch token asking for acme, with acme written wherever a caller can write it"
-      (is (= 403 (status (jwt-test/token "birch") :headers {"x-tenant" "acme" "tenant" "acme" "x-forwarded-user" "acme"})))
-      (is (= 403 (status (jwt-test/token "birch") :query "&tenant=acme&caller=acme&kura.adapter.http/caller=acme")))
+        total (fn [token & {:keys [headers query]}]
+                (:total (:body (answer handler (-> (request token c1 (str october-on-10-nov query))
+                                                   (update :headers merge headers))))))]
+    (testing "the same customer id answers each tenant's own figures: birch 5280, acme 0"
+      (is (= 5280 (total (jwt-test/token "birch"))))
+      (is (= 0 (total (jwt-test/token "acme")))))
+    (testing "a birch token, with acme written wherever a caller can write it, reads birch"
+      (is (= 5280 (total (jwt-test/token "birch") :headers {"x-tenant" "acme" "tenant" "acme" "x-forwarded-user" "acme"})))
+      (is (= 5280 (total (jwt-test/token "birch") :query "&tenant=acme&caller=acme&kura.adapter.http/caller=acme")))
       (testing "or in claims of the token other than its tenant claim"
-        (is (= 403 (status (jwt-test/signed (assoc birch "scope" "tenant:acme" "sub" "acme" "client_id" "acme"
+        (is (= 5280 (total (jwt-test/signed (assoc birch "scope" "tenant:acme" "sub" "acme" "client_id" "acme"
                                                    "ext" {"tenant" "acme"} "https://kura.example/tenant" "acme"
                                                    "aud" ["kura" "acme"])))))))
     (testing "two tokens in one Authorization header open nothing"
-      (is (= 401 (status (str (jwt-test/token "birch") ", Bearer " (jwt-test/token "acme"))))))
-    (testing "a caller set on the request before the check is replaced by the token's tenant"
-      (is (= 403 (:status (handler (assoc (request (jwt-test/token "birch") "acme" "c1" october-on-10-nov)
-                                          ::http/caller "acme"))))))))
+      (is (= 401 (:status (answer handler (request (str (jwt-test/token "birch") ", Bearer " (jwt-test/token "acme")) c1 october-on-10-nov))))))
+    (testing "a caller set on the request before the check is replaced by the token's"
+      (is (= 5280 (:total (:body (answer handler (assoc (request (jwt-test/token "birch") c1 october-on-10-nov)
+                                                        ::http/caller {:tenant "acme" :scopes #{}})))))))))
+
+;; issue 19: writes
+
+(defn- post-request
+  "A POST of the body (a map, written as JSON, or a string as it is) to the path, with a token for
+  birch with the scope given."
+  [scope path body]
+  {:request-method :post :uri path
+   :headers {"authorization" (str "Bearer " (jwt-test/token "birch" scope))}
+   :body (body-of body)})
+(defn- post [handler scope path body] (answer handler (post-request scope path body)))
+
+(def ^:private writer "ledger:write")
+(def ^:private backdater "ledger:write ledger:backdate")
+(defn- facts-of [customer] (str "/customers/" customer "/facts"))
+
+(defn- owed-lines
+  "The plans and days of the customer's invoice for the period, as known on today."
+  [handler customer start end]
+  (let [{:keys [status body]} (ask handler customer (str "start=" start "&end=" end "&known-on=" today))]
+    (is (= 200 status))
+    (mapv (juxt :plan :days) (get-in body [:because :invoice :lines]))))
+
+(deftest a-sign-up-makes-a-customer-under-a-new-id
+  (let [handler (handler-of (story))
+        {:keys [status body]} (post handler writer "/customers" {:plan "basic" :from today})]
+    (is (= 201 status))
+    (is (re-matches #"cus_[0-7][0-9A-HJKMNP-TV-Z]{25}" (:customer-id body)))
+    (is (= today (:recorded-on body)) "recorded on today by the server's clock")
+    (testing "and owed answers the plan's charge: a full month of Basic, 3100 + 310 tax"
+      (let [{:keys [status body]} (ask handler (:customer-id body) (str "start=" today "&end=2026-12-20&known-on=" today))]
+        (is (= 200 status))
+        (is (= {:total 3410 :action "charge" :due 3410} (select-keys body [:total :action :due])))))
+    (testing "two sign-ups, two customers"
+      (is (not= (:customer-id body) (:customer-id (:body (post handler writer "/customers" {:plan "basic" :from today}))))))
+    (testing "a first day before today needs ledger:backdate too"
+      (is (= 201 (:status (post handler backdater "/customers" {:plan "pro" :from "2026-11-01"})))))))
+
+(deftest a-later-fact-is-recorded-and-owed-reflects-it-at-once
+  (let [handler (handler-of (story))
+        recorded (fn [scope fact] (let [{:keys [status body]} (post handler scope (facts-of c1) fact)]
+                                    (is (= 200 status) (pr-str body))
+                                    body))]
+    (is (= [["pro" 30]] (owed-lines handler c1 "2026-11-01" "2026-12-01")))
+    (testing "a plan change from today"
+      (is (= {:recorded-on today :fact {:fact "plan-change" :plan "basic" :from today :customer c1}}
+             (recorded writer {:fact "plan-change" :plan "basic" :from today})))
+      (is (= [["pro" 19] ["basic" 11]] (owed-lines handler c1 "2026-11-01" "2026-12-01"))))
+    (testing "the same natural key corrects it"
+      (recorded writer {:fact "plan-change" :plan "pro" :from today})
+      (is (= [["pro" 19] ["pro" 11]] (owed-lines handler c1 "2026-11-01" "2026-12-01"))))
+    (testing "a moved plan change, backdated: Pro from 20 October, not 15"
+      (recorded backdater {:fact "plan-change-moved" :from "2026-10-15" :to "2026-10-20"})
+      (is (= [["basic" 19] ["pro" 12]] (owed-lines handler c1 "2026-10-01" "2026-11-01"))))
+    (testing "a discount, from December: half of 6200 + tax"
+      (recorded writer {:fact "discount" :percent 50 :from "2026-12-01" :until "2027-01-01"})
+      (is (= 3410 (:total (:body (ask handler c1 (str "start=2026-12-01&end=2027-01-01&known-on=" today)))))))
+    (testing "a cancellation from 25 November: November is kept whole, December has nothing to bill"
+      (recorded writer {:fact "cancellation" :from "2026-11-25" :reason "customer-request"})
+      (is (= [["pro" 19] ["pro" 11]] (owed-lines handler c1 "2026-11-01" "2026-12-01")))
+      (is (= [] (owed-lines handler c1 "2026-12-01" "2027-01-01"))))))
+
+(deftest the-recorded-date-is-today-in-utc
+  ;; 23:30 UTC on the 19th is 08:30 on the 20th in Tokyo: the service's today is still the 19th
+  (let [handler (handler-of (story) {:clock (clock-at "2026-11-19T23:30:00Z")})]
+    (is (= "2026-11-19" (:recorded-on (:body (post handler writer (facts-of c1) {:fact "plan-change" :plan "basic" :from "2026-11-19"})))))
+    (testing "so the 19th is not yet the past: ledger:write alone may record it, and the 18th needs ledger:backdate"
+      (is (= 403 (:status (post handler writer (facts-of c1) {:fact "plan-change" :plan "basic" :from "2026-11-18"})))))))
+
+(deftest recording-needs-its-scopes-before-any-storage-call
+  (let [asked (atom 0)
+        handler (handler-of (counting (story) asked))
+        refused (fn [scope path body] (status+error (post handler scope path body)))]
+    (testing "ledger:write for any fact"
+      (doseq [scope ["" "ledger:read" "ledger:backdate" "ledger:writer"]]
+        (is (= [403 (str "the access token lacks the scope ledger:write to record this fact on " today)]
+               (refused scope "/customers" {:plan "basic" :from today}))
+            scope)
+        (is (= 403 (first (refused scope (facts-of c1) {:fact "cancellation" :from "2026-12-01" :reason "customer-request"}))))))
+    (testing "ledger:backdate as well for a fact reaching before today, a move's :to too"
+      (is (= [403 (str "the access token lacks the scope ledger:backdate to record this fact on " today)]
+             (refused writer "/customers" {:plan "basic" :from "2026-11-19"})))
+      (is (= [403 (str "the access token lacks the scope ledger:backdate and ledger:write to record this fact on " today)]
+             (refused "" (facts-of c1) {:fact "discount" :percent 10 :from "2026-11-01" :until "2026-12-01"})))
+      (is (= 403 (first (refused writer (facts-of c1) {:fact "plan-change-moved" :from "2026-12-01" :to "2026-11-01"})))))
+    (is (zero? @asked))))
+
+(deftest a-body-that-is-not-a-fact-of-the-allowed-kinds-is-400
+  (let [handler (handler-of (story))
+        refused (fn [path body] (status+error (post handler backdater path body)))]
+    (testing "longer than 16384 bytes: 413, before it is parsed"
+      (is (= [413 "the body is longer than 16384 bytes"]
+             (refused "/customers" (str "{\"plan\": \"basic\", \"from\": \"" today "\", \"x\": \"" (apply str (repeat 16400 "a")) "\"}"))))
+      (is (= 400 (first (refused "/customers" (str "{\"x\": \"" (apply str (repeat 16000 "a")) "\"}"))))
+          "and a long one within it is read"))
+    (testing "whatever its content type: curl's -d sends a JSON body as a form"
+      (is (= 201 (:status (answer handler (assoc-in (post-request writer "/customers" {:plan "basic" :from today})
+                                                    [:headers "content-type"] "application/x-www-form-urlencoded"))))))
+    (testing "not a JSON object"
+      (doseq [body ["" "not json" "[1,2]" "\"basic\"" "{\"plan\": "]]
+        (is (= [400 "the body should be a JSON object"] (refused "/customers" body)) body)))
+    (testing "with the core's message"
+      (is (re-find #"^Refused .*:plan \[\"missing required key\"\]" (second (refused "/customers" {:from today}))))
+      (is (re-find #"^Refused .*:from \[\"should be a java.time.LocalDate\"\]" (second (refused "/customers" {:plan "basic" :from "20 November"}))))
+      (is (re-find #"the customer's id is made here" (second (refused "/customers" {:plan "basic" :from today :customer c1}))))
+      (doseq [fact [{:fact "price" :plan "basic" :yen 1 :from today :tax-treatment "exclusive"}
+                    {:fact "sign-up" :plan "basic" :from today}
+                    {:fact "plan-change" :plan "basic" :from today :customer c1}
+                    {:plan "basic" :from today}]]
+        (is (re-find #"a later fact is a map whose :fact is one of \[:plan-change :plan-change-moved :cancellation :discount\]"
+                     (second (refused (facts-of c1) fact)))
+            (pr-str fact)))
+      (is (re-find #":reason \[\"should be either :customer-request or :policy-violation\"\]"
+                   (second (refused (facts-of c1) {:fact "cancellation" :from today :reason "moved-away"}))))
+      (is (re-find #":until 2026-12-01 is not after :from 2026-12-01"
+                   (second (refused (facts-of c1) {:fact "discount" :percent 10 :from "2026-12-01" :until "2026-12-01"})))))
+    (is (every? #(= 400 (first %)) [(refused (facts-of c1) {:fact "discount" :percent 1.5 :from today :until "2027-01-01"})]))))
+
+(deftest a-fact-about-a-customer-not-on-record-is-404
+  (let [handler (handler-of (story))]
+    (doseq [fact [{:fact "plan-change" :plan "pro" :from today}
+                  {:fact "plan-change-moved" :from today :to "2026-12-01"}
+                  {:fact "cancellation" :from today :reason "customer-request"}
+                  {:fact "discount" :percent 10 :from today :until "2027-01-01"}]]
+      (is (= [404 (str "no customer \"" nobody "\" is on record; record a :sign-up first")]
+             (update (status+error (post handler writer (facts-of nobody) fact)) 1 #(second (re-find #": (no customer .*)$" %))))
+          (:fact fact)))))
+
+(deftest a-fact-that-contradicts-the-record-is-409
+  (let [tenants (story)
+        handler (handler-of tenants)
+        refused (fn [fact] (status+error (post handler backdater (facts-of c1) fact)))]
+    ;; October issued to c1 on 15 November, before today
+    (core/issue! (core/ledger-of tenants "birch") (date "2026-11-15") c1 {:start (date "2026-10-01") :end (date "2026-11-01")})
+    (testing "a cancellation that would empty an issued period"
+      (let [[status message] (refused {:fact "cancellation" :from "2026-10-01" :reason "customer-request"})]
+        (is (= 409 status))
+        (is (re-find #"periods from \(2026-10-01\) are already issued to cus_" message))))
+    (testing "a discount that would change one"
+      (let [[status message] (refused {:fact "discount" :percent 10 :from "2026-10-01" :until "2026-11-01"})]
+        (is (= 409 status))
+        (is (re-find #"it would change the discount of periods from \(2026-10-01\)" message))))
+    (testing "a move onto a day taken, or of a plan change not on record"
+      (is (= 409 (first (refused {:fact "plan-change-moved" :from "2026-10-15" :to "2026-10-01"}))))
+      (is (= 409 (first (refused {:fact "plan-change-moved" :from "2026-10-16" :to "2026-12-01"})))))
+    (testing "a sign-up on a day taken, when the new id is one on record"
+      (let [[status message] (status+error (post (handler-of tenants {:new-id (constantly c1)}) backdater "/customers"
+                                                 {:plan "pro" :from "2026-10-01"}))]
+        (is (= 409 status))
+        (is (re-find #"already has a plan change from 2026-10-01" message))))))

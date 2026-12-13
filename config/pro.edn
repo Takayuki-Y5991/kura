@@ -37,5 +37,5 @@
                           :claim #ig/ref :kura.adapter.jwt/tenant-claim
                           :key-env "KURA_HOOK_KEY"}
  :kura.adapter.http/server {:tenants #ig/ref :kura.demo/tenants
-                            :tenant-of #ig/ref :kura.adapter.jwt/verifier
+                            :caller-of #ig/ref :kura.adapter.jwt/verifier
                             :port 8080}}

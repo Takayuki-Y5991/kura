@@ -1,10 +1,13 @@
 (ns kura.adapter.jwt
-  "Who sent a request: the tenant a Bearer access token names, once the token is checked. The token
+  "Who sent a request: the tenant a Bearer access token names, and the scopes it grants, once
+  the token is checked. The token
   is a JWT from an OAuth 2.0 authorization server, got by the client credentials grant. Its
   signature is checked against the server's published keys (JWKS), and its issuer, audience and
   expiry against the configuration. The tenant is the value of one claim, named in the
-  configuration, which only the authorization server writes. Scopes are not read."
-  (:require [integrant.core :as ig])
+  configuration, which only the authorization server writes. The scopes are those of the `scope`
+  claim, a space-separated string (RFC 8693, RFC 9068)."
+  (:require [clojure.string :as str]
+            [integrant.core :as ig])
   (:import (com.nimbusds.jose JOSEException JWSAlgorithm KeySourceException)
            (com.nimbusds.jose.jwk.source JWKSource JWKSourceBuilder)
            (com.nimbusds.jose.proc BadJOSEException JWSVerificationKeySelector)
@@ -15,10 +18,12 @@
            (java.text ParseException)))
 
 (defn verifier
-  "A function from a token to the tenant it names, or nil when the token is not good (malformed,
+  "A function from a token to its caller, {:tenant :scopes}, or nil when the token is not good (malformed,
   unsigned, signed with another algorithm or key, from another issuer, for another audience,
   expired, without an expiry), or when its `:tenant-claim` is missing or not one non-empty
-  string; a list names no tenant, so a credential opens one at most. Nothing about a refused token
+  string; a list names no tenant, so a credential opens one at most. :scopes is the set of the
+  `scope` claim's space-separated words; empty when it is missing or not a string, so such a token
+  may read but not record. Nothing about a refused token
   is printed or kept. `:tenant-claim` is the claim's name as the issuer writes it, such as
   \"tenant\" or a namespaced \"https://kura.example/tenant\". `:jwks` is the URL of the issuer's key set, or a `JWKSource` (tests give their
   own key); `:jwks-timeout-ms`, optional, bounds connecting to it and reading it (default
@@ -43,8 +48,12 @@
                                                                          (.build (.issuer (JWTClaimsSet$Builder.) issuer))
                                                                          #{"exp" tenant-claim} nil)))]
     (fn [^String token]
-      (try (let [tenant (.getClaim (.process processor token nil) ^String tenant-claim)]
-             (when (and (string? tenant) (seq tenant)) tenant))
+      (try (let [claims (.process processor token nil)
+                 tenant (.getClaim claims ^String tenant-claim)
+                 scope (.getClaim claims "scope")]
+             (when (and (string? tenant) (seq tenant))
+               ;; shortcut: a scope claim that is a list (the `scp` list some issuers write) grants nothing; read it if an issuer needs it
+               {:tenant tenant :scopes (if (string? scope) (set (remove str/blank? (str/split scope #" "))) #{})}))
            (catch KeySourceException e
              (throw (ex-info "The token issuer's key set cannot be fetched" {:type :kura/unavailable} e)))
            ;; the exception is dropped unread: its message may quote the token's claims

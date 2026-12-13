@@ -17,7 +17,12 @@
   ;; the fourth read: a late cancellation is checked against every issued period, and
   ;; `knowledge` names only one
   (issued-periods [ledger customer-id known-on]
-    "The first day of every period issued to the customer, as known on the date, as a set."))
+    "The first day of every period issued to the customer, as known on the date, as a set.")
+  ;; issue 19: the core checks a fact against the record and then writes it; two writers at once
+  ;; could both pass a check only one should pass
+  (alone [ledger f]
+    "Calls f, a function of no arguments, while no other `alone` call on the same ledger runs,
+    and returns what it returns. Two ledgers of the same tenant opened apart are the same ledger."))
 
 (defprotocol Tenants
   "The tenants of one service, each with a ledger of its own that no other tenant's question

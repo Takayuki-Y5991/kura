@@ -170,3 +170,59 @@
     (is (false? (core/on-record? ledger "nobody" (date "2026-10-01"))))
     (record! ledger "2026-10-05" {:fact :cancellation :customer "c1" :from (date "2026-10-05") :reason :customer-request})
     (is (true? (core/on-record? ledger "c1" (date "2026-10-05"))) "a cancelled customer stays on record")))
+
+;; issue 19
+
+(deftest which-scopes-a-fact-needs-is-decided-without-the-ledger
+  (let [today (date "2026-11-20")
+        missing #(core/missing-scopes %1 %2 today)
+        on #(hash-map :fact :plan-change :customer "c1" :plan :pro :from (date %))]
+    (is (= #{"ledger:write"} (missing #{} (on "2026-11-20"))))
+    (is (= #{} (missing #{"ledger:write"} (on "2026-11-20"))))
+    (is (= #{} (missing #{"ledger:write"} (on "2027-01-01"))))
+    (is (= #{"ledger:backdate"} (missing #{"ledger:write"} (on "2026-11-19"))))
+    (is (= #{} (missing #{"ledger:write" "ledger:backdate"} (on "2020-01-01"))))
+    (is (= ["ledger:backdate" "ledger:write"] (seq (missing ["ledger:read"] (on "2026-11-19")))))
+    (testing "a move reaches its :to as well as its :from"
+      (is (= #{"ledger:backdate"} (missing #{"ledger:write"} {:fact :plan-change-moved :customer "c1"
+                                                              :from (date "2026-12-01") :to (date "2026-11-01")}))))
+    (testing "a date that is not one is left to the shape check, which refuses the fact"
+      (is (= #{} (missing #{"ledger:write"} {:fact :sign-up :plan :basic :from "yesterday"}))))))
+
+(deftest a-new-customer-id-is-cus-and-a-ulid
+  (let [at (fn [ms] (java.time.Clock/fixed (java.time.Instant/ofEpochMilli ms) java.time.ZoneOffset/UTC))
+        id (core/new-customer-id (at 1469918176385) (java.security.SecureRandom.))]
+    (testing "its first ten characters are the millisecond, as in the ULID spec's example 01ARYZ6S41"
+      (is (= "cus_01ARYZ6S41" (subs id 0 14))))
+    (is (re-matches (last core/CustomerId) id))
+    (is (every? #(re-matches #"cus_[0-7][0-9A-HJKMNP-TV-Z]{25}" %)
+                (repeatedly 1000 #(core/new-customer-id (at (System/currentTimeMillis)) (java.security.SecureRandom.)))))
+    (testing "the largest millisecond a ULID holds still starts with 7"
+      (is (= "cus_7ZZZZZZZZZ" (subs (core/new-customer-id (at (dec (bit-shift-left 1 48))) (java.util.Random. 1)) 0 14))))))
+
+(defn- slow
+  "The ledger, answering `knowledge` after a pause, so that two writers both ask before either writes."
+  [ledger]
+  (reify port/Ledger
+    (knowledge [_ c s k] (Thread/sleep 200) (port/knowledge ledger c s k))
+    (record! [_ on facts] (port/record! ledger on facts))
+    (record-issued! [_ on c s a] (port/record-issued! ledger on c s a))
+    (issued-periods [_ c k] (port/issued-periods ledger c k))
+    (alone [_ f] (port/alone ledger f))))
+
+(deftest two-writers-at-once-cannot-both-pass-a-check-only-one-should-pass
+  ;; two moves onto one free day: each alone is taken; together, the second must find the day taken
+  ;; each writer opens the tenant apart, as two requests do, so they share the lock only if the
+  ;; binding gives both the same ledger
+  (let [tenants (system/tenants)
+        base (doto (core/create-tenant! tenants "ab") (sign-up! "c1" :basic)
+               (change-plan! "2026-10-01" "c1" :pro "2026-10-15"))
+        move #(future (try (record! (slow (core/ledger-of tenants "ab")) "2026-10-02"
+                                    {:fact :plan-change-moved :customer "c1" :from (date %) :to (date "2026-10-20")})
+                           :recorded
+                           (catch ExceptionInfo e (:kura/refusal (ex-data e)))))
+        results [(move "2026-10-01") (move "2026-10-15")]]
+    (is (= #{:recorded :conflict} (set (map deref results))))
+    (is (= 2 (count (set (map :from (:changes (port/knowledge base "c1" (date "2026-10-01") (date "2026-10-02"))))))) "no day holds two plan changes")
+    (testing "two opens of one tenant are one ledger"
+      (is (= (core/ledger-of tenants "ab") (core/ledger-of tenants "ab"))))))

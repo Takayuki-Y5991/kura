@@ -433,9 +433,72 @@ What weakens it:
 - Read only, one credential for one tenant. Writes will need roles and operation
   scopes (who may record, who may backdate), which may ask more of the core than an
   equality.
+
+`may-read?` and the 403 for another tenant's path were removed in issue 19 (author,
+2026-12-12): the tenant now comes from the token alone and no path names one, so a
+caller cannot ask for another tenant, and there is nothing left for `may-read?` to
+compare. A good token whose tenant does not exist is 403 instead. The verdict above
+stands for what was checked then.
 - One issuer tried, Hydra, in dev, over plain HTTP, with RS256 and the token type
   `JWT`; a real identity provider writing the claim was not tried.
 - A token cannot be revoked before it expires (an hour in the dev Hydra).
+
+The twelfth one [hypothesis, agreed as the thing to check on 2026-12-12]: that operation
+scopes cost the core no more than pure functions where `may-read?` was: "may this caller
+record this fact today" is decided from the caller's scopes, the fact and today's date,
+without reading the ledger, and `kura.core.owed`, `kura.port` and the Datomic adapters do
+not change for it. If deciding who may backdate had to read the record (for example
+"before the last issued period"), authorization would no longer sit beside the billing
+rules but inside them.
+
+- How to check: record facts over HTTP (issue 19) with two scopes, `ledger:write` and
+  `ledger:backdate`, answer a caller without them with 403 before any storage call, and
+  list whatever had to change outside the adapters, with the reason.
+- What changes with the result: whatever the core had to gain is named here, and the
+  boundary test keeps the clock and the scope names out of the places they do not
+  belong.
+
+Verdict (issue 19, accepted by the author on 2026-12-13). Held for the decision
+itself. `kura.core` gained one function for it, `missing-scopes`: given the caller's
+scopes, the fact and today, the scopes it lacks, `ledger:write` always and
+`ledger:backdate` for a fact reaching before today. It reads no ledger, and the HTTP
+adapter asks it before the tenant is looked up (a test counts no storage call).
+`kura.core.owed`, the fact shapes, the schema and the Datomic adapters' readers and
+writes did not change for scopes. `ledger:backdate` does not open issued periods: the
+rules that protect them read the record and stay with the billing rules, answering 409
+whatever the scopes. What changed outside the adapters, with why:
+
+- `kura.core` gained what writes over HTTP need, besides the scope decision:
+  `sign-up!` and `record-later!` (each refusing what is not the caller's to give: an
+  id, a tenant-wide rule), `new-customer-id` and `CustomerId` (`cus_` + ULID, written by
+  hand), and a namespaced kind on every refusal (`:kura/refusal`), which the HTTP
+  adapter maps to 400, 404 or 409. The core takes today and the id generator as
+  arguments and reads no clock.
+- `kura.port` gained one operation, `Ledger/alone`, so that a check against the record
+  and its write are one step (goal 8). That is not for scopes but for two writers at
+  once; the author chose to put it behind the port (2026-12-13), and the Datomic
+  adapter answers it with a lock per connection.
+- `may-read?` is gone, not replaced: with the tenant taken from the token alone there is
+  no other tenant to ask about.
+- `kura.adapter.jwt` gives the scopes with the tenant; the dev Hydra writes them as one
+  `scope` string (a configuration line, not code).
+
+What weakens it:
+
+- The decision is pure only because the check runs in a fixed order. A fact whose date
+  does not read as one is judged "not backdated" and left to the shape check, which runs
+  later, inside `core/record!`, after the tenant lookup. A caller lacking scopes gets
+  403 before a malformed body gets 400.
+- "Backdated" is a rule of the core, not of the record, and needed a choice the
+  hypothesis did not name: a move counts when either its `:from` or its `:to` is
+  before today (author, 2026-12-13).
+- Only two scopes, given per client by the issuer; no roles, and nothing like "may
+  backdate up to the last issued period", which would read the record and break the
+  hypothesis.
+- One issuer tried, Hydra in dev, which needed a setting to write `scope` as a string;
+  an issuer that can write only a list (`scp`) grants nothing to Kura today.
+- The service's day is UTC, so "before today" is judged in UTC, not in the caller's
+  zone.
 
 ## Scenarios
 
@@ -468,10 +531,12 @@ author's decision.
    JSON, with the server in the same Integrant system (`clojure -M:serve`).
    Done in issue 17 (2026-12-12): a database per tenant, the tenant named in the path,
    two dev tenants. Done in issue 18 (2026-12-12; accepted by the author): authentication by an OAuth 2.0 access token whose
-   tenant claim names one tenant, another tenant's path 403. Remaining: writes over
-   HTTP, with roles and operation scopes within a tenant. With writes, the
-   server issues customer ids as `cus_` + ULID at sign-up and the customer id rule is
-   narrowed to that form.
+   tenant claim names one tenant, another tenant's path 403. Done in issue 19
+   (2026-12-13; accepted by the author): writes of customer facts over HTTP (a
+   sign-up under a `cus_` + ULID the server makes, plan changes, moves, cancellations,
+   discounts and their corrections), the tenant from the token alone, the scopes
+   `ledger:write` and `ledger:backdate`. Remaining: tenant-wide rules over HTTP (price,
+   tax rate, policy, rounding); issuing over HTTP (`core/issue!`); idempotency keys.
 2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
@@ -557,7 +622,7 @@ author's decision.
   dependency-free library railway-clj) are considered when they are needed, not
   before; decided by the author on 2026-12-12. The likely moment is writes over
   HTTP, where each kind of refusal needs its own status. Until then `kura.core`
-  refuses by throwing `ex-info`.
+  refuses by throwing `ex-info`. Issue 19 kept `ex-info` (below).
 - Authentication comes after tenants (author, 2026-12-12). The author favours OIDC;
   the method is chosen when that issue starts.
 - Authentication, decided by the author on 2026-12-12 (issue 18): the callers are
@@ -576,7 +641,26 @@ author's decision.
   set that cannot be fetched is 503, and it is not fetched at start.
 - The tenant is named in the path, `/tenants/{tenant}/...` (author, 2026-12-12), and
   since issue 18 the token's tenant must match it. Another tenant's path is 403, not
-  404, with the same answer whether that tenant exists or not.
+  404, with the same answer whether that tenant exists or not. Reversed in issue 19,
+  below.
+- The tenant comes from the token alone (author, 2026-12-12, for issue 19): no path names
+  one, and `may-read?` and the 403 for another tenant's path are gone. A good token
+  whose tenant does not exist is 403, the issuer's mistake. A caller that works on
+  several tenants with one token, if one appears, gets routes of its own under
+  `/tenants/{tenant}/`.
+- The service's day is UTC (author, 2026-12-13): the recorded date of a write over HTTP
+  is today in UTC by the server's clock, as the storage's day already was; no time
+  zone is configured. Until 09:00 Tokyo time that is a Tokyo caller's yesterday.
+- Two writers are kept apart behind the port (author, 2026-12-13): `Ledger/alone`, which
+  the core asks for and the Datomic adapter answers with a lock per connection inside
+  the process. Limit: one Kura process per store. The upgrade, when a second process
+  comes, is a transaction function that refuses a stale basis, which needs Kura's code
+  on the Pro transactor.
+- Refusals stay `ex-info` (author, 2026-12-13, after the prototype of issue 19), with a
+  namespaced kind, `:kura/refusal` (`:invalid`, `:not-found`, `:conflict`), which the
+  HTTP adapter maps to 400, 404 and 409. Result values were not needed: the mapping is
+  one table, and the core already refused by throwing. A move whose source is not on
+  record is 409. A move is backdated when its `:from` or its `:to` is before today.
 - No registry of tenants beyond Datomic's own list of databases (author, 2026-12-12). A
   catalogue database comes only when a tenant has settings.
 - The tenant name rule, 2 to 32 lowercase letters, digits and hyphens, starting with a
@@ -588,9 +672,10 @@ author's decision.
   `cus_01ARZ3NDEKTSV4RRFFQ69G5FAV`, issued by the server, not chosen by the caller. The id
   is stored as it is, and time-ordered ids suit Datomic's sorted indexes, the same
   reasoning as Datomic's own squuid. Known property: a ULID reveals when it was made.
-  Until writes over HTTP exist, the looser rule is enforced: 1 to 64 ASCII letters,
-  digits, hyphens, underscores and dots, starting with a letter or digit (ARCHITECTURE.md
-  under "Storage").
+  Since issue 19 the server makes the id at sign-up and every HTTP route takes that
+  form only (400 otherwise). The core keeps the looser rule for its own callers and
+  stored data: 1 to 64 ASCII letters, digits, hyphens, underscores and dots, starting
+  with a letter or digit (ARCHITECTURE.md under "Storage").
 - The tenant existence check stays uncached: a listing of databases per request
   (author, 2026-12-12). Tuning it is an issue candidate for later.
 - The party that is billed is called a customer, not an account (author, 2026-12-12,

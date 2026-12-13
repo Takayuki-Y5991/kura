@@ -46,6 +46,11 @@
   (is (some #{'kura.adapter.http} (requiring ["kura.core"])) "the scan finds it requiring the core")
   (is (not-any? #{'kura.adapter.http} (requiring ["kura.port" "kura.adapter.datomic" "kura.adapter.datomic-local" "kura.adapter.datomic-pro"]))))
 
+(deftest the-core-reads-no-clock-and-the-http-adapter-names-no-scope
+  ;; the clock and the id generator reach the core as arguments; which scope a fact needs is the core's
+  (is (not (re-find #"LocalDate/now|Instant/now|Clock/system|currentTimeMillis|SecureRandom" (slurp "src/kura/core.clj"))))
+  (is (not (re-find #"ledger:" (slurp "src/kura/adapter/http.clj")))))
+
 (deftest only-the-token-adapter-uses-the-jwt-library
   (only '#{kura.adapter.jwt kura.adapter.jwt-test} ["com.nimbusds"])
   (testing "the HTTP adapter takes the verifier as a function, from the configuration"
