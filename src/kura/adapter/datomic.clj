@@ -67,6 +67,21 @@
     :db/cardinality :db.cardinality/one}
    {:db/ident :policy/effective-from :db/valueType :db.type/instant
     :db/cardinality :db.cardinality/one}
+   ;; One attempt to collect what an issued entry left due, recorded before the payment port is
+   ;; asked, under the key it is asked with; its outcome (:paid or :declined) and the gateway's
+   ;; reference are recorded once it answers. The period's first day is kept for the history.
+   {:db/ident :collection/key :db/valueType :db.type/string
+    :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :collection/issued :db/valueType :db.type/ref
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :collection/period-start :db/valueType :db.type/instant
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :collection/amount :db/valueType :db.type/long
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :collection/outcome :db/valueType :db.type/keyword
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :collection/reference :db/valueType :db.type/string
+    :db/cardinality :db.cardinality/one}
    ;; What was actually charged or credited. Kept as issued, never recomputed.
    {:db/ident :issued/customer :db/valueType :db.type/ref
     :db/cardinality :db.cardinality/one}
@@ -219,6 +234,31 @@
                   discount (assoc :issued/discount (:id discount))
                   (:id rounding) (assoc :issued/rounding (:id rounding)))]
                by)))
+
+(declare in-recording-order)
+
+(defn- collections
+  "Every issued entry of the customer that settled as a charge, with what it left due and its
+  collection attempts, as the store holds them now: [{:id :start :recorded :due :attempts
+  [{:key :amount :outcome :reference}]}], in recording order; :outcome and :reference only
+  once answered."
+  [conn customer-id]
+  (let [db (db-of conn)
+        attempts (group-by first (q '[:find ?i ?k ?amount :in $ ?cid
+                                      :where [?c :customer/id ?cid] [?i :issued/customer ?c]
+                                      [?a :collection/issued ?i] [?a :collection/key ?k] [?a :collection/amount ?amount]]
+                                    db customer-id))
+        answers (into {} (map (fn [[k o r]] [k {:outcome o :reference r}]))
+                      (q '[:find ?k ?o ?r :where [?a :collection/key ?k] [?a :collection/outcome ?o] [?a :collection/reference ?r]] db))]
+    (->> (q '[:find ?i ?start ?total ?applied ?tx ?inst :in $ ?cid
+              :where [?c :customer/id ?cid] [?i :issued/customer ?c] [?i :issued/settled-as :charge ?tx]
+              [?i :issued/period-start ?start] [?i :issued/total ?total] [?i :issued/credit-applied ?applied]
+              [?tx :db/txInstant ?inst]]
+            db customer-id)
+         (map (fn [[i start total applied tx inst]]
+                {:id i :start (->date start) :due (- total applied) :tx tx :recorded (->date inst)
+                 :attempts (vec (for [[_ k amount] (sort-by second (attempts i))] (merge {:key k :amount amount} (answers k))))}))
+         (in-recording-order conn))))
 
 (defn as-known
   "The database as it was known on the given date: everything recorded on or before it."
@@ -474,7 +514,9 @@
    :tax/percent :percent :tax/effective-from :from
    :policy/plan :plan :policy/on-overpayment :on-overpayment :policy/effective-from :from
    :rounding/mode :mode :rounding/tax-level :tax-level :rounding/effective-from :from
-   :renewal/on :on :renewal/effective-from :from})
+   :renewal/on :on :renewal/effective-from :from
+   :collection/period-start :start :collection/amount :amount :collection/key :key
+   :collection/outcome :outcome :collection/reference :reference})
 
 (defn- kind-of [attr] (let [kind (keyword (namespace attr))] (get {:tax :tax-rate} kind kind)))
 
@@ -482,6 +524,7 @@
 ;; each names, then by plan
 (def ^:private kind-rank
   {:sign-up 0 :plan-change 0 :plan-change-moved 0 :cancellation 1 :cancellation-withdrawn 1 :discount 2 :issued 3
+   :collection 4 :collected 4
    :price 0 :tax-rate 1 :policy 2 :rounding 3 :renewal 4})
 
 (defn- told-by
@@ -491,6 +534,8 @@
   [before after {:keys [kind sign-up?]}]
   (cond
     (empty? before) [(assoc after :fact (if (and (= :plan-change kind) sign-up?) :sign-up kind))]
+    ;; a collection attempt's second write is its answer, a fact of its own
+    (= :collection kind) [(assoc (select-keys after [:start :key :outcome :reference]) :fact :collected)]
     ;; every value retracted: only a withdrawal does that
     (empty? after) [{:fact :cancellation-withdrawn :from (:from before) :before before}]
     ;; a natural key holds its day, so only a move changes one
@@ -535,8 +580,10 @@
                   (q '[:find ?e ?attr ?v ?tx ?added
                        :in $ ?cid
                        :where [?c :customer/id ?cid]
-                       (or [?e :plan-change/customer ?c] [?e :cancellation/customer ?c]
-                           [?e :discount/customer ?c] [?e :issued/customer ?c])
+                       (or-join [?e ?c]
+                                [?e :plan-change/customer ?c] [?e :cancellation/customer ?c]
+                                [?e :discount/customer ?c] [?e :issued/customer ?c]
+                                (and [?e :collection/issued ?i] [?i :issued/customer ?c]))
                        [?e ?a ?v ?tx ?added]
                        [?a :db/ident ?attr]]
                      h customer-id)
@@ -665,6 +712,14 @@
                  (as-known conn known-on) customer-id))))
   (customers [_ known-on]
     (set (map first (q '[:find ?id :where [_ :customer/id ?id]] (as-known conn known-on)))))
+  (collections [_ customer-id] (collections conn customer-id))
+  (record-attempt! [_ recorded-on issued-id {:keys [key start amount outcome reference]}]
+    (transact! conn recorded-on [(cond-> {:collection/key key}
+                                   amount (assoc :collection/issued issued-id :collection/period-start (->inst start)
+                                                 :collection/amount amount)
+                                   outcome (assoc :collection/outcome outcome :collection/reference reference))]
+               by)
+    nil)
   (history [_ customer-id] (customer-history conn customer-id))
   (rule-history [_] (rule-history conn))
   ;; both bindings hand out one connection per database (Local's client and Pro's peer cache it),

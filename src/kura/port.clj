@@ -22,8 +22,9 @@
   (history [ledger customer-id]
     "Every write made about the customer, in the order recorded, as maps in the words of `Fact`
     without :customer: :fact (:sign-up, :plan-change, :plan-change-moved, :cancellation,
-    :cancellation-withdrawn, :discount, or :issued with :start and the amounts issued) and its
-    values; :before, the fact as it stood, when the write changed or withdrew one on record;
+    :cancellation-withdrawn, :discount, :issued with :start and the amounts issued,
+    :collection, an attempt to collect, with :start, :amount and :key, or :collected, its
+    answer, with :start, :key, :outcome and :reference) and its values; :before, the fact as it stood, when the write changed or withdrew one on record;
     :recorded, and :recorded-by when made by someone. The facts of one list, whose order is not
     kept, come by kind, then by :from. A correction that changes nothing has no entry. Empty for a
     customer never on record.")
@@ -41,6 +42,16 @@
   ;; the fifth read: the renewal goes through every customer, and no other read lists them
   (customers [ledger known-on]
     "The id of every customer on record as known on the date, as a set; empty for none.")
+  ;; collection asks a payment port, outside the ledger: the attempt is on record before the call
+  ;; and its answer after, so a run stopped between them finds the attempt and asks again
+  (collections [ledger customer-id]
+    "Every amount issued to the customer as a charge, as the ledger holds it now, in the order
+    issued: [{:id :start :recorded :due :attempts [{:key :amount :outcome :reference}]}], :due
+    the charge less credit applied, :outcome (:paid or :declined) and :reference only once
+    the payment port answered.")
+  (record-attempt! [ledger recorded-on issued-id attempt]
+    "Records an attempt to collect the issued entry, {:key :start :amount}, or, for the
+    attempt under :key, its answer {:key :outcome :reference}.")
   ;; the core checks a fact against the record and then writes it; two writers at once
   ;; could both pass a check only one should pass
   (alone [ledger f]
@@ -61,6 +72,12 @@
     back as :recorded-by on each fact, rule and issued entry it made. A ledger not acting as anyone
     writes as before, and its writes are read back without :recorded-by. Shares `alone` with every
     other ledger of the same tenant."))
+
+(defprotocol Payments
+  (charge! [payments key customer-id yen]
+    "Asks for yen from the customer under key, and returns {:outcome :paid or :declined
+    :reference string}. A key asked again is answered as the first time, and charges nothing
+    more. Throws when no answer comes, such as on a timeout, whether or not it charged."))
 
 (defprotocol Tenants
   "The tenants of one service, each with a ledger of its own that no other tenant's question

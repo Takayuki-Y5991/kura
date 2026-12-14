@@ -1,144 +1,157 @@
-# Renewal as a workflow defined as data
+# Collection through a payment port
 
-Status: purpose, goals and the renewal rule on `POST /rules` agreed by the author
-(2026-12-14); structure agreed (2026-12-14). Built; accepted by the author on 2026-12-14.
-Not committed.
-Stage 3's first issue (PRODUCT.md, "Stage 3"): it tests the stage's riskiest hypothesis
-on renewal alone, before collection and retries add steps.
+Status: purpose and goals agreed by the author, every issued amount collected (2026-12-14).
+Structure agreed (2026-12-14), with both changes under review taken. Built; accepted by the
+author on 2026-12-14.
+Stage 3's second issue (PRODUCT.md, "Stage 3", exit 2). Renewal (the first issue,
+`218dc16`) resumed exactly because its one writing step was a transaction in the ledger;
+collection calls something outside the ledger, which is where the stage's riskiest
+hypothesis is really tested.
 
 ## Purpose
 
-A tenant that turns renewal on no longer asks Kura to issue each customer's month: when
-a customer's month ends, Kura issues the next one by itself, on the service's own clock.
-For the learner and the reader, the renewal is a workflow written as data (its steps and
-what follows each), run by a small engine that resumes from what the ledger holds, so a
-process that dies at any step and starts again issues every month once: none twice,
-none skipped.
+A tenant whose renewal is on has what it issued collected, not only issued: Kura asks a
+payment port for the amount due and records what came back. For the learner and the
+reader: the renewal workflow, still data, gains a step that talks to the outside, and a
+run stopped at any point, even between asking the gateway and recording its answer,
+resumes without charging anyone twice or skipping a charge.
 
 ## Goals
 
-1. A tenant turns renewal on, and off, from a date, as tenant data; a tenant that never
-   does is answered exactly as today, and issuing by hand (`POST .../issued`) stays.
-2. For a tenant with renewal on, on each day of the service's clock (UTC), every customer
-   whose next month has begun is issued it, recorded on that day and by the renewal (a
-   `recorded-by` of its own). The next month is the one after the last issued, by the
-   customer's anchor day (`month-end`), or, when none is issued, the first from the
-   customer's first day of service; only months that start on or after the day renewal
-   was turned on.
-3. Months missed while the service was down are issued in order when it is up again,
-   each recorded on the day it is issued.
-4. A customer with nothing to settle for its next month (cancelled before it) is not
-   issued it, with no error; its renewal ends.
-5. The workflow is data: the renewal's steps and transitions are one plain value, and
-   the engine runs any such value. The engine is also tested with a workflow of several
-   steps, made for the test, since renewal has few steps until collection comes.
-6. Resumable: in a test, the run stopped at every boundary between steps and started
-   again on the same store leaves the same ledger as a run never stopped.
-7. The renewal runs inside the service (`-M:serve`, `-M:service`); a test drives it with
-   a fixed clock moved across days. One Kura process per store, as today.
-8. `clojure -M:test` and `clojure -M:test:pro` pass; README, walkthrough and ARCHITECTURE
-   say how to turn renewal on and what it does.
+1. A payment port: `charge` of an amount to a customer under a key, answered paid or
+   declined (or failing, as a timeout). Its one adapter is a simulated gateway, in
+   memory, answering as a test scripts it, and answering a key it has seen with its first
+   answer, without charging again, as real gateways do with idempotency keys.
+2. For a tenant whose renewal rule is on, every amount issued with something due (the
+   charge less credit applied) on a day renewal is on is collected once, so turning it on
+   does not collect what was issued before: the attempt, with its key, is recorded
+   before the call, and its outcome (paid or declined, with the gateway's reference)
+   after it. Nothing is collected for a month settled with nothing due, a refund or
+   carried credit.
+3. Each attempt and its outcome is a fact with its two dates, in the customer's history
+   (`GET /customers/:id/history`), and recorded by `renewal`.
+4. An attempt recorded with no outcome (the process stopped, or the gateway failed or
+   timed out) is asked again under the same key on the next run, so the gateway charges
+   once whatever happened.
+5. Resumable: in a test, a run stopped before every step and also at the point after
+   the gateway charged and before its answer was recorded, then run again, leaves the
+   same ledger as a run never stopped, and the gateway holds one charge per amount due.
+6. A declined attempt stays declined: no retry yet (the next issue), and the customer's
+   renewal goes on.
+7. The service starts the simulated gateway from its configuration, paying everything
+   (dev); `-M:test` and `-M:test:pro` pass; README, walkthrough and ARCHITECTURE say what
+   is collected and how it shows.
 
 ## Not doing
 
-- Collection, the payment port and retries (the next issues).
-- The browser view.
-- More than one process renewing one store, a time of day or zone other than UTC
-  midnight, telling anyone that a month was issued.
+- Retries and cancellation after the last decline (the next issue).
+- Refunds paid out through the port, a real gateway, card or payment method data, a
+  customer's payment details of any kind.
+- Collection for a tenant whose renewal is off; collecting over HTTP on request.
+- A gateway that remembers keys across a restart: the simulated one is in memory, so after
+  a restart an attempt left without an outcome is charged again in it. A real gateway keeps
+  its keys; the test keeps one gateway across the stop.
 
 ## Open question for the author
 
-How a tenant turns renewal on. Recommended: a tenant-wide rule like a price, `{"fact":
-"renewal", "on": true, "from": "2027-01-01"}` on `POST /rules` (`ledger:rules`), dated,
-corrected by its `from`, in the rules' history. The alternative, a setting in the
-service's configuration file per tenant, needs a restart to change and keeps no record
-of who turned it on.
+Which amounts are collected for a tenant with renewal on. Recommended: every issued amount
+with something due, whoever issued it, so an adjustment issued by hand after a backdated
+plan change is collected too. The alternative, only what renewal issued, leaves
+hand-issued charges for the tenant to collect elsewhere.
 
 ## Means (drawn from the prototype, 2026-12-14; agreed by the author the same day)
 
-The prototype (`src/kura/core/workflow.clj`, `src/kura/core/renewal.clj`, a script in the
-scratchpad) took the day renewal is on from as an argument and the customers as a list. Run
-daily from 31 January to 1 June 2026 with the service down from 1 March to 10 April: a
-customer signed up on the 31st was issued 31 Jan, 28 Feb, 31 Mar (on 11 April), 30 Apr,
-31 May; one cancelled from 15 April was issued 15 Jan, 15 Feb, 15 Mar and nothing after,
-with no error; every issue recorded by `renewal`. Stopped before each of the run's 226
-steps in turn and run again from that day, the issued periods were the same every time.
+The prototype is built with its tests (`kura.renewal-test`, 212 tests in the suite, 0
+failures on Local). From 31 January to 31 May 2026 with the service down six weeks, each of
+the eight amounts issued was charged once and recorded paid; stopped before each step of
+the run in turn, including after the gateway charged and before its answer was recorded,
+and run again, the ledger and the gateway's charges were the same every time. A gateway
+that failed before or after charging was asked again on the next run under the same key
+and charged once.
 
-New parts are marked (new); the rest is as today.
+New parts are marked (new); changed ones (changed).
 
 ```mermaid
 flowchart LR
-  rules["POST /rules: a renewal rule"] --> core["kura.core: check-rule!, record-rule!"]
-  core --> port["kura.port: Ledger"]
-  sched["(new) kura.adapter.schedule: daily tick"] --> renewal["(new) kura.core.renewal: the renewal as data, its actions"]
-  renewal --> engine["(new) kura.core.workflow: runs any workflow value"]
-  renewal --> core
-  renewal --> port
-  port --> datomic["kura.adapter.datomic: renewal rule attributes, customers"]
+  Q["(changed) kura.adapter.schedule: a random key per attempt"] -->|"renew! with payments and new-key"| RN["(changed) kura.core.renewal: the workflow value, now with collection, and its actions"]
+  RN -->|"run"| WF["kura.core.workflow"]
+  RN -->|"collections, record-attempt!"| P{{"(changed) kura.port: Ledger, and Payments (new)"}}
+  RN -->|"charge!"| P
+  P -.->|"Payments implemented by"| SP["(new) kura.adapter.simulated-payments: answers as scripted, keeps each key's first answer"]
+  P -.->|"Ledger implemented by"| M["(changed) kura.adapter.datomic: collection attempts"]
+  F["config files"] -.->|"start the simulated gateway, given to the schedule"| SP
+```
+
+The renewal workflow, as data (new steps after `collect-next`):
+
+```mermaid
+flowchart LR
+  F["find-next"] -->|"due"| I["issue"]
+  F -->|"not-due"| C["collect-next"]
+  I -->|"issued"| F
+  I -->|"nothing-to-settle"| C
+  C -->|"none"| D(["done"])
+  C -->|"new"| R["record-attempt"]
+  C -->|"pending"| G["charge"]
+  R -->|"recorded"| G
+  G -->|"answered"| A["record-answer"]
+  G -->|"no-answer"| D
+  A -->|"recorded"| C
 ```
 
 Parts and their one purpose each:
 
-- `kura.core.workflow` (new): run a workflow value step by step; no state of its own, a budget
-  to stop it at a boundary in tests.
-- `kura.core.renewal` (new): say what renewing one customer is, as data, and the two actions
-  (find the next month, issue it), both reading the ledger, so a rerun resumes.
-- `kura.adapter.schedule` (new): call the renewal for every tenant whose renewal rule is on,
-  for every customer, once at start and every hour after on the UTC clock (each run is
-  harmless repeated; shortcut: hourly, not at midnight exactly). A test calls its tick
-  with a fixed day. Started from the configuration like the server; `:kura/tenants` only
-  (tests, demo) starts no schedule.
-- The renewal rule: `{"fact": "renewal", "on": true|false, "from": date}`, one per `from`,
-  stored like the rounding rule (`:renewal/on`, `:renewal/effective-from`), added to every
-  tenant at start, read in `knowledge` under `:renewals`, in the rules' history. Renewal is
-  on from the `from` of the latest rule in force when it says on.
-- `port/customers` (new, the 11th operation): every customer id on record as known on a date,
-  for the schedule; refused by nothing, empty for an empty ledger.
+- `port/Payments` (new protocol): ask a payment port for an amount under a key; a key
+  asked again is answered as the first time.
+- `kura.adapter.simulated-payments` (new): a gateway that moves no money, answering as a
+  script says (paid, declined, failing before or after charging), in memory; the service
+  starts it paying everything.
+- `port/collections` and `port/record-attempt!` (new, 13 operations): what was issued as
+  a charge with its attempts, and an attempt or its answer on record.
+- `kura.adapter.datomic` (changed): an attempt is an entity keyed by its key (unique),
+  pointing at the issued entry; its answer is a second write to it. In the customer's
+  history: `{"fact": "collection", "start", "amount", "key"}`, then the same with
+  `outcome` and `reference` and, under `before`, the attempt as it stood.
+- `kura.core.renewal` (changed): four steps more, and their actions.
+- `kura.adapter.schedule` (changed): makes the keys (random, `kura_` and a UUID, so two
+  tenants sharing a gateway never share one: the core reads no randomness), passes the
+  gateway, and logs `collected=` and `unanswered=` beside `issued=`.
 
-Under review: none of the parts has two purposes. One thing to watch: `next-month` reads
-`anchor-of`, private in `kura.core`; it becomes public (or `next-month` moves into
-`kura.core`) when built.
+Under review:
+
+- `kura.core.renewal` now has two purposes, issuing and collecting, which change for
+  different reasons (the next issue, retries, touches collection only). Proposed: the
+  collection's actions move to `kura.core.collection`, the workflow value stays in
+  `kura.core.renewal` and joins the two sets of actions.
+- The answer shows in the history as a correction of the attempt (with `before`). A fact
+  of its own (`collected`) would read better; it needs a case in the history's fold.
 
 ## As built
 
-As drawn, with these changes from the prototype:
-
-- Renewal reads the rule, not an argument: a month is renewed when the renewal rule in
-  force on its first day says on (`renewing?`), so turning it off and on again skips the
-  months between. `next-month` moved into `kura.core.renewal` and `core/anchor-of` is
-  public.
-- A refusal ends the run as "nothing to settle" only when the adjustment is `:none`; an
-  overpaid month with no policy stays an error.
-- `renew!` lists the customers itself (`port/customers`) and catches one customer's
-  refusal, so the others run; `tick!` catches one tenant's failure.
-- The schedule takes `:log` and `:clock` for tests.
+As drawn, with the two changes taken at the review: the collection's actions are in
+`kura.core.collection` (the workflow value stays in `kura.core.renewal`, which merges both
+sets of actions; `renewing?` moved to `kura.core`, public), and the answer is told in the
+history as a fact of its own, `collected`, with `start`, `key`, `outcome` and `reference`.
 
 ## Evidence (run by this session, 2026-12-14)
 
-- `clojure -M:test`: 208 tests, 2955 assertions, 0 failures (the suite before: 199).
-  `clojure -M:test:pro`: 208 tests, 2994 assertions, 0 failures. `-M:demo`: the same
-  output as HEAD (the demo starts no schedule).
-- `kura.workflow-test`: a workflow of four steps with a loop and a branch, made for the
-  test, ends the same however it is stopped (goal 5).
-- `kura.renewal-test`: from 31 January to 31 May 2026 with the service down from 1 March
-  to 10 April, a 31st customer is issued 31 Jan, 28 Feb, 31 Mar (on 11 April), 30 Apr and
-  31 May, a customer cancelled from 15 April through 15 March; stopped before each of the
-  run's steps in turn and run again from that day, the same every time (goals 2, 3, 4, 6);
-  no rule, on from 1 March, off for April's months; by hand beside renewal; the schedule
-  over two tenants, a failing customer, and its Integrant key on a fixed clock (goal 7).
-- `datomic_test`: a store made before the attributes reads and records the rule. HTTP:
-  the rules' history shows a renewal rule and its correction.
-- Live, `-M:pro:serve` on `pro-kept` with the dev Hydra: tenant `hazel`, renewal on from 1
-  December, a customer signed up from 1 December; after a restart the service printed
-  `renewal 2026-12-14 tenant=hazel issued=1`, the history showed the issue recorded by
-  `renewal`, and issuing it by hand was 409 (docs/walkthrough.md, "Renewal").
-- Docs: README (a "Renewal" item, the limits), walkthrough, ARCHITECTURE ("Renewal", the
-  diagram, the parts), PRODUCT (decision record).
+- `clojure -M:test`: 212 tests, 3962 assertions, 0 failures. `clojure -M:test:pro`: 212
+  tests, 4002 assertions, 0 failures (it took about 20 minutes: the stop-anywhere tests
+  make a fresh Pro database for each step).
+- `kura.renewal-test`: eight amounts collected once each from 31 January to 31 May 2026;
+  stopped before each step in turn and run again, the ledger and the gateway's charges
+  the same (goals 2, 5); a gateway failing before and after charging asked again under the
+  same key, charged once (goal 4); a declined attempt left declined (goal 6); a refund and
+  a charge issued before renewal was on not collected; the history's `collection` and
+  `collected` (goal 3); the schedule's counts, random keys, and its log line (goal 7).
+- Live, `-M:pro:serve` on `pro-kept` with the dev Hydra: hazel's December, issued by
+  renewal before this change, was collected at start (`collected=1`), and the history over
+  HTTP showed the attempt and its answer, recorded by `renewal` (walkthrough, "Collection").
+- Docs: README ("Collection", limits), walkthrough, ARCHITECTURE (diagram, parts,
+  "Collection"), PRODUCT (decision record).
 
 ## Not checked
 
-- An hour passing in the live service: the hourly run is the same `tick!`, checked at
-  start only. A day turning over while the service runs.
-- A tenant with many customers: every run reads each one.
-- Tenant `hazel` stays in the kept store on the dev transactor and is renewed at every
-  start until its database is deleted.
+- A declined payment or a gateway failure in the live service (the dev gateway pays
+  everything); covered by tests only.
+- The Pro suite's time: about 20 minutes now; CI runs Local only.

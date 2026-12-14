@@ -21,4 +21,7 @@
                             :caller-of #ig/ref :kura.adapter.jwt/verifier
                             :port 8080}
  ;; the renewal, at start and hourly on the UTC clock, for tenants whose renewal rule is on
- :kura.adapter.schedule/renewal {:tenants #ig/ref :kura/tenants}}
+ :kura.adapter.schedule/renewal {:tenants #ig/ref :kura/tenants
+                                 :payments #ig/ref :kura.adapter.simulated-payments/payments}
+ ;; the payment port: a simulated gateway that pays everything and moves no money; a real deployment names its own adapter here
+ :kura.adapter.simulated-payments/payments {}}

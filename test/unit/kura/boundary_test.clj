@@ -54,7 +54,7 @@
 
 (deftest the-core-reads-no-clock-and-the-http-adapter-names-no-scope
   ;; the clock and the id generator reach the core as arguments; which scope a fact needs is the core's
-  (doseq [file ["src/kura/core.clj" "src/kura/core/renewal.clj" "src/kura/core/workflow.clj"]]
+  (doseq [file ["src/kura/core.clj" "src/kura/core/renewal.clj" "src/kura/core/collection.clj" "src/kura/core/workflow.clj"]]
     (is (not (re-find #"LocalDate/now|Instant/now|Clock/system|currentTimeMillis|SecureRandom" (slurp file))) file))
   (is (not (re-find #"ledger:" (slurp "src/kura/adapter/http.clj")))))
 

@@ -239,9 +239,25 @@ choice of means, the options not taken and what a real deployment must supply, u
   down are issued in order when it is up again, each on that day. A month with nothing to
   settle, as after a cancellation, is not issued, and no error is logged. Issuing by hand
   goes on beside it: a month renewal issued is settled, so issuing it by hand again is 409
-  unless a correction left something to settle. The service prints a line for a tenant it
-  issued or failed for, such as `renewal 2026-12-14 tenant=hazel issued=1`. A tenant with no
-  renewal rule is as before.
+  unless a correction left something to settle. A tenant with no renewal rule is as before.
+- **Collection.** For a tenant whose renewal is on, Kura collects every amount issued as a
+  charge on a day renewal is on, by hand or by renewal: what is due (the charge less credit
+  applied) is asked of the payment port, once. The port is a simulated gateway that moves
+  no money and pays everything; there is no real one. The attempt is on record, with a
+  random key, before the port is asked, and its answer after; the customer's history shows
+  both, recorded by `renewal`:
+
+  ```
+  {"fact":"collection","start":"2026-12-01","amount":3410,"key":"kura_...","recorded":"2026-12-14","recorded-by":"renewal"}
+  {"fact":"collected","start":"2026-12-01","key":"kura_...","outcome":"paid","reference":"sim_1","recorded":"2026-12-14","recorded-by":"renewal"}
+  ```
+
+  An attempt the port did not answer is asked again on the next run under the same key,
+  which a gateway answers as the first time without charging again. A declined attempt
+  stays declined: retrying it is not built yet. Nothing is collected for a refund, carried
+  credit, a month with nothing due, or what was issued before renewal was on. The service
+  prints a line for a tenant it issued, collected or failed for, such as
+  `renewal 2026-12-14 tenant=hazel issued=1 collected=1 unanswered=0`.
 - **The service's day is UTC.** Every write is recorded on today in UTC, by the server's
   clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
   Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged
@@ -573,8 +589,8 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   a lost answer makes a second customer. No other write takes a key; an issue sent again
   finds nothing left to settle (409). One Kura process per store: two writers are kept
   apart by a lock inside the process, and a second process would renew too. Renewal runs
-  hourly, not at midnight, and issues only; collecting the charge and retrying it are not
-  built yet. Kura only checks tokens; running the identity
+  hourly, not at midnight. Collection goes to a simulated gateway only, which forgets its
+  keys when the process stops; retrying a declined payment is not built yet. Kura only checks tokens; running the identity
   provider and registering callers is the provider's work.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a

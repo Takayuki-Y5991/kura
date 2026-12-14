@@ -32,6 +32,9 @@ flowchart LR
   RN -->|"run"| WF["kura.core.workflow: runs any workflow value"]
   RN -->|"anchor-of, month-end, acting-as, issue!"| A
   RN -->|"Ledger: customers, issued-periods, knowledge"| P
+  RN -->|"its collection steps' actions"| CO["kura.core.collection: an attempt on record before the port is asked"]
+  CO -->|"Ledger: collections, record-attempt!; Payments: charge!"| P
+  P -.->|"Payments implemented by"| SP["kura.adapter.simulated-payments: answers as scripted, keeps each key's first answer"]
   A -->|"Tenants: tenant-names, open, create!"| P
   P -.->|"Ledger implemented by"| M["kura.adapter.datomic: schema, readers, writes, Api, a lock per connection"]
   P -.->|"Tenants implemented by"| L["kura.adapter.datomic-local"]
@@ -44,7 +47,7 @@ flowchart LR
   F["config/local.edn, pro.edn, pro-kept.edn, pro-sql.edn, pro-sql-kept.edn, or production.edn from production.sample.edn"] -.->|"read by kura.service; Integrant starts the tenants as :kura/tenants"| L
   F -.-> R
   F -.->|"with -M:serve or -M:service, also the server; the dev tenants only with -M:serve, which has demo/ on its path"| H
-  F -.->|"with -M:serve or -M:service, also the renewal schedule"| Q
+  F -.->|"with -M:serve or -M:service, also the renewal schedule and the simulated gateway"| Q
   F -.->|"with -M:tenant, only the tenants"| N
   F -.->|"the verifier, and the tenant claim's name"| J
   subgraph dev ["dev tooling, outside the service"]
@@ -103,7 +106,10 @@ old value. No query mentions recorded time.
   reads one date's values as they stand, so two writes of one date are one value to it,
   and a withdrawn cancellation is absent. `rule-history` (2026-12-14) gives every write of
   a tenant-wide rule, read the same way. `customers` (2026-12-14) lists every customer on
-  record, for the renewal: eleven operations in all.
+  record, for the renewal. `collections` and `record-attempt!` (2026-12-14) read what was
+  issued as a charge with its collection attempts, and record an attempt or its answer:
+  thirteen operations in all. `Payments` (2026-12-14), the payment port: `charge!` asks for
+  an amount under a key, answered as the first time when asked again.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
   on a date, common to both bindings: the ledger record, the schema, the readers, the
   writes and the `Api` protocol of six calls, `history` the sixth (2026-12-13), so the
@@ -122,10 +128,18 @@ old value. No query mentions recorded time.
   (find the next month; issue it when it has begun, then look again), and its two actions,
   which read the ledger and issue through `core/issue!`; `renew!` runs it for every
   customer of a ledger on a day it is given, acting as `renewal`. Reads no clock.
+- `kura.core.collection` (2026-12-14): the actions of the renewal's collection steps: find
+  the next amount to collect, put an attempt on record, ask the payment port, record its
+  answer. Reads no clock and makes no key: the key generator comes as an argument.
+- `kura.adapter.simulated-payments` (2026-12-14): a payment port that moves no money. It
+  answers as a script says (paid, declined, failing before or after charging), keeps each
+  key's first answer in memory, and forgets them when the process stops. The service's
+  Integrant key `:kura.adapter.simulated-payments/payments` pays everything.
 - `kura.adapter.schedule` (2026-12-14): the service's own clock driving the renewal. Its
   Integrant key `:kura.adapter.schedule/renewal` calls `tick!` for every tenant at start
-  and every hour on the UTC day, and prints a line for each tenant it issued or failed
-  for; `tick!` takes the day, so a test drives it with any. Started by every
+  and every hour on the UTC day, with the payment port and a random key per attempt
+  (`kura_` and a UUID, as tenants share the port), and prints a line for each tenant it
+  issued, collected or failed for; `tick!` takes the day, so a test drives it with any. Started by every
   configuration that starts the server; the tests and the demo start only the tenants.
 - `kura.adapter.datomic-local`: the `Api` calls on Datomic Local's client API, and
   `Tenants` on an in-memory Local system. May require the client API.
@@ -402,7 +416,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: the `Ledger`
-  protocol of eleven operations (`customers` since 2026-12-14, `alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13, `rule-history` since 2026-12-14), the shapes of the facts as closed maps, and since
+  protocol of thirteen operations (`customers`, `collections` and `record-attempt!` since 2026-12-14, `alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13, `rule-history` since 2026-12-14), the shapes of the facts as closed maps, and since
   issue 17 the `Tenants` protocol of three. Callers use `kura.core` only. Only the two
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
@@ -1165,7 +1179,8 @@ history. A month is renewed when the rule in force on its first day says on; no 
 off (author, 2026-12-14: a tenant's choice, off unless set; a rule rather than a setting
 in the configuration, which would need a restart and keep no record of who set it).
 
-What renewing one customer on a day is, as data (`kura.core.renewal/renewal`):
+What renewing one customer on a day is, as data (`kura.core.renewal/renewal`), as first
+built; the collection's steps that follow `done` here since are under "Collection" below:
 
 ```mermaid
 flowchart LR
@@ -1208,6 +1223,48 @@ by `a-store-made-before-renewal-rules-reads-and-records-them`.
 Limits: the schedule's clock is UTC midnight's day, as the service's is; nothing tells
 anyone a month was issued; a month whose first day renewal was off for stays unissued,
 by hand or not at all.
+
+### Collection (2026-12-14)
+
+Stage 3's second issue. After issuing, the same workflow collects, for a tenant whose
+renewal is on, every amount issued as a charge with something due (the charge less credit
+applied) on a day renewal was on, whoever issued it (author, 2026-12-14). Not a refund,
+carried credit, a month with nothing due, or what was issued before renewal was on.
+
+```mermaid
+flowchart LR
+  F["find-next"] -->|"due"| I["issue"]
+  F -->|"not-due"| C["collect-next"]
+  I -->|"issued"| F
+  I -->|"nothing-to-settle"| C
+  C -->|"none"| D(["done"])
+  C -->|"new"| R["record-attempt"]
+  C -->|"pending"| G["charge"]
+  R -->|"recorded"| G
+  G -->|"answered"| A["record-answer"]
+  G -->|"no-answer"| D
+  A -->|"recorded"| C
+```
+
+Why it resumes, now that a step talks to something outside the ledger. The attempt, with
+its key, is one transaction before the port is asked; the answer is another after. A run
+stopped between them, or a port that charged and gave no answer (a timeout), leaves an
+attempt on record without an answer, and the next run asks again under the same key. That
+holds only because the port answers a key it has seen with its first answer and charges
+nothing more, as real gateways' idempotency keys do: the contract of `port/Payments`.
+Checked in `kura.renewal-test` by stopping a run before each of its steps in turn, the
+one after the port charged included, and by a gateway failing before and after charging:
+one charge per amount due every time. A declined attempt is an answer and is not asked
+again (retries are the next issue).
+
+Storage: an attempt is an entity keyed by `:collection/key` (unique), pointing at the
+issued entry, with the period's first day and the amount; its answer adds
+`:collection/outcome` and `:collection/reference`. The customer's history tells the first
+write as `collection` and the second as `collected`.
+
+Limits: the simulated gateway is in memory, so after a restart an attempt left without an
+answer is charged again in it (a real gateway keeps its keys); there is no real gateway,
+and no payment details of any kind; a declined amount stays declined.
 
 ## How a schema change reaches every tenant (issue 20)
 

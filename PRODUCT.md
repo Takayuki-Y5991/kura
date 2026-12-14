@@ -780,7 +780,8 @@ author's decision.
 3. Stage 3, first: renewal as a workflow defined as data, resumed exactly after a stop
    at any step (exit 1, and 4 for renewal). No collection yet. Built and accepted by the
    author on 2026-12-14.
-4. Stage 3: the payment port with a simulated gateway, and collection (exit 2).
+4. Stage 3: the payment port with a simulated gateway, and collection (exit 2). Built and
+   accepted by the author on 2026-12-14.
 5. Stage 3: the retry schedule as tenant data, and cancellation at the period's end
    after the last decline (exit 3).
 6. Stage 3: the operator's read-only browser view in ClojureScript, sharing `.cljc`
@@ -910,6 +911,17 @@ author's decision.
   because no step but the issue writes, and the issue is one transaction; collection will
   call outside the ledger, so the next issue tests the hypothesis where it is harder.
   Not done: midnight exactly, more than one process, telling anyone a month was issued.
+- Collection through a payment port, stage 3's second issue (2026-12-14). The author
+  chose to collect every amount issued as a charge on a day renewal is on, whoever issued
+  it, not only what renewal issued. Built: `port/Payments` with one adapter, a simulated
+  gateway that keeps each key's first answer; four steps more in the renewal workflow, their
+  actions in `kura.core.collection`; an attempt on record under a random key before the
+  port is asked, its answer after, told in the customer's history as `collection` and
+  `collected`. The riskiest hypothesis holds where it is harder: stopped before each step
+  in turn, the one after the gateway charged included, and with a gateway failing before
+  or after charging, every amount was charged once. It rests on the port's contract, a
+  key answered as the first time, which a real gateway must keep. Not done: retries, a
+  real gateway, refunds through the port.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

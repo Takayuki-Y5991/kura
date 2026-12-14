@@ -30,6 +30,12 @@
       (.withDayOfMonth same-day (min anchor (.lengthOfMonth same-day)))
       same-day)))
 
+(defn renewing?
+  "Whether the renewal rule in force on the day (the latest whose :from is not after it) says
+  on, among a ledger's renewal rules (`port/knowledge`'s :renewals). No rule is off."
+  [renewals ^LocalDate day]
+  (boolean (:on (last (sort-by :from (remove #(.isAfter ^LocalDate (:from %) day) renewals))))))
+
 (defn anchor-of
   "The customer's anchor day in its knowledge: the one recorded at its first issue, or else the
   day of the month of its first day of service, its earliest plan change; nil when it has none."

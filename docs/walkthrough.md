@@ -2,7 +2,7 @@
 
 This walks Kura's HTTP service by hand with curl, the whole cycle: tokens from the dev
 issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, a customer's
-history and the terms', what the service refuses, a new tenant on a store that lasts, and renewal on it. The README's
+history and the terms', what the service refuses, a new tenant on a store that lasts, and renewal and collection on it. The README's
 [Try it](../README.md#try-it) is its first steps; the rules these steps show are listed
 in the README under [The service's rules](../README.md#the-services-rules).
 
@@ -377,3 +377,27 @@ curl -s -H "Authorization: Bearer $(token ledger:issue)" -d "{\"start\":\"$first
 The next month is issued on the day it begins, by the first run that day. Until the
 rule is turned off, every start and every hour renews hazel; delete its `kura-kept-`
 database to be rid of it.
+
+## Collection
+
+The same run collects what was issued as a charge while renewal was on, through the
+payment port, a simulated gateway that pays everything and moves no money. Walked on
+2026-12-14, on the kept store above, after the change that added collection: hazel's
+December, issued before it, was collected at the next start (Hydra restarted too, so
+hazel's client was registered again, as above).
+
+```
+Serving on port 8080 - Ctrl-C to stop
+renewal 2026-12-14 tenant=hazel issued=0 collected=1 unanswered=0
+```
+
+```sh
+curl -s -H "Authorization: Bearer $(token ledger:audit)" "http://localhost:8080/customers/$id/history" | jq -c '.history[]'
+# {"fact":"sign-up","plan":"basic","from":"2026-12-01","recorded":"2026-12-14","recorded-by":"hazel-backend"}
+# {"fact":"issued","start":"2026-12-01","subtotal":3100,"tax":310,"total":3410,"credit-applied":0,"settled-as":"charge","recorded":"2026-12-14","recorded-by":"renewal"}
+# {"fact":"collection","start":"2026-12-01","amount":3410,"key":"kura_...","recorded":"2026-12-14","recorded-by":"renewal"}
+# {"fact":"collected","start":"2026-12-01","key":"kura_...","outcome":"paid","reference":"sim_1","recorded":"2026-12-14","recorded-by":"renewal"}
+```
+
+The attempt is on record before the gateway is asked, under a random key, and the answer
+after. Starting again collects nothing more: the amount is answered.
