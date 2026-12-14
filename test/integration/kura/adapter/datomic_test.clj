@@ -442,6 +442,28 @@
         (is (= #{[(date "2026-10-01") nil] [today "after"]} (:changes (by-of ledger (str today)))))
         (is (= "after" (:recorded-by (last (told ledger "c1")))))))))
 
+(def ^:private schema-without-anchor-day (vec (remove #(= :customer/anchor-day (:db/ident %)) datomic/schema)))
+
+(deftest a-store-made-before-anchor-days-reads-and-records-them
+  (let [store (system/tenants)
+        today (LocalDate/now java.time.ZoneOffset/UTC)
+        old (doto (with-redefs [datomic/schema schema-without-anchor-day] (core/create-tenant! store "old"))
+              (core/record! (date "2026-09-01") [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                                                 {:fact :tax-rate :percent 10 :from (date "2026-01-01")}
+                                                 {:fact :sign-up :customer "m" :plan :basic :from (date "2026-01-31")}]))]
+    (is (empty? (ident-ids (:conn old) #{:customer/anchor-day})) "made without the attribute")
+    (let [ledger (core/ledger-of (system/tenants {:prefix (:prefix store)}) "old")]
+      (is (= 1 (count (ident-ids (:conn ledger) #{:customer/anchor-day}))) "the start gave it the attribute")
+      (testing "as known before the start, no anchor is recorded and the sign-up's day stands for it"
+        (is (nil? (:anchor-day (port/knowledge ledger "m" (date "2026-02-28") (date "2026-09-01")))))
+        (is (= 3410 (:total (core/owed-for-month ledger "m" {:start (date "2026-02-28") :end (date "2026-03-31")} (date "2026-09-01"))))))
+      (testing "an issue without a recorded anchor, as before this change: the next issue records it"
+        (core/issue! ledger today "m" {:start (date "2026-01-31") :end (date "2026-02-28")})
+        (datomic/transact! (:conn ledger) today [[:db/retract [:customer/id "m"] :customer/anchor-day 31]])
+        (is (nil? (:anchor-day (port/knowledge ledger "m" (date "2026-02-28") today))))
+        (core/issue! ledger today "m" {:start (date "2026-02-28") :end (date "2026-03-31")})
+        (is (= 31 (:anchor-day (port/knowledge ledger "m" (date "2026-03-31") today))))))))
+
 (deftest a-withdrawal-retracts-its-own-cancellation-and-nothing-else
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (sign-up! "c2" :basic))
         cancel (fn [customer from reason] {:fact :cancellation :customer customer :from (date from) :reason reason})

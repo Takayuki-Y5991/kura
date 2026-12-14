@@ -7,13 +7,16 @@
   (knowledge [ledger customer-id period-start known-on]
     "Everything known on known-on that bears on the customer and the period starting on
     period-start, as one plain map: :changes :prices :tax-rates :roundings :cancellations
-    :policies :discounts, :issued for that period and :credits from every period.")
+    :policies :discounts, :issued for that period, :credits from every period, and
+    :anchor-day, the customer's anchor day as its first issue recorded it, or nil.")
   (record! [ledger recorded-on facts]
     "Stores facts of the shape `Fact` as recorded on the date, all or nothing. A fact whose
     natural key is on record corrects that fact. Refuses a date earlier than the last one
     recorded or later than today.")
-  (record-issued! [ledger recorded-on customer-id period-start adjustment]
-    "Stores a result of `owed/adjustment` as issued for the period starting on period-start.")
+  (record-issued! [ledger recorded-on customer-id period-start adjustment anchor-day]
+    "Stores a result of `owed/adjustment` as issued for the period starting on period-start, and
+    the customer's anchor day, in one write. The anchor day is recorded once: the first issue's
+    stays.")
   ;; every write about the customer, corrections and withdrawals too, which `knowledge` cannot show:
   ;; it reads one date's values as they stand, and two writes of one date are one value to it
   (history [ledger customer-id]

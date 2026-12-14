@@ -859,7 +859,7 @@
          (reify port/Ledger
            (knowledge [_ c s k] (Thread/sleep 200) (port/knowledge l c s k))
            (record! [_ on facts] (port/record! l on facts))
-           (record-issued! [_ on c s a] (port/record-issued! l on c s a))
+           (record-issued! [_ on c s a d] (port/record-issued! l on c s a d))
            (issued-periods [_ c k] (port/issued-periods l c k))
            (alone [_ f] (port/alone l f))
            (sign-up-under [_ k] (port/sign-up-under l k))
@@ -1107,6 +1107,28 @@
     (walk/postwalk #(do (when (and (map? %) (contains? % :recorded-by)) (swap! found conj %)) %) answer)
     (is (seq (get-in answer [:because :invoice :lines])))
     (is (empty? @found))))
+
+(deftest a-month-follows-the-customers-anchor-day
+  (let [tenants (empty-store)
+        ledger (core/ledger-of tenants "birch")
+        handler (on-day tenants "2026-09-01")
+        m "cus_01JF3QA5K9D7G2H4B6C8E0S1M1" f "cus_01JF3QA5K9D7G2H4B6C8E0S1F1"
+        owed #(status+error (ask handler m (str "start=" %1 "&end=" %2 "&known-on=2026-09-01")))]
+    (core/record! ledger (date "2026-09-01")
+                  [{:fact :price :plan :basic :yen 3100 :from (date "2026-01-01") :tax-treatment :exclusive}
+                   {:fact :tax-rate :percent 10 :from (date "2026-01-01")}
+                   {:fact :sign-up :customer m :plan :basic :from (date "2026-01-31")}])
+    (is (= [200 nil] (owed "2026-02-28" "2026-03-31")) "an anchor of 31 returns to the month's end")
+    (testing "28 February to 28 March: one month from any day before storage, not for this customer"
+      (is (= [400 "Refused {:start 2026-02-28, :end 2026-03-28}: one month from 2026-02-28 ends on 2026-03-31 for this customer, whose anchor day is 31"]
+             (owed "2026-02-28" "2026-03-28"))))
+    (testing "issuing takes the same rule"
+      (is (= 400 (:status (post handler issuer (issued-of m) {:start "2026-02-28" :end "2026-03-28"}))))
+      (is (= 201 (:status (post handler issuer (issued-of m) {:start "2026-02-28" :end "2026-03-31"})))))
+    (testing "a customer anchored on the 1st asks for 28 February to 31 March: read, then refused"
+      (core/record! ledger (date "2026-09-01") [{:fact :sign-up :customer f :plan :basic :from (date "2026-01-01")}])
+      (is (= [400 "Refused {:start 2026-02-28, :end 2026-03-31}: one month from 2026-02-28 ends on 2026-03-28 for this customer, whose anchor day is 1"]
+             (status+error (ask handler f "start=2026-02-28&end=2026-03-31&known-on=2026-09-01")))))))
 
 ;; a customer's history
 

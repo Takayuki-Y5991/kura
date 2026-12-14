@@ -369,10 +369,10 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   of its issuing transaction. The stored shape is unchanged: no schema change, no new port
   operation, `owed` untouched. Who withdrew it, and when, are `:tx/by` and the recorded
   date on the retracting transaction. The
-  ledger stores no billing cycle: since issue 21 it holds every period to one whole month
-  from any day and refuses to issue a period that overlaps one already issued, but it
-  does not know a customer's billing day, so it does not guard gaps and does not return
-  a month-end customer to the month's end. The day service stops is not computed.
+  ledger stores no billing cycle: since issue 21 it holds every period to one month and
+  refuses to issue a period that overlaps one already issued, and since 2026-12-14 it
+  keeps a customer's anchor day ("Periods"), but it does not guard gaps. The day
+  service stops is not computed.
   A downgrade still prorates; only cancellation keeps the whole period.
 - The rules in force on the first day of a period apply to the whole period: prices,
   the tax rate and rounding alike. A period is never split by a rule change; a tax
@@ -445,9 +445,9 @@ Every request carries `Authorization: Bearer <access token>`. Answers and errors
 JSON; an error is `{"error": "<plain message>"}`.
 
 - `GET .../owed` asks the ledger's central question. `end` is the first day after the
-  period, and since issue 21 the period is one whole month from any day, as for
-  issuing (400 otherwise), so a caller cannot read a figure it could not issue. The
-  answer is what `core/owed-as-known` returns. Any good token of the tenant may read;
+  period, and since issue 21 the period is one month for the customer ("Periods"), as
+  for issuing (400 otherwise), so a caller cannot read a figure it could not issue. The
+  answer is what `core/owed-for-month` returns. Any good token of the tenant may read;
   no scope is needed.
 - `POST /customers` signs a customer up (`core/sign-up!`). The body has the plan and
   the first day, nothing else: the server makes the id, `cus_` + ULID, and answers 201
@@ -533,7 +533,7 @@ for the JSON reader (found walking the README with curl, 2026-12-13).
 |---|---|
 | 200 | `GET .../owed`: the customer is on record as known on `known-on`. `POST .../facts`: the fact is recorded. `POST /rules`: the rule is recorded. `GET .../history`: the customer was ever on record. |
 | 201 | `POST .../issued`: the period is issued; the body holds what was issued and `recorded-on`. `POST /customers`: the customer is signed up; the body names its new id. The same sign-up sent again under its `Idempotency-Key`: the same body, the first id and recorded date. |
-| 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), a period (of `owed` or of issuing) that is not one whole month from any day, its end the same day of the next month, or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a customer's fact sent as a rule, a discount ending on or before its first day, a rule out of its bounds (a price below 0 or above 1,000,000,000 yen, a tax rate outside 0 to 100, a plan name that breaks its rule, in a rule, a sign-up or a plan change alike). An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
+| 400 | A parameter missing or not a date (the message names it), a customer id that is not `cus_` + ULID (an empty one too), a period (of `owed` or of issuing) that is not one month: before storage, one that is no month for any customer; after reading the customer, one that is not its month by its anchor day, with the right end in the message ("Periods"), or a request Jetty refuses as malformed. A body that is not a JSON object. A body that is not a fact of the route, with the core's message: an unknown fact or choice, a missing or unknown key, a date that is not one, a sign-up that names a customer or a fact, a later fact that names a customer, a sign-up or a tenant-wide rule sent as a later fact, a customer's fact sent as a rule, a discount ending on or before its first day, a rule out of its bounds (a price below 0 or above 1,000,000,000 yen, a tax rate outside 0 to 100, a plan name that breaks its rule, in a rule, a sign-up or a plan change alike). An `Idempotency-Key` that is empty, longer than 255 characters or not printable ASCII. |
 | 401 | No Bearer token, or one that is not good: malformed, unsigned or signed with another algorithm or key, from another issuer, for another audience, expired, without a tenant claim that is one non-empty string, or (issue 24) without a `sub` claim of 1 to 255 printable ASCII characters. One message for a missing token and one for a bad one, which does not say which check failed; `WWW-Authenticate: Bearer`. |
 | 403 | A write whose token lacks `ledger:write`, or `ledger:backdate` for a fact reaching a day before today, or an issue whose token lacks `ledger:issue`, or a rule whose token lacks `ledger:rules`, or `ledger:backdate` for one taking effect before today; the message names the missing scope and today. A history read whose token lacks `ledger:audit`, whatever else it holds; the message names the scope, and no day. A sign-up under an `Idempotency-Key` already recorded needs no `ledger:backdate`; under an unused key it does. A good token whose tenant this service does not have, or whose tenant claim breaks the tenant name rule: the issuer's mistake, not a missing customer. |
 | 404 | The customer not on record: as known on `known-on` for a read, today for a later fact or an issue, ever for a history. An unknown path. |
@@ -908,14 +908,44 @@ is refused because of what is on record.
 
 ## Periods (issue 21)
 
-A period is one whole month from any day: `end` is `start` plus one month by
-`java.time`'s `plusMonths`, so 12 March runs to 12 April and 31 January to 28
-February. `core/check-month!` holds the rule; `core/issue!` checks it for every caller,
-and the HTTP adapter asks it first, before the scopes and storage, for `owed` and
-issuing alike. A period that overlaps one already issued to the customer, other than
-that same period, is refused (409); an issued period's end is its first day plus one
-month, read from `port/issued-periods`, so the schema and the port did not change. The
-same period again issues an adjustment, or is 409 when nothing is left to settle.
+A period is one month: `end` is `start` plus one month by `java.time`'s `plusMonths`,
+so 12 March runs to 12 April, except from a day on the customer's anchor schedule
+(below). `core/check-month!` refuses, before the scopes and storage, a period that is no
+month for any customer; `core/issue!` and `core/owed-for-month` then read the
+customer's knowledge and refuse one that is not its month. A period that overlaps one
+already issued to the customer, other than that same period, is refused (409); an
+issued period's end is `core/month-end` of its first day, read from
+`port/issued-periods`. The same period again issues an adjustment, or is 409 when
+nothing is left to settle.
+
+### The anchor day (2026-12-14)
+
+A customer signed up on the 29th to 31st returns to the month's end after a short
+month, as Stripe, Chargebee, Recurly and Lago bill: 31 January, 28 February (29 in a
+leap year), 31 March, 30 April. `core/month-end` is the one place the rule lives: from
+the anchor day, or from a shorter month's last day, a month ends on the next such day;
+from any other day, the same day of the next month. Anchors 1 to 28 are therefore
+`plusMonths` exactly, and a period starting off the schedule (a backend restarting a
+cycle on an upgrade, or billing by calendar month) is one month as before (author,
+2026-12-14: kept, not refused).
+
+The anchor is the day of the month of the customer's first day of service, its
+earliest plan change, until the first issue, which writes it on the customer
+(`:customer/anchor-day`, added to every tenant at start) in the issuing transaction;
+from then on the recorded day stands. So a move of the sign-up before any issue moves
+the anchor with no write of its own, and one after leaves it. The anchor was not
+written at sign-up because a move would then have to rewrite it while nothing is
+issued: a business rule the core could pass to the adapter only through a new fact
+kind or by placing the rule in the adapter. `port/knowledge` carries `:anchor-day`,
+read by finding the attribute by its ident, as `:tx/by` is, so a database as known
+before the attribute was added answers nil.
+
+A customer issued to before this change has no recorded anchor; its sign-up's day
+stands for it and its next issue records it. A move of such a customer's sign-up
+before that next issue still moves its anchor. `check-month!` lets through, before
+storage, the ends an anchor of 29 to 31 can give from a month's last day, so 28
+February to 31 March reaches the customer's check, and is 400 for an anchor of 1
+(the message names 28 March).
 
 Why (tried on 2026-12-13, Basic at 3,100 yen, tax 10%): `issue!` keeps what was issued
 by the period's first day, and a period's length does not enter its price, only the
@@ -929,12 +959,10 @@ each month, over whole calendar months.
 
 Limits, written down and not fixed:
 
-- A customer signed up on the 29th to 31st drifts to the 28th after a short month: 31
-  January to 28 February, then 28 February to 28 March, and stays on the 28th; Stripe
-  returns to the month's end. Fixing it needs an anchor day per customer in the
-  ledger. Pinned by `a-month-from-the-31st-drifts-to-the-28th-after-a-short-month`.
-- Gaps are not guarded: which day billing starts is the caller's, so after 28 March a
-  caller may issue 31 March to 30 April, and 28 to 30 March are never billed.
+- Gaps are not guarded: which day billing starts is the caller's, so a caller that
+  issues 15 to 15 and then 20 to 20 leaves five days never billed.
+- The anchor cannot be chosen at sign-up or changed after the first issue (Stripe's
+  `billing_cycle_anchor`); both can be added on the recorded value.
 - Thirty-day periods are not offered: prices are monthly.
 
 ## Who made each write, and the request log (issue 24)

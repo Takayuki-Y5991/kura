@@ -120,8 +120,8 @@ routes without end.
 
 Not in stage 2, each its own issue if it is ever wanted: reading back (customers,
 rules, what was issued) and an OpenAPI document; a `Location` header; idempotency keys
-beyond the sign-up; more than one Kura process on a store; an anchor day per customer
-and guarding gaps between periods; a time zone other than UTC for the service's day;
+beyond the sign-up; more than one Kura process on a store; guarding gaps between
+periods (an anchor day per customer was done on 2026-12-14); a time zone other than UTC for the service's day;
 tuning the tenant existence check and the scan for the last recorded date; an issuer
 other than the dev Hydra, including one that writes scopes as a list; Docker Desktop,
 macOS and Windows.
@@ -727,14 +727,11 @@ author's decision.
    the password rule on PostgreSQL (percent-encode once; a raw `#` refused at start).
    Stage 2 exit 4 was walked on 2026-12-13 (accepted by the author); the stage is met.
    The candidates below are not in stage 2 (see "Stage 2 exit").
-2. An anchor day per customer, so that a customer signed up on the 29th to 31st returns
-   to the month's end after a short month, as Stripe does, instead of drifting to the
-   28th. Needs the ledger to remember the day.
-3. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
+2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-4. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-5. Stage 3: browser view in ClojureScript sharing code with the server.
+3. Stage 3: renewal and payment-retry workflow defined as data, resumable.
+4. Stage 3: browser view in ClojureScript sharing code with the server.
 
 ## Decision record
 
@@ -837,6 +834,17 @@ author's decision.
   customer's history. A tenant with no rule answers an empty list, not 404. The customer
   history's fold is shared; one new port operation; no schema change. Not done: filters,
   paging, the default rounding (not a write), a history of the tenant itself.
+- The anchor day, decided by the author on 2026-12-14 after a survey of Stripe,
+  Chargebee, Recurly, Lago and Netflix, which all bill a 29th to 31st customer on a short
+  month's last day and return to the anchor day after: Kura does the same. The anchor
+  is recorded (option A of the comparison), not derived from the sign-up each time
+  (option B), because a move of the sign-up after an issue would otherwise shift it and
+  leave the next period overlapping or off the schedule. It is recorded at the first
+  issue (means Y), not at sign-up (X), so a move before any issue moves it with no rule
+  in the adapter. Periods starting off the anchor's schedule stay one month by
+  `plusMonths` (a), not refused (b), so a backend can restart a cycle on an upgrade, as
+  Claude's plans are documented to, or bill by calendar month. Not done: choosing the
+  anchor at sign-up, changing it after the first issue, Kura answering the next period.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

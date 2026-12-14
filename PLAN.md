@@ -1,100 +1,140 @@
-# The history of tenant-wide rules
+# An anchor day per customer
 
-Status: purpose, goals and structure accepted by the author (2026-12-14). Built without a
-separate prototype (the customer history's reader was known). ARCHITECTURE.md and
-PRODUCT.md updated. Not committed.
+Status: purpose and goals agreed, open question answered (a) by the author (2026-12-14).
+Means drawn before any prototype (the stored shape changes); Y accepted by the author on
+2026-12-14 with the goals reworded for it (goal 1 at the first issue, goal 5, the history
+goal dropped). Built as drawn, one change: below. Accepted by the author on 2026-12-14.
+Not committed.
+Background: the comparison page "基準日の持ち方" (option A, recording the anchor, chosen by
+the author on 2026-12-14) and the market survey in the conversation of the same day:
+Stripe, Chargebee, Recurly and Lago all bill a 29th to 31st customer on a short month's
+last day and return to the anchor day the month after, and keep the anchor as a value of
+the subscription.
 
 ## Purpose
 
-Someone who answers for a tenant's invoices (an operator, an auditor, the tenant's own
-support) can see who recorded or corrected each tenant-wide rule (a price, tax rate,
-overpayment policy or rounding rule), when, and what it said before, so that when an
-amount is questioned they can tell whether a rule change is behind it. A customer's
-history (`GET /customers/{id}/history`) already does this for the customer's own facts and
-leaves the rules out; `owed` shows only the rules as they stand.
+A customer who signs up on the 29th, 30th or 31st is billed on the same day every month,
+on the month's last day when the month is shorter, as Stripe does, instead of drifting to
+the 28th for good after February. A tenant's backend that follows the customer's anchor
+never has to leave days unbilled to get back to the month's end.
 
 ## Goals
 
-1. `GET /rules/history` answers every write of a rule in the caller's tenant, oldest
-   first, one entry per rule, in the words of `POST /rules` (`fact`, and `plan`, `yen`,
-   `tax-treatment`, `percent`, `on-overpayment`, `mode`, `tax-level`, `from` as the kind
-   has them), with `recorded` and, when made by someone, `recorded-by`.
-2. A write that corrects a rule on record (same natural key: plan and `from` for a price
-   or policy, `from` for a tax rate or rounding rule) carries `before`, the rule as it
-   stood. A correction that changes nothing has no entry, as in a customer's history.
-3. It needs the scope `ledger:audit` and only it, as a customer's history does (it shows
-   other callers' names and values before correction). Without it, 403 before the store
-   is called.
-4. A tenant with no rule on record answers 200 with an empty list, not 404: the tenant is
-   the token's, and an empty rule book is a state, not a missing thing.
-5. It holds no customer fact and no issued entry, and a customer's history still holds no
-   rule. Another tenant's rules never come in.
-6. The schema, the stored shape, and every existing answer and refusal are as they were;
-   `clojure -M:test` and `clojure -M:test:pro` pass.
-7. README and `docs/walkthrough.md` show one call; ARCHITECTURE.md names the new port
-   operation.
+1. The customer's anchor day is the day of the month of its first day of service (its
+   earliest plan change, the sign-up unless a plan change was dated before it) until the
+   first issue, which records it on the customer in the same write; from then on it stays.
+2. One month from a day on the customer's anchor schedule (the anchor day, or a shorter
+   month's last day) ends on the next such day. For an anchor of 31: 31 January to 28
+   February, 28 February to 31 March, 31 March to 30 April are each one month; 28
+   February to 28 March is refused (400), and the message names the end the anchor gives.
+   In a leap year February's day is the 29th.
+3. Anchors 1 to 28 answer exactly as today, as do periods starting off the anchor schedule
+   (see the open question).
+4. The rule holds wherever a period is one month: `owed`, issuing, and the overlap check,
+   which takes an issued period's end from the same rule.
+5. A customer on record without an anchor (issued before this change) gets one the same
+   way, and its next issue records it; nothing else is written to old records. A move of
+   such a customer's sign-up before that next issue still moves its anchor: only stores
+   made before this change can hold that case.
+6. Moving the sign-up's day moves the anchor while nothing is issued to the customer;
+   after the first issue the anchor stays. Over HTTP and by code alike.
+7. A month's charge stays the full monthly price whatever the period's length, and
+   proration stays by the period's days. The test pinning the drift
+   (`a-month-from-the-31st-drifts-to-the-28th-after-a-short-month`) is rewritten to the new
+   behaviour; `clojure -M:test` and `clojure -M:test:pro` pass; README, walkthrough and
+   ARCHITECTURE say the new rule and drop the drift from the known limits.
+
+## Open question, answered
+
+Periods that start off the anchor schedule (for a customer signed up on 15 September, a
+period from 1 October) are kept, as today: (a), decided by the author on 2026-12-14. A
+backend that restarts a customer's cycle on an upgrade, as Claude's plans are documented
+to, can still bill it. Refusing them (b) was not taken.
 
 ## Not doing
 
-- Filters (by kind, plan or date) and paging. A tenant's rules are few; add them when one
-  is not.
-- The default rounding, which is not a write and has no entity; it is in `owed` as before.
-- Moving or withdrawing a rule: neither exists, so neither can appear.
-- A history of the tenant itself (its creation by `kura.new-tenant`).
+- An anchor chosen by the caller at sign-up (Stripe's `billing_cycle_anchor`), or changing
+  it after the first issue. Both can be added on the recorded value later.
+- Kura computing or answering the next period by itself (a route, or `end` made optional).
+  The 400 message naming the right end is the help given now.
+- Guarding gaps between periods, and periods other than one month.
 
-## Means
+## Means (drawn before a prototype: the stored shape changes)
 
-New parts are marked **new**; the rest was there and is unchanged unless said.
+Two ways to keep goals 5 and 6. Recommended: Y.
+
+- X, the anchor written at sign-up. A move of the sign-up must also rewrite the anchor
+  while nothing is issued, and write it for an old customer: a business rule the core
+  would have to pass to the adapter through `record!`, whose facts are the closed shapes
+  of `port/Fact` that HTTP also accepts, so a new internal fact kind or the rule in the
+  adapter.
+- Y, the anchor pinned at the first issue. Until then the core reads it from the
+  customer's first day of service (the earliest plan change, the sign-up unless a
+  plan change was dated before it), so a move before any issue moves it with no extra
+  write; the first issue writes it on the customer in the same transaction, and from then
+  on it stays. No new fact kind, no rule in the adapter.
+
+Y changes three goals' wording, not their effect for a new customer: goal 1 becomes "the
+first issue records the anchor"; goal 5's old customers are pinned at their next issue
+(a move of an old customer's sign-up between an earlier issue and the next one still
+moves the anchor, which only stores made before this change can hold); goal 7 is
+dropped, since the history's sign-up, moves and first issue already show which day it is.
 
 ```mermaid
 flowchart LR
-  client["auditor (ledger:audit)"] -->|"GET /rules/history"| http["kura.adapter.http: rule-history (new)"]
-  http -->|":audit-rules"| scopes["core/check-scopes! (one new request kind)"]
-  http --> corefn["core/rule-history (new)"]
-  corefn --> port["port/Ledger: rule-history, the tenth operation (new)"]
-  port --> rh["datomic/rule-history (new): the rule entities' datoms"]
-  port --> ch["datomic/customer-history: the customer's entities' datoms"]
-  rh --> th["datomic/told-history (new, pulled out of customer-history)"]
-  ch --> th
-  th --> tb["told-by and stamped (unchanged)"]
-  th --> hist[("the store's history: Api/history (unchanged)")]
+  req["owed / issue request"] --> shape["core/check-month! (shape only, before storage)"]
+  shape --> known["port/knowledge (+ :anchor-day, the pinned value or nil)"]
+  known --> anchor["core: anchor-day (new): pinned, else day of the first plan change"]
+  anchor --> mend["core: month-end (new, pure): on the anchor schedule, next anchor day; else plusMonths"]
+  mend --> chk["check the period's end (400 naming the right end) and the overlap (409)"]
+  chk --> issue["port/record-issued! (+ the anchor day)"]
+  issue --> pin[("datomic: :customer/anchor-day (new attribute), written once, with the first issued entry")]
 ```
 
 Each part's purpose:
 
-- `http/rule-history`: answer the route; the scope first (403 before any storage call),
-  then the list.
-- `core/check-scopes!` with `:audit-rules`: the same scope as a customer's history, with
-  its own refusal message ("to read the rules' history").
-- `core/rule-history`: the core's word for it; no refusal, as an empty list is a state.
-- `port/rule-history`: what any store must answer; documented in the words of `Fact`.
-- `datomic/rule-history`: pick the datoms of every entity that ever held a rule's day.
-- `datomic/told-history`: one fold for both histories: datoms → one entry per write, with
-  `before`, `recorded` and `recorded-by`, in recording order. Was the body of
-  `customer-history`; only its query moved out.
-- `told` gained the rule attributes, `kind-of` maps `:tax` to `:tax-rate`, `kind-rank`
-  gained the rule kinds, and the last sort key gained `:plan` (two prices of one list on
-  one day; a customer's list never ties there, as the core refuses one key twice in a list).
+- `month-end` (core, pure): a start and an anchor to the month's end. The only place the
+  rule lives; tested over every anchor and month.
+- `anchor-day` (core): which anchor a customer has, as known on a date.
+- `check-month!`: keeps the shape check before any storage call; the length check moves
+  after the knowledge is read, so a period of the wrong length is answered after the
+  scope check, not before it (an order change for `owed` and issuing).
+- Overlap check: an issued period's end from `month-end`, not `plusMonths`.
+- `:customer/anchor-day`: a new attribute, added to every tenant at start by the existing
+  schema step (attribute additions only).
 
-No schema, Api, adapter binding (Local, Pro) or stored shape changed. `src/` +60/−24 lines.
+## As built (2026-12-14)
+
+As drawn, with one change found on the way: `owed-as-known` stays a read of any period
+(property tests ask it for one-day periods, and it never held the month rule); the
+month rule is in a new `core/owed-for-month`, which `GET .../owed` now calls, and in
+`issue!`. `src/` +94/−27 lines in four files: `core.clj` (`month-end`, `anchor-of`,
+`check-anchored!`, `owed-for-month`, `check-month!` widened before storage, the overlap
+check and `issue!`), `port.clj` (`:anchor-day` in `knowledge`, a sixth argument to
+`record-issued!`), `adapter/datomic.clj` (the attribute, its reader, its write with the
+issued entry), `adapter/http.clj` (one call).
 
 ## Evidence (2026-12-14)
 
-- `clojure -M:test`: 195 tests, 2640 assertions, 0 failures (before: 192, 2624).
-- `clojure -M:test:pro` on the dev transactor: 195 tests, 2679 assertions, 0 failures;
+- `clojure -M:test`: 199 tests, 2669 assertions, 0 failures (before: 195, 2640).
+- `clojure -M:test:pro` on the dev transactor: 199 tests, 2708 assertions, 0 failures;
   the transactor stopped after the JVM exited.
-- New tests: the adapter (every kind, a list's order, a correction with `before`, a
-  correction that changes nothing, an empty ledger, a customer's history still without
-  rules); HTTP (the route's answer, another tenant's rule absent, the empty list, 403 with
-  no storage call for three scope sets); the core (`:audit-rules` needs `ledger:audit` only).
-- Mutation: without the `:plan` sort key the adapter test fails (two prices of one list).
-- Live, `clojure -M:serve` with the dev Hydra: the walkthrough run from "Register acme's
-  backend" through the new step; its output is in `docs/walkthrough.md`. The dev rules
-  come back without `recorded-by`, the dev price correction of 2026-08-20 with `before`.
-  The service log: 200, 201, 400, 403, 409 only, no exception. Service and Hydra stopped.
-- `boundary_test` caught the word "tenant" in the Datomic adapter's docstring; reworded.
+- `clojure -M:demo`: output identical to HEAD's (82 lines), run from a worktree of HEAD.
+- New and rewritten tests: `month-end` for anchors 29 to 31, a leap year, and every
+  other anchor over 800 days against `plusMonths`; the 31st customer's periods, the 400
+  naming the end, the overlap that only the anchor makes (29 March to 29 April);
+  the anchor moving with the sign-up until the first issue, then staying; over HTTP,
+  `owed` and issuing for an anchor of 31 and the 400 after storage for an anchor of 1;
+  a store made before the attribute: read as known before it, then an issue without a
+  recorded anchor re-recorded by the next. The drift test is gone.
+- Mutations, each caught (failures or errors in core, HTTP and adapter tests): the
+  reader naming the attribute in its clause; `month-end` ignoring the anchor; the
+  recorded anchor ignored; the anchor not written with the issue; the overlap check
+  back on `plusMonths`; `check-month!` back to `plusMonths` only.
 
 ## Not checked
 
-- `-M:serve:pro` live; PostgreSQL storage.
-- A tenant with many rules (no paging, by goal).
+- Live: `-M:serve` and the walkthrough (its steps start on today, rarely the 29th to
+  31st; the 400 message for a wrong month before storage is unchanged).
+- A move of an old customer's sign-up between an earlier issue and the next one (goal 5's
+  accepted case), beyond reading the code.

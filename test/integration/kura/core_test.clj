@@ -247,7 +247,7 @@
   (reify port/Ledger
     (knowledge [_ c s k] (Thread/sleep 200) (port/knowledge ledger c s k))
     (record! [_ on facts] (port/record! ledger on facts))
-    (record-issued! [_ on c s a] (port/record-issued! ledger on c s a))
+    (record-issued! [_ on c s a d] (port/record-issued! ledger on c s a d))
     (issued-periods [_ c k] (port/issued-periods ledger c k))
     (alone [_ f] (port/alone ledger f))
     (sign-up-under [_ k] (Thread/sleep 200) (port/sign-up-under ledger k))
@@ -290,23 +290,61 @@
     (is (= 1 (count (filter #(core/on-record? ledger % today) ["cus_01JF3R00000000000000000001" "cus_01JF3R00000000000000000002"])))
         "one customer of the two ids made")))
 
-(deftest a-month-from-the-31st-drifts-to-the-28th-after-a-short-month
-  ;; a known limit, pinned: plusMonths keeps no anchor day, so after February the
-  ;; periods start on the 28th; Stripe would return to the month's end
+(deftest month-end-follows-the-anchor-day-as-stripe-bills
+  (let [ends (fn [anchor start n] (take n (iterate #(core/month-end anchor %) (date start))))]
+    (is (= (map date ["2026-01-31" "2026-02-28" "2026-03-31" "2026-04-30" "2026-05-31"]) (ends 31 "2026-01-31" 5)))
+    (is (= (map date ["2026-01-30" "2026-02-28" "2026-03-30" "2026-04-30" "2026-05-30"]) (ends 30 "2026-01-30" 5)))
+    (is (= (map date ["2026-01-29" "2026-02-28" "2026-03-29"]) (ends 29 "2026-01-29" 3)))
+    (is (= (map date ["2028-01-31" "2028-02-29" "2028-03-31"]) (ends 31 "2028-01-31" 3)) "a leap year's February")
+    (is (= (map date ["2028-01-29" "2028-02-29" "2028-03-29"]) (ends 29 "2028-01-29" 3)))
+    (testing "anchors 1 to 28, a day off the anchor's schedule and no anchor at all are one month by plusMonths"
+      (is (empty? (for [anchor (cons nil (range 1 32))
+                        ;; 800 days from November 2027: every month length, a leap February among them
+                        ^java.time.LocalDate start (take 800 (iterate #(.plusDays ^java.time.LocalDate % 1) (date "2027-11-01")))
+                        :let [day (.getDayOfMonth start)]
+                        :when (or (nil? anchor) (<= anchor 28)
+                                  (not (or (= anchor day) (and (= day (.lengthOfMonth start)) (< day anchor)))))
+                        :when (not= (.plusMonths start 1) (core/month-end anchor start))]
+                    [anchor start]))))))
+
+(deftest a-month-from-the-31st-returns-to-the-months-end-after-a-short-month
   (let [ledger (ledger-with-rules)
-        on (date "2026-09-01")]
+        on (date "2026-09-01")
+        issue! #(core/issue! ledger on "m" {:start (date %1) :end (date %2)})]
     (core/record! ledger on [{:fact :sign-up :customer "m" :plan :basic :from (date "2026-01-31")}])
-    (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-01-31") :end (date "2026-02-28")}))))
-    (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-02-28") :end (date "2026-03-28")}))))
-    (testing "the month's end again is not one month from the 28th"
+    (is (= 3410 (:total (issue! "2026-01-31" "2026-02-28"))))
+    (testing "the 28th to the 28th is not one month for an anchor of 31: refused, naming the end"
+      (let [e (is (thrown? clojure.lang.ExceptionInfo (issue! "2026-02-28" "2026-03-28")))]
+        (is (= [:invalid 31 (date "2026-03-31")] ((juxt :kura/refusal :anchor-day :end) (ex-data e))))
+        (is (re-find #"one month from 2026-02-28 ends on 2026-03-31 for this customer, whose anchor day is 31" (ex-message e)))))
+    (is (= 3410 (:total (issue! "2026-02-28" "2026-03-31"))) "a month of 31 days costs a month")
+    (testing "15 March to 15 April overlaps the period from 28 February, which ends on 31 March"
+      (let [e (is (thrown? clojure.lang.ExceptionInfo (issue! "2026-03-15" "2026-04-15")))]
+        (is (= [:conflict [(date "2026-02-28")]] ((juxt :kura/refusal :overlapping) (ex-data e)))))
+      (is (= :conflict (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo (issue! "2026-03-29" "2026-04-29"))))))
+          "and so does 29 March to 29 April, inside it only by the anchor"))
+    (is (= 3410 (:total (issue! "2026-03-31" "2026-04-30"))))
+    (is (= #{(date "2026-01-31") (date "2026-02-28") (date "2026-03-31")} (port/issued-periods ledger "m" on)))
+    (testing "what is owed for a period asks the same rule"
       (is (= :invalid (:kura/refusal (ex-data (is (thrown? clojure.lang.ExceptionInfo
-                                                           (core/issue! ledger on "m" {:start (date "2026-02-28") :end (date "2026-03-31")}))))))))
-    (testing "15 March to 15 April overlaps the period from 28 February"
-      (let [e (is (thrown? clojure.lang.ExceptionInfo (core/issue! ledger on "m" {:start (date "2026-03-15") :end (date "2026-04-15")})))]
-        (is (= [:conflict [(date "2026-02-28")]] ((juxt :kura/refusal :overlapping) (ex-data e))))))
-    (testing "a gap is not guarded: back to the 31st, 28 to 30 March are never billed"
-      (is (= 3410 (:total (core/issue! ledger on "m" {:start (date "2026-03-31") :end (date "2026-04-30")})))))
-    (is (= #{(date "2026-01-31") (date "2026-02-28") (date "2026-03-31")} (port/issued-periods ledger "m" on)))))
+                                                           (core/owed-for-month ledger "m" {:start (date "2026-04-30") :end (date "2026-05-30")} on)))))))
+      (is (= 3410 (:total (core/owed-for-month ledger "m" {:start (date "2026-04-30") :end (date "2026-05-31")} on)))))))
+
+(deftest the-anchor-moves-with-the-sign-up-until-the-first-issue
+  (let [ledger (ledger-with-rules)
+        on (date "2026-09-01")
+        issue! #(core/issue! ledger on "m" {:start (date %1) :end (date %2)})
+        move! #(core/record! ledger on [{:fact :plan-change-moved :customer "m" :from (date %1) :to (date %2)}])]
+    (core/record! ledger on [{:fact :sign-up :customer "m" :plan :basic :from (date "2026-01-31")}])
+    (move! "2026-01-31" "2026-01-30")
+    (is (nil? (:anchor-day (port/knowledge ledger "m" (date "2026-01-30") on))) "nothing recorded before an issue")
+    (is (thrown? clojure.lang.ExceptionInfo (issue! "2026-02-28" "2026-03-31")) "no longer an anchor of 31")
+    (is (= 3410 (:total (issue! "2026-01-30" "2026-02-28"))))
+    (is (= 30 (:anchor-day (port/knowledge ledger "m" (date "2026-02-28") on))) "the first issue records it")
+    (move! "2026-01-30" "2026-01-20")
+    (testing "a move after it leaves the anchor where it was"
+      (is (= 3410 (:total (issue! "2026-02-28" "2026-03-30"))))
+      (is (= 30 (:anchor-day (port/knowledge ledger "m" (date "2026-03-30") on)))))))
 
 (deftest the-largest-price-stays-exact-and-inside-a-long
   ;; a price is at most 1,000,000,000 yen a month. The worst case of one period: two
@@ -395,7 +433,7 @@
   (reify port/Ledger
     (knowledge [_ c s k] (dissoc (port/knowledge ledger c s k) :prices))
     (record! [_ on facts] (port/record! ledger on facts))
-    (record-issued! [_ on c s a] (port/record-issued! ledger on c s a))
+    (record-issued! [_ on c s a d] (port/record-issued! ledger on c s a d))
     (issued-periods [_ c k] (port/issued-periods ledger c k))
     (alone [_ f] (port/alone ledger f))
     (sign-up-under [_ k] (port/sign-up-under ledger k))

@@ -137,7 +137,7 @@
     (fn [ledger]
       ;; a second read of the ledger; reading once would mean changing what `owed-as-known` returns
       (if (core/on-record? ledger customer-id known-on)
-        (respond 200 (core/owed-as-known ledger customer-id {:start start :end end} known-on))
+        (respond 200 (core/owed-for-month ledger customer-id {:start start :end end} known-on))
         (refuse 404 (str "no customer " (pr-str customer-id) " is on record as known on " known-on))))))
 
 (defn- recording

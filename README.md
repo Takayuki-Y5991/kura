@@ -219,12 +219,16 @@ choice of means, the options not taken and what a real deployment must supply, u
   ```
 - **The billing cycle.** A month from the day the backend chooses, normally the sign-up
   day: 12 March to 12 April, then 12 April to 12 May. `owed` and issuing take exactly
-  such a month, the end the same day of the next month (31 January runs to 28 February),
-  and anything else is 400. A month that overlaps one already issued to the customer is
-  409; the same month again issues what is left to settle, after a correction, or is 409
-  when nothing is. Kura does not guard gaps: which day billing starts is the backend's. A
-  customer signed up on the 29th to 31st moves to the 28th after a short month (31
-  January to 28 February, then 28 February to 28 March) and stays there.
+  one month, and anything else is 400. A customer's anchor day is the day of its first
+  day of service; from a day on it, or a shorter month's last day, a month ends on the
+  next such day, as Stripe bills: a customer signed up on 31 January runs to 28
+  February, then to 31 March, then to 30 April, and 28 February to 28 March is 400 with
+  the right end in the message. From any other day a month ends on the same day of the
+  next month. The first issue records the anchor day, so moving the sign-up after it
+  leaves the anchor where it was. A month that overlaps one already issued to the
+  customer is 409; the same month again issues what is left to settle, after a
+  correction, or is 409 when nothing is. Kura does not guard gaps: which day billing
+  starts is the backend's.
 - **The service's day is UTC.** Every write is recorded on today in UTC, by the server's
   clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
   Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged

@@ -14,12 +14,55 @@
   (:import (java.time Clock LocalDate)
            (java.util Random)))
 
+(defn- refuse [message data] (throw (ex-info message data)))
+(defn- show [x] (pr-str (walk/postwalk #(if (instance? LocalDate %) (symbol (str %)) %) x)))
+
+(defn month-end
+  "The day one month from start ends on, for a customer whose anchor day is anchor (1 to 31, or
+  nil for none): from a day on the anchor's schedule (the anchor day, or a shorter month's last
+  day), the next such day, so an anchor of 31 runs 31 January to 28 February to 31 March, as
+  Stripe bills; from any other day, the same day of the next month (`plusMonths`). Anchors 1 to
+  28 are always the latter."
+  [anchor ^LocalDate start]
+  (let [day (.getDayOfMonth start)
+        same-day (.plusMonths start 1)]
+    (if (and anchor (or (= anchor day) (and (= day (.lengthOfMonth start)) (< day anchor))))
+      (.withDayOfMonth same-day (min anchor (.lengthOfMonth same-day)))
+      same-day)))
+
+(defn- anchor-of
+  "The customer's anchor day in its knowledge: the one recorded at its first issue, or else the
+  day of the month of its first day of service, its earliest plan change; nil when it has none."
+  [{:keys [anchor-day changes]}]
+  (or anchor-day (when-let [froms (seq (map :from changes))] (.getDayOfMonth ^LocalDate (first (sort froms))))))
+
+(defn- check-anchored!
+  "Refuses (:invalid) a period whose end is not `month-end` of its start for the customer."
+  [known {:keys [start end] :as period}]
+  (let [anchor (anchor-of known)
+        expected (month-end anchor start)]
+    (when-not (= end expected)
+      (refuse (str "Refused " (show period) ": one month from " start " ends on " expected
+                   " for this customer, whose anchor day is " anchor)
+              {:kura/refusal :invalid :period period :anchor-day anchor :end expected}))
+    anchor))
+
+(defn- owed-from [known {:keys [start end]}]
+  (owed/adjustment (assoc known :start start :invoice (owed/invoice (assoc known :start start :end end)))))
+
 (defn owed-as-known
   "What is left to settle for the customer's period {:start :end}, as known on the date: the
-  result of `owed/adjustment`, with the invoice and the reasons under :because."
-  [ledger customer-id {:keys [start end]} known-on]
+  result of `owed/adjustment`, with the invoice and the reasons under :because. Any period."
+  [ledger customer-id {:keys [start] :as period} known-on]
+  (owed-from (port/knowledge ledger customer-id start known-on) period))
+
+(defn owed-for-month
+  "`owed-as-known` for a period that is one month for the customer's anchor day (`month-end`),
+  as `owed` over HTTP and issuing take; refuses (:invalid) any other."
+  [ledger customer-id {:keys [start] :as period} known-on]
   (let [known (port/knowledge ledger customer-id start known-on)]
-    (owed/adjustment (assoc known :start start :invoice (owed/invoice (assoc known :start start :end end))))))
+    (check-anchored! known period)
+    (owed-from known period)))
 
 (defn on-record?
   "Whether the customer is on record as known on the date. Every customer comes on record
@@ -32,9 +75,6 @@
 (def ^:private fact-schema (m/schema port/Fact))
 (def ^:private kinds (into {} (map (fn [[kind _ schema]] [kind (mapv first (m/children schema))]))
                            (m/children fact-schema)))
-
-(defn- refuse [message data] (throw (ex-info message data)))
-(defn- show [x] (pr-str (walk/postwalk #(if (instance? LocalDate %) (symbol (str %)) %) x)))
 
 (defn- check-shape [fact]
   (when-let [explained (m/explain fact-schema fact)]
@@ -196,12 +236,18 @@
      (port/record! ledger recorded-on facts))))
 
 (defn check-month!
-  "Refuses (:invalid) a period {:start :end} that is not one whole month from any day: its end
-  the same day of the next month (`plusMonths`, so 31 January runs to 28 February)."
+  "Refuses (:invalid) a period {:start :end} that cannot be one whole month for any customer, read
+  before any storage call: its end the same day of the next month (`plusMonths`), or, from a
+  month's last day, a later day of the next month, which an anchor day of 29 to 31 gives
+  (`month-end`). Which of these is the customer's is asked once its anchor is read."
   [{:keys [start end] :as period}]
   (when-not (and (map? period) (= #{:start :end} (set (keys period)))
                  (instance? LocalDate start) (instance? LocalDate end)
-                 (= end (.plusMonths ^LocalDate start 1)))
+                 (let [^LocalDate start start ^LocalDate end end same-day (.plusMonths start 1)]
+                   (or (= end same-day)
+                       (and (= (.getDayOfMonth start) (.lengthOfMonth start))
+                            (= (.withDayOfMonth end 1) (.withDayOfMonth same-day 1))
+                            (> (.getDayOfMonth end) (.getDayOfMonth same-day))))))
     (refuse (str "Refused " (show period) ": a period is {:start :end}, one whole month from any day,"
                  " its end the same day of the next month")
             {:kura/refusal :invalid :period period})))
@@ -209,11 +255,11 @@
 (defn- check-no-overlap
   "Refuses (:conflict) a period that overlaps one already issued to the customer, other than the
   same period: what was issued is kept by its first day, so an overlap would bill its days twice.
-  An issued period's end is its first day plus one month."
-  [ledger recorded-on customer-id {:keys [^LocalDate start ^LocalDate end]}]
+  An issued period's end is `month-end` of its first day for the customer's anchor."
+  [ledger recorded-on customer-id anchor {:keys [^LocalDate start ^LocalDate end]}]
   (when-let [overlapping (seq (sort (filter (fn [^LocalDate issued]
                                               (and (not= issued start) (.isBefore issued end)
-                                                   (.isBefore start (.plusMonths issued 1))))
+                                                   (.isBefore start (month-end anchor issued))))
                                             (port/issued-periods ledger customer-id recorded-on))))]
     (refuse (str "Refused the period from " start " to " end " for " customer-id ": it overlaps the period"
                  (when (next overlapping) "s") " from " (str/join ", " overlapping) " already issued")
@@ -226,17 +272,19 @@
   stores it as issued on that date and returns it, in one step, so a stale adjustment cannot
   be issued. Refuses an adjustment with nothing to settle, except a period with lines and
   nothing issued yet, such as a free one: that is issued as a record of zero. The
-  period is one whole month from any day (`check-month!`), and one that overlaps a period
-  already issued to the customer, other than the same period, is refused (`check-no-overlap`)."
+  period is one whole month for the customer's anchor day (`check-month!`, `month-end`), and
+  one that overlaps a period already issued to the customer, other than the same period, is
+  refused (`check-no-overlap`). The issue records the anchor day, so the first one fixes it."
   [ledger recorded-on customer-id {:keys [start] :as period}]
   (check-month! period)
   ;; asking and storing as one step, as in record!
   (port/alone
    ledger
    (fn []
-     (check-no-overlap ledger recorded-on customer-id period)
-     (let [{:keys [action] {:keys [invoice issued]} :because :as adjustment}
-           (owed-as-known ledger customer-id period recorded-on)]
+     (let [known (port/knowledge ledger customer-id start recorded-on)
+           anchor (check-anchored! known period)
+           _ (check-no-overlap ledger recorded-on customer-id anchor period)
+           {:keys [action] {:keys [invoice issued]} :because :as adjustment} (owed-from known period)]
        (when (and (contains? #{:none nil} action)
                   (not (and (= :none action) (seq (:lines invoice)) (empty? issued))))
          (refuse (str "Nothing to issue: " customer-id "'s period from " start
@@ -244,7 +292,7 @@
                         (str " is settled as known on " recorded-on)
                         " is overpaid, but no overpayment policy is in force for its plan; record a :policy first"))
                  {:kura/refusal :conflict :customer-id customer-id :period-start start :action action}))
-       (port/record-issued! ledger recorded-on customer-id start adjustment)
+       (port/record-issued! ledger recorded-on customer-id start adjustment anchor)
        adjustment))))
 
 (defn history

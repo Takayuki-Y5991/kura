@@ -26,6 +26,9 @@
 (def schema
   [{:db/ident :customer/id :db/valueType :db.type/string
     :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   ;; the day of the month the customer's periods follow (1 to 31), recorded with its first issue
+   {:db/ident :customer/anchor-day :db/valueType :db.type/long
+    :db/cardinality :db.cardinality/one}
    {:db/ident :plan-change/customer :db/valueType :db.type/ref
     :db/cardinality :db.cardinality/one}
    {:db/ident :plan-change/plan :db/valueType :db.type/keyword
@@ -182,12 +185,15 @@
 (defn- transact-issued!
   "Records a result of `owed/adjustment` as issued to the customer for the period starting
   on the given date, in one transaction: its amounts, action and credit applied, the lines
-  of the invoice it was measured from, and references to the facts and rules behind them."
-  [conn recorded-on by customer-id ^LocalDate period-start adjustment]
+  of the invoice it was measured from, and references to the facts and rules behind them; and the
+  customer's anchor day."
+  [conn recorded-on by customer-id ^LocalDate period-start adjustment anchor-day]
   (let [{:keys [action] {:keys [invoice policy]} :because} adjustment
         {:keys [tax-rate rounding cancellation discount]} (:because invoice)]
     (transact! conn recorded-on
-               [(cond-> {:issued/customer [:customer/id customer-id]
+               ;; the same anchor day again asserts nothing, so the first issue's stays
+               [{:db/id [:customer/id customer-id] :customer/anchor-day anchor-day}
+                (cond-> {:issued/customer [:customer/id customer-id]
                          :issued/period-start (->inst period-start)
                          :issued/subtotal (:subtotal adjustment)
                          :issued/tax (:tax adjustment)
@@ -242,6 +248,15 @@
              (cond-> (assoc (dissoc entry :txs) :recorded (->date at))
                by (assoc :recorded-by by))))
          entries)))
+
+(defn- anchor-day
+  "The customer's recorded anchor day in db, or nil. The attribute is found by its ident, not
+  named in the clause: a database as known before the start that gave it one refuses a clause
+  naming it (`up-to-date!`)."
+  [db customer-id]
+  (ffirst (q '[:find ?d :in $ ?cid
+               :where [?a :db/ident :customer/anchor-day] [?c :customer/id ?cid] [?c ?a ?d]]
+             db customer-id)))
 
 (defn plan-changes
   "Every plan change for a customer in the given database value."
@@ -611,13 +626,14 @@
        :roundings (roundings conn db) :cancellations (cancellations conn db customer-id)
        :policies (policies conn db) :discounts (discounts conn db customer-id)
        :issued (in-recording-order conn (issued conn db customer-id period-start))
+       :anchor-day (anchor-day db customer-id)
        :credits (in-recording-order conn (credits conn db customer-id))}))
   (record! [_ recorded-on facts]
     (let [db (db-of conn)]
       (transact! conn recorded-on (mapcat #(tx-data db %) facts) by)
       nil))
-  (record-issued! [_ recorded-on customer-id period-start adjustment]
-    (transact-issued! conn recorded-on by customer-id period-start adjustment)
+  (record-issued! [_ recorded-on customer-id period-start adjustment anchor-day]
+    (transact-issued! conn recorded-on by customer-id period-start adjustment anchor-day)
     nil)
   (issued-periods [_ customer-id known-on]
     (set (map (comp ->date first)
