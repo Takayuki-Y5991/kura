@@ -31,7 +31,7 @@
                (record! ledger on {:fact :rounding :mode :down :tax-level :per-month :from jan}))
       (refused #"Refused .*:tax-treatment \[\"should be either :exclusive or :inclusive\"\]"
                (record! ledger on {:fact :price :plan :pro :yen 6200 :from jan :tax-treatment :both}))
-      (refused #"Refused .*:reason \[\"should be either :customer-request or :policy-violation\"\]"
+      (refused #"Refused .*:reason \[\"should be either :customer-request, :policy-violation or :payment-failed\"\]"
                (record! ledger on {:fact :cancellation :customer "c1" :from (date on) :reason :moved-away}))
       (refused #"Refused .*:on-overpayment \[\"should be either :refund or :carry-credit\"\]"
                (record! ledger on {:fact :policy :plan :pro :on-overpayment :keep :from jan})))

@@ -2,7 +2,7 @@
 
 This walks Kura's HTTP service by hand with curl, the whole cycle: tokens from the dev
 issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, a customer's
-history and the terms', what the service refuses, a new tenant on a store that lasts, and renewal and collection on it. The README's
+history and the terms', what the service refuses, a new tenant on a store that lasts, and renewal, collection and retries on it. The README's
 [Try it](../README.md#try-it) is its first steps; the rules these steps show are listed
 in the README under [The service's rules](../README.md#the-services-rules).
 
@@ -401,3 +401,23 @@ curl -s -H "Authorization: Bearer $(token ledger:audit)" "http://localhost:8080/
 
 The attempt is on record before the gateway is asked, under a random key, and the answer
 after. Starting again collects nothing more: the amount is answered.
+
+## Retries
+
+How hard Kura tries again after a decline is hazel's rule. The dev gateway pays
+everything, so a decline, its retries and the cancellation after the last one are seen in
+the tests (`kura.renewal-test`); here, the rule. Walked on 2026-12-14, as above:
+
+```sh
+rule "{"fact":"retries","days":[1,3,7],"from":"$first"}"   # 1, 3 and 7 days after a first decline
+# {"recorded-on":"2026-12-14","rule":{"fact":"retries","days":[1,3,7],"from":"2026-12-01"}} (HTTP 200)
+rule "{"fact":"retries","days":[7,3],"from":"$first"}"
+# {"error":"Refused {:fact :retries, :days [7 3], :from 2026-12-01}: {:days [\"should rise, each day later than the one before\"]}; a :retries fact has exactly the keys [:fact :days :from]"} (HTTP 400)
+curl -s -H "Authorization: Bearer $(token ledger:audit)" http://localhost:8080/rules/history | jq -c '.history[] | select(.fact == "retries")'
+# {"fact":"retries","days":[1,3,7],"from":"2026-12-01","recorded":"2026-12-14","recorded-by":"hazel-backend"}
+```
+
+With this rule, a payment declined on a day is tried again one, three and seven days
+later; if the last is declined too, the customer is cancelled from the end of its last
+issued period, for `payment-failed`, and its history shows the attempts and the
+cancellation, recorded by `renewal`.

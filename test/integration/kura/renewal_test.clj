@@ -36,6 +36,12 @@
   (remove #(and (.isAfter ^LocalDate % (date "2026-02-28")) (.isBefore ^LocalDate % (date "2026-04-11")))
           (take 121 (iterate #(.plusDays ^LocalDate % 1) (date "2026-01-31")))))
 
+(defn- sparse-days
+  "The days a stop-anywhere test runs on: the service up only on these, so each stop is replayed
+  over few runs; 11 April catches up on 15 and 31 March."
+  []
+  (map date ["2026-01-31" "2026-02-15" "2026-02-28" "2026-04-11" "2026-04-30"]))
+
 (defn- issued
   "What the customers were issued, as [customer start recorded recorded-by total], in order."
   [ledger]
@@ -65,17 +71,18 @@
              (update-vals (renewal/renew! ledger (date "2026-05-31")) #(dissoc % :ctx)))))))
 
 (deftest stopped-before-any-step-and-run-again-the-ledger-is-the-same
-  (let [whole (issued (doto (story! (system/ledger)) (#(doseq [day (days)] (renewal/renew! % day)))))
+  (let [whole (issued (doto (story! (system/ledger)) (#(doseq [day (sparse-days)] (renewal/renew! % day)))))
         steps (let [budget (atom Long/MAX_VALUE) ledger (story! (system/ledger))]
-                (doseq [day (days)] (renewal/renew! ledger day {:budget budget}))
+                (doseq [day (sparse-days)] (renewal/renew! ledger day {:budget budget}))
                 (- Long/MAX_VALUE @budget))]
-    (is (< 40 steps))
+    (is (= 7 (count whole)) "a's five months to 30 April, b's three")
+    (is (< 20 steps))
     (doseq [k (range steps)
             :let [ledger (story! (system/ledger))
                   budget (atom k)
                   ;; the day it stopped on: its run left steps undone
-                  stopped-on (some (fn [day] (renewal/renew! ledger day {:budget budget}) (when-not (pos? @budget) day)) (days))]]
-      (doseq [day (drop-while #(.isBefore ^LocalDate % stopped-on) (days))] (renewal/renew! ledger day))
+                  stopped-on (some (fn [day] (renewal/renew! ledger day {:budget budget}) (when-not (pos? @budget) day)) (sparse-days))]]
+      (doseq [day (drop-while #(.isBefore ^LocalDate % stopped-on) (sparse-days))] (renewal/renew! ledger day))
       (is (= whole (issued ledger)) (str "stopped before step " k " on " stopped-on)))))
 
 (deftest only-months-whose-first-day-renewal-is-on-for
@@ -179,20 +186,21 @@
              (take 2 (filter #(#{:collection :collected} (:fact %)) (core/history ledger a))))))))
 
 (deftest stopped-anywhere-and-run-again-each-amount-is-charged-once
-  (let [whole (let [ledger (story! (system/ledger))] (run-days! ledger (days) (payments/simulated) (keys-from) nil) (collected ledger))
+  (let [whole (let [ledger (story! (system/ledger))] (run-days! ledger (sparse-days) (payments/simulated) (keys-from) nil) (collected ledger))
         steps (let [budget (atom Long/MAX_VALUE)]
-                (run-days! (story! (system/ledger)) (days) (payments/simulated) (keys-from) budget)
+                (run-days! (story! (system/ledger)) (sparse-days) (payments/simulated) (keys-from) budget)
                 (- Long/MAX_VALUE @budget))]
-    (is (< 100 steps))
+    (is (= 7 (count whole)))
+    (is (< 40 steps))
     (doseq [k (range steps)
             :let [ledger (story! (system/ledger))
                   gateway (payments/simulated)
                   new-key (keys-from)
                   budget (atom k)
-                  stopped-on (some (fn [day] (run-days! ledger [day] gateway new-key budget) (when-not (pos? @budget) day)) (days))]]
-      (run-days! ledger (drop-while #(.isBefore ^LocalDate % stopped-on) (days)) gateway new-key nil)
+                  stopped-on (some (fn [day] (run-days! ledger [day] gateway new-key budget) (when-not (pos? @budget) day)) (sparse-days))]]
+      (run-days! ledger (drop-while #(.isBefore ^LocalDate % stopped-on) (sparse-days)) gateway new-key nil)
       (is (= whole (collected ledger)) (str "stopped before step " k " on " stopped-on))
-      (is (= 8 (count (payments/charges gateway))) (str "charges, stopped before step " k)))))
+      (is (= 7 (count (payments/charges gateway))) (str "charges, stopped before step " k)))))
 
 (deftest a-gateway-that-does-not-answer-is-asked-again-under-the-same-key
   (doseq [failure [:fail-before :fail-after]]
@@ -223,3 +231,87 @@
         (is (= [[a "2026-01-31" 3410 []]] (filter #(= a (first %)) (collected ledger)))
             "the charge issued on 31 January, before renewal was on, is not collected; the refund is no charge")
         (is (not-any? #(= a (:customer %)) (payments/charges gateway)))))))
+
+;; --- retries and cancellation after the last decline
+
+(defn- retries! [ledger on days]
+  (core/record! ledger (date on) [{:fact :retries :days days :from (date "2026-01-01")}]))
+
+(defn- cancellations
+  "The customer's cancellations for a failed payment (b also has its own, from 15 April)."
+  [ledger customer]
+  (vec (for [{:keys [fact from reason recorded recorded-by]} (core/history ledger customer)
+             :when (and (= :cancellation fact) (= :payment-failed reason))]
+         [(str from) reason (str recorded) recorded-by])))
+
+(defn- attempts-of
+  "The customer's attempts for its first amount: [[day answered outcome] ...]."
+  [ledger customer]
+  (mapv (juxt (comp str :answered) :outcome) (:attempts (first (port/collections ledger customer)))))
+
+(defn- february [] (take 20 (iterate #(.plusDays ^LocalDate % 1) (date "2026-01-31"))))
+
+(deftest a-declined-amount-is-retried-on-the-rules-days-then-the-customer-is-cancelled
+  (let [ledger (doto (story! (system/ledger)) (retries! "2026-01-31" [1 3 7]))
+        gateway (payments/simulated #(if (= b (:customer %)) :declined :paid))]
+    (run-days! ledger (february) gateway (keys-from) nil)
+    (is (= [["2026-01-31" :declined] ["2026-02-01" :declined] ["2026-02-03" :declined] ["2026-02-07" :declined]]
+           (attempts-of ledger b))
+        "first declined on 31 January, retried one, three and seven days after")
+    (is (= [["2026-02-15" :payment-failed "2026-02-07" "renewal"]] (cancellations ledger b))
+        "cancelled from the end of its last issued period, the day the last retry was declined")
+    (is (= ["2026-01-15"] (map str (sort (port/issued-periods ledger b (date "2026-02-19"))))) "nothing issued after")
+    (is (= [] (cancellations ledger a)) "a paid")
+    (is (= 3410 (:due (first (port/collections ledger b)))) "the declined amount stays due on record")))
+
+(deftest changing-the-retry-rule-changes-the-days-with-no-code-change
+  (let [ledger (doto (story! (system/ledger)) (retries! "2026-01-31" [2]))
+        gateway (payments/simulated #(if (= b (:customer %)) :declined :paid))]
+    (run-days! ledger (february) gateway (keys-from) nil)
+    (is (= [["2026-01-31" :declined] ["2026-02-02" :declined]] (attempts-of ledger b)))
+    (is (= [["2026-02-15" :payment-failed "2026-02-02" "renewal"]] (cancellations ledger b))))
+  (testing "no retry: cancelled at the first decline"
+    (let [ledger (doto (story! (system/ledger)) (retries! "2026-01-31" []))]
+      (run-days! ledger (february) (payments/simulated #(if (= b (:customer %)) :declined :paid)) (keys-from) nil)
+      (is (= [["2026-01-31" :declined]] (attempts-of ledger b)))
+      (is (= [["2026-02-15" :payment-failed "2026-01-31" "renewal"]] (cancellations ledger b))))))
+
+(deftest a-retry-paid-ends-the-retries
+  (let [ledger (doto (story! (system/ledger)) (retries! "2026-01-31" [1 3 7]))
+        ;; b's first attempt of all is declined, every later one paid
+        gateway (payments/simulated #(if (and (= b (:customer %)) (= "k2" (:key %))) :declined :paid))]
+    (run-days! ledger (february) gateway (keys-from) nil)
+    (is (= [["2026-01-31" :declined] ["2026-02-01" :paid]] (attempts-of ledger b)))
+    (is (= [] (cancellations ledger b)))
+    (is (= ["2026-01-15" "2026-02-15"] (map str (sort (port/issued-periods ledger b (date "2026-02-19"))))))))
+
+(deftest a-withdrawn-cancellation-for-a-failed-payment-is-not-made-again
+  (let [ledger (doto (story! (system/ledger)) (retries! "2026-01-31" []))
+        gateway (payments/simulated #(if (= b (:customer %)) :declined :paid))]
+    (run-days! ledger [(date "2026-01-31")] gateway (keys-from) nil)
+    (core/record! ledger (date "2026-02-01") [{:fact :cancellation-withdrawn :customer b :from (date "2026-02-15")}])
+    (run-days! ledger [(date "2026-02-01") (date "2026-02-02")] gateway (keys-from) nil)
+    (is (= [["2026-02-15" :payment-failed "2026-01-31" "renewal"]] (cancellations ledger b)))
+    (is (= [["2026-01-31" :declined]] (attempts-of ledger b)) "and the amount is not tried again")))
+
+(deftest retries-stopped-anywhere-and-run-again-charge-and-cancel-once
+  (let [days (map date ["2026-01-31" "2026-02-01" "2026-02-03"])
+        fresh #(doto (story! (system/ledger)) (retries! "2026-01-31" [1 3]))
+        script #(if (= b (:customer %)) :declined :paid)
+        state (fn [ledger] [(collected ledger) (cancellations ledger b)])
+        whole (let [ledger (fresh)] (run-days! ledger days (payments/simulated script) (keys-from) nil) (state ledger))
+        steps (let [budget (atom Long/MAX_VALUE)]
+                (run-days! (fresh) days (payments/simulated script) (keys-from) budget)
+                (- Long/MAX_VALUE @budget))]
+    (is (= [["2026-02-15" :payment-failed "2026-02-03" "renewal"]] (second whole)))
+    (doseq [k (range steps)
+            :let [ledger (fresh)
+                  gateway (payments/simulated script)
+                  new-key (keys-from)
+                  budget (atom k)
+                  stopped-on (some (fn [day] (run-days! ledger [day] gateway new-key budget) (when-not (pos? @budget) day)) days)]]
+      (run-days! ledger (drop-while #(.isBefore ^LocalDate % stopped-on) days) gateway new-key nil)
+      (is (= whole (state ledger)) (str "stopped before step " k " on " stopped-on))
+      ;; one answer per attempt: a's first, b's first and two retries
+      (is (= 4 (count (:answers @(:state gateway)))) (str "attempts asked, stopped before step " k))
+      (is (= 1 (count (payments/charges gateway))) (str "charges, stopped before step " k)))))

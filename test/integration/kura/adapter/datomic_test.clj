@@ -464,7 +464,7 @@
         (core/issue! ledger today "m" {:start (date "2026-02-28") :end (date "2026-03-31")})
         (is (= 31 (:anchor-day (port/knowledge ledger "m" (date "2026-03-31") today))))))))
 
-(def ^:private schema-without-renewal (vec (remove #(= "renewal" (namespace (:db/ident %))) datomic/schema)))
+(def ^:private schema-without-renewal (vec (remove #(#{"renewal" "retries"} (namespace (:db/ident %))) datomic/schema)))
 
 (deftest a-store-made-before-renewal-rules-reads-and-records-them
   (let [store (system/tenants)
@@ -475,6 +475,7 @@
     (let [ledger (core/ledger-of (system/tenants {:prefix (:prefix store)}) "old")]
       (is (= 2 (count (ident-ids (:conn ledger) #{:renewal/on :renewal/effective-from}))) "the start gave them")
       (is (= [] (:renewals (port/knowledge ledger "m" (date "2026-01-01") (date "2026-09-01")))) "as known before the start")
+      (is (= [] (:retries (port/knowledge ledger "m" (date "2026-01-01") (date "2026-09-01")))) "and no retry rule")
       (core/record! ledger today [{:fact :renewal :on true :from (date "2026-10-01")}])
       (is (= [{:on true :from (date "2026-10-01") :recorded today}]
              (map #(dissoc % :id) (:renewals (port/knowledge ledger "m" (date "2026-01-01") today)))))

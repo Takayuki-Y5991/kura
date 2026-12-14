@@ -164,8 +164,10 @@ choice of means, the options not taken and what a real deployment must supply, u
   characters is 401.
 - **Terms.** A tenant's terms are rules posted to `/rules`, each with the day it takes
   effect: a price per plan (0 to 1,000,000,000 whole yen a month), a tax rate (0 to 100
-  percent), an overpayment policy per plan, a rounding rule and a renewal rule.
-  - A rule with the same plan and day, or the same day for a tax rate, rounding or renewal rule,
+  percent), an overpayment policy per plan, a rounding rule, a renewal rule and a retry
+  rule.
+  - A rule with the same plan and day, or the same day for a tax rate, rounding, renewal or
+    retry rule,
     corrects the one on record; one corrected for a day already billed shows as an
     adjustment to issue.
   - A plan name is 1 to 32 lowercase letters, digits and hyphens, starting with a
@@ -199,7 +201,7 @@ choice of means, the options not taken and what a real deployment must supply, u
   never over HTTP) are not marked as such, and come by kind, then by day. Rules are not in
   it; they have a history of their own. A customer never on record is 404.
 - **The rules' history.** `GET /rules/history` needs `ledger:audit` too, and answers every
-  write of a price, tax rate, policy, rounding or renewal rule in the tenant, oldest first, in the
+  write of a price, tax rate, policy, rounding, renewal or retry rule in the tenant, oldest first, in the
   words of `POST /rules`, with `recorded`, `recorded-by` and, on a correction, `before`:
 
   ```
@@ -253,11 +255,20 @@ choice of means, the options not taken and what a real deployment must supply, u
   ```
 
   An attempt the port did not answer is asked again on the next run under the same key,
-  which a gateway answers as the first time without charging again. A declined attempt
-  stays declined: retrying it is not built yet. Nothing is collected for a refund, carried
+  which a gateway answers as the first time without charging again. Nothing is collected for a refund, carried
   credit, a month with nothing due, or what was issued before renewal was on. The service
   prints a line for a tenant it issued, collected or failed for, such as
   `renewal 2026-12-14 tenant=hazel issued=1 collected=1 unanswered=0`.
+- **Retries, and the last decline.** `{"fact": "retries", "days": [1, 3, 7], "from":
+  "<day>"}` on `/rules` has a declined payment tried again, under a new key, one, three
+  and seven days after its first decline (0 to 10 days, each 1 to 60, rising; 400
+  otherwise). A paid retry ends them. When the last one the rule allows is declined, the
+  customer is cancelled from the end of its last issued period, recorded by `renewal`
+  with the reason `payment-failed`, as any cancellation: no month after it is issued, and
+  the declined amount stays due on record. `"days": []` cancels at the first decline. The
+  rule a payment follows is the one in force on the day of its first decline. With no retry
+  rule, a declined payment stays declined and nothing is cancelled. A cancellation for a
+  failed payment that is withdrawn is not made again.
 - **The service's day is UTC.** Every write is recorded on today in UTC, by the server's
   clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
   Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged
@@ -590,7 +601,8 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   finds nothing left to settle (409). One Kura process per store: two writers are kept
   apart by a lock inside the process, and a second process would renew too. Renewal runs
   hourly, not at midnight. Collection goes to a simulated gateway only, which forgets its
-  keys when the process stops; retrying a declined payment is not built yet. Kura only checks tokens; running the identity
+  keys when the process stops; the dev gateway pays everything, so a decline is seen in
+  the tests only. Kura only checks tokens; running the identity
   provider and registering callers is the provider's work.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a

@@ -531,7 +531,7 @@
         (is (re-find #"a later fact is a map whose :fact is one of \[:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount\]"
                      (second (refused (facts-of c1) fact)))
             (pr-str fact)))
-      (is (re-find #":reason \[\"should be either :customer-request or :policy-violation\"\]"
+      (is (re-find #":reason \[\"should be either :customer-request, :policy-violation or :payment-failed\"\]"
                    (second (refused (facts-of c1) {:fact "cancellation" :from today :reason "moved-away"}))))
       (is (re-find #":until 2026-12-01 is not after :from 2026-12-01"
                    (second (refused (facts-of c1) {:fact "discount" :percent 10 :from "2026-12-01" :until "2026-12-01"})))))
@@ -975,7 +975,13 @@
                             [(assoc basic-price :tax-treatment "other") "tax-treatment: should be either :exclusive or :inclusive"]
                             [(assoc basic-price :colour "red") "colour: disallowed key"]
                             [(dissoc basic-price :yen) "yen: missing required key"]
-                            [{:fact "policy" :plan "basic" :on-overpayment "keep" :from today} "on-overpayment: should be either :refund or :carry-credit"]]]
+                            [{:fact "policy" :plan "basic" :on-overpayment "keep" :from today} "on-overpayment: should be either :refund or :carry-credit"]
+                            [{:fact "retries" :days [3 1] :from today} "days: should rise, each day later than the one before"]
+                            [{:fact "retries" :days [1 1] :from today} "days: should rise, each day later than the one before"]
+                            [{:fact "retries" :days [0] :from today} "days: should be at least 1"]
+                            [{:fact "retries" :days [61] :from today} "days: should be at most 60"]
+                            [{:fact "retries" :days (vec (range 1 12)) :from today} "days: should have at most 10 elements"]
+                            [{:fact "retries" :days "1,3" :from today} "days: invalid type"]]]
       (let [[status error] (status+error (post handler ruler "/rules" rule))]
         (is (= 400 status) (pr-str rule))
         (is (str/includes? error (str "[\"" (second (str/split message #": " 2)))) (pr-str [rule error]))))
@@ -1212,6 +1218,8 @@
     (send "2026-10-04" "desk-a" {:fact "rounding" :mode "half-even" :tax-level "per-line" :from "2026-01-01"})
     (send "2026-10-05" "desk-b" {:fact "renewal" :on true :from "2026-11-01"})
     (send "2026-10-06" "desk-a" {:fact "renewal" :on false :from "2026-11-01"})
+    (send "2026-10-07" "desk-b" {:fact "retries" :days [1 3 7] :from "2026-11-01"})
+    (send "2026-10-08" "desk-b" {:fact "retries" :days [] :from "2026-11-01"})
     (is (= {:status 200
             :body {:history [{:fact "price" :plan "basic" :yen 3100 :tax-treatment "exclusive" :from "2026-01-01"
                               :recorded "2026-10-01" :recorded-by "desk-a"}
@@ -1225,7 +1233,10 @@
                               :recorded "2026-10-04" :recorded-by "desk-a"}
                              {:fact "renewal" :on true :from "2026-11-01" :recorded "2026-10-05" :recorded-by "desk-b"}
                              {:fact "renewal" :on false :from "2026-11-01" :before {:on true :from "2026-11-01"}
-                              :recorded "2026-10-06" :recorded-by "desk-a"}]}}
+                              :recorded "2026-10-06" :recorded-by "desk-a"}
+                             {:fact "retries" :days [1 3 7] :from "2026-11-01" :recorded "2026-10-07" :recorded-by "desk-b"}
+                             {:fact "retries" :days [] :from "2026-11-01" :before {:days [1 3 7] :from "2026-11-01"}
+                              :recorded "2026-10-08" :recorded-by "desk-b"}]}}
            (select-keys (read-rules) [:status :body]))
         "and none of another tenant's")))
 

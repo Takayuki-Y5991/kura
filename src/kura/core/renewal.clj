@@ -16,11 +16,13 @@
   as after a cancellation, ends the issuing, with no error. Then collect what is due: each
   attempt is on record before the payment port is asked, so a run stopped after the port
   charged finds it and asks again under its key, which charges nothing more. A port that does
-  not answer leaves the attempt for the next run."
+  not answer leaves the attempt for the next run. A declined amount is tried again on the
+  retry rule's days; after its last decline, the customer is cancelled."
   {:start :find-next
    :steps {:find-next {:action :next-month :then {:due :issue :not-due :collect-next}}
            :issue {:action :issue :then {:issued :find-next :nothing-to-settle :collect-next}}
-           :collect-next {:action :next-collection :then {:none :done :new :record-attempt :pending :charge}}
+           :collect-next {:action :next-collection :then {:none :done :new :record-attempt :pending :charge :give-up :cancel}}
+           :cancel {:action :cancel :then {:cancelled :collect-next}}
            :record-attempt {:action :record-attempt :then {:recorded :charge}}
            :charge {:action :charge :then {:answered :record-answer :no-answer :done}}
            :record-answer {:action :record-answer :then {:recorded :collect-next}}}})

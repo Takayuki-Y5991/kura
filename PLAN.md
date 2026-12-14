@@ -1,88 +1,72 @@
-# Collection through a payment port
+# Retries as tenant data, and cancellation after the last decline
 
-Status: purpose and goals agreed by the author, every issued amount collected (2026-12-14).
-Structure agreed (2026-12-14), with both changes under review taken. Built; accepted by the
-author on 2026-12-14.
-Stage 3's second issue (PRODUCT.md, "Stage 3", exit 2). Renewal (the first issue,
-`218dc16`) resumed exactly because its one writing step was a transaction in the ledger;
-collection calls something outside the ledger, which is where the stage's riskiest
-hypothesis is really tested.
+Status: purpose and goals agreed by the author, days counted from the first decline
+(2026-12-14). Structure agreed (2026-12-14). Built; accepted by the author on 2026-12-14.
+Not committed.
+Stage 3's third issue (PRODUCT.md, "Stage 3", exit 3). Collection (`adec3e0`) leaves a
+declined payment declined; this issue retries it on a schedule the tenant sets, and
+settles the customer when the last retry is declined too.
 
 ## Purpose
 
-A tenant whose renewal is on has what it issued collected, not only issued: Kura asks a
-payment port for the amount due and records what came back. For the learner and the
-reader: the renewal workflow, still data, gains a step that talks to the outside, and a
-run stopped at any point, even between asking the gateway and recording its answer,
-resumes without charging anyone twice or skipping a charge.
+A tenant decides, as data, how hard Kura tries to collect a declined payment and what
+happens when it gives up: retries on the days it lists, then the customer cancelled at
+the end of its current period, as the author chose for stage 3. For the reader, the
+claim "rules as data" reaches the workflow: changing the tenant's retry rule changes when
+Kura retries, with no code change, and the retries resume after a stop as exactly as the
+first attempt does.
 
 ## Goals
 
-1. A payment port: `charge` of an amount to a customer under a key, answered paid or
-   declined (or failing, as a timeout). Its one adapter is a simulated gateway, in
-   memory, answering as a test scripts it, and answering a key it has seen with its first
-   answer, without charging again, as real gateways do with idempotency keys.
-2. For a tenant whose renewal rule is on, every amount issued with something due (the
-   charge less credit applied) on a day renewal is on is collected once, so turning it on
-   does not collect what was issued before: the attempt, with its key, is recorded
-   before the call, and its outcome (paid or declined, with the gateway's reference)
-   after it. Nothing is collected for a month settled with nothing due, a refund or
-   carried credit.
-3. Each attempt and its outcome is a fact with its two dates, in the customer's history
-   (`GET /customers/:id/history`), and recorded by `renewal`.
-4. An attempt recorded with no outcome (the process stopped, or the gateway failed or
-   timed out) is asked again under the same key on the next run, so the gateway charges
-   once whatever happened.
-5. Resumable: in a test, a run stopped before every step and also at the point after
-   the gateway charged and before its answer was recorded, then run again, leaves the
-   same ledger as a run never stopped, and the gateway holds one charge per amount due.
-6. A declined attempt stays declined: no retry yet (the next issue), and the customer's
-   renewal goes on.
-7. The service starts the simulated gateway from its configuration, paying everything
-   (dev); `-M:test` and `-M:test:pro` pass; README, walkthrough and ARCHITECTURE say what
-   is collected and how it shows.
+1. A retry rule, tenant-wide and dated like the others, on `POST /rules`
+   (`ledger:rules`): `{"fact": "retries", "days": [1, 3, 7], "from": day}`, the days after
+   the first decline on which to try again, 0 to 10 of them, each 1 to 60, rising; in the
+   rules' history. The rule in force on the day of the first decline is the one followed.
+2. A declined amount is tried again, as a new attempt under a new key, on each listed day
+   after its first decline, by the first run on or after that day; a paid answer ends
+   the retries. A tenant with no retry rule retries nothing, as today.
+3. When the last attempt the rule allows is declined, the customer is cancelled from the
+   end of its last issued period, a cancellation recorded by `renewal` with the reason
+   `payment-failed`, through the cancellation as it is (no service after the period it
+   has, nothing more issued), unless it is already cancelled from that day or earlier.
+   With no retry rule, nothing is cancelled, as today. `payment-failed` is a reason a
+   caller may send too.
+4. Each retry and its answer, and the cancellation, show in the customer's history; a
+   declined amount stays owed on record (no write-off).
+5. Changing the rule's days changes the days retried, with no code change (a test).
+6. Resumable as before: a run stopped before each step and run again leaves the same
+   ledger and one charge per attempt; a cancellation is recorded once.
+7. The suite stays quick: the stop-anywhere tests use a shorter story, so `clojure -M:test`
+   in CI takes under 10 minutes again (15 at `adec3e0`).
+8. `-M:test` and `-M:test:pro` pass; README, walkthrough and ARCHITECTURE say how retries
+   are set and what the last decline does.
 
 ## Not doing
 
-- Retries and cancellation after the last decline (the next issue).
-- Refunds paid out through the port, a real gateway, card or payment method data, a
-  customer's payment details of any kind.
-- Collection for a tenant whose renewal is off; collecting over HTTP on request.
-- A gateway that remembers keys across a restart: the simulated one is in memory, so after
-  a restart an attempt left without an outcome is charged again in it. A real gateway keeps
-  its keys; the test keeps one gateway across the stop.
+- Suspending a customer until paid, leaving one past due, or a tenant choosing among
+  these (the author chose cancellation for stage 3).
+- Writing off the declined amount, dunning emails or any notice, smart retry timing.
+- Retrying an attempt the gateway did not answer: that is asked again under its own key
+  on every run, as now, and is not a decline.
 
 ## Open question for the author
 
-Which amounts are collected for a tenant with renewal on. Recommended: every issued amount
-with something due, whoever issued it, so an adjustment issued by hand after a backdated
-plan change is collected too. The alternative, only what renewal issued, leaves
-hand-issued charges for the tenant to collect elsewhere.
+When the retry days count from. Recommended: from the first decline, so the rule reads as
+the whole schedule at once (`[1, 3, 7]` is one day, three days and a week after it). The
+alternative, each from the previous attempt, makes `[1, 3, 7]` mean days 1, 4 and 11.
 
 ## Means (drawn from the prototype, 2026-12-14; agreed by the author the same day)
 
-The prototype is built with its tests (`kura.renewal-test`, 212 tests in the suite, 0
-failures on Local). From 31 January to 31 May 2026 with the service down six weeks, each of
-the eight amounts issued was charged once and recorded paid; stopped before each step of
-the run in turn, including after the gateway charged and before its answer was recorded,
-and run again, the ledger and the gateway's charges were the same every time. A gateway
-that failed before or after charging was asked again on the next run under the same key
-and charged once.
+The prototype is built with its tests (217 tests, 0 failures on Local, the suite in 48
+seconds, down from about 7 minutes: the stop-anywhere tests now run on the days something
+happens, not every day). With `[1, 3, 7]`, a payment declined on 31 January was tried on 1,
+3 and 7 February, and on the 7th, declined again, the customer was cancelled from 15
+February, the end of its last issued period, by `renewal` for `payment-failed`; nothing
+was issued after. `[2]` gives 2 February instead, `[]` cancels at the first decline, a paid
+retry ends the retries. Stopped before each step of a run with retries and run again: the
+same attempts, one cancellation.
 
-New parts are marked (new); changed ones (changed).
-
-```mermaid
-flowchart LR
-  Q["(changed) kura.adapter.schedule: a random key per attempt"] -->|"renew! with payments and new-key"| RN["(changed) kura.core.renewal: the workflow value, now with collection, and its actions"]
-  RN -->|"run"| WF["kura.core.workflow"]
-  RN -->|"collections, record-attempt!"| P{{"(changed) kura.port: Ledger, and Payments (new)"}}
-  RN -->|"charge!"| P
-  P -.->|"Payments implemented by"| SP["(new) kura.adapter.simulated-payments: answers as scripted, keeps each key's first answer"]
-  P -.->|"Ledger implemented by"| M["(changed) kura.adapter.datomic: collection attempts"]
-  F["config files"] -.->|"start the simulated gateway, given to the schedule"| SP
-```
-
-The renewal workflow, as data (new steps after `collect-next`):
+The renewal workflow, as data; new: `give-up` and `cancel`.
 
 ```mermaid
 flowchart LR
@@ -91,67 +75,59 @@ flowchart LR
   I -->|"issued"| F
   I -->|"nothing-to-settle"| C
   C -->|"none"| D(["done"])
-  C -->|"new"| R["record-attempt"]
+  C -->|"new: a first attempt, or a retry whose day has come"| R["record-attempt"]
   C -->|"pending"| G["charge"]
+  C -->|"give-up: the rule's last attempt declined"| X["cancel"]
+  X -->|"cancelled"| C
   R -->|"recorded"| G
   G -->|"answered"| A["record-answer"]
   G -->|"no-answer"| D
   A -->|"recorded"| C
 ```
 
-Parts and their one purpose each:
+Parts and their one purpose each (changed only; nothing new):
 
-- `port/Payments` (new protocol): ask a payment port for an amount under a key; a key
-  asked again is answered as the first time.
-- `kura.adapter.simulated-payments` (new): a gateway that moves no money, answering as a
-  script says (paid, declined, failing before or after charging), in memory; the service
-  starts it paying everything.
-- `port/collections` and `port/record-attempt!` (new, 13 operations): what was issued as
-  a charge with its attempts, and an attempt or its answer on record.
-- `kura.adapter.datomic` (changed): an attempt is an entity keyed by its key (unique),
-  pointing at the issued entry; its answer is a second write to it. In the customer's
-  history: `{"fact": "collection", "start", "amount", "key"}`, then the same with
-  `outcome` and `reference` and, under `before`, the attempt as it stood.
-- `kura.core.renewal` (changed): four steps more, and their actions.
-- `kura.adapter.schedule` (changed): makes the keys (random, `kura_` and a UUID, so two
-  tenants sharing a gateway never share one: the core reads no randomness), passes the
-  gateway, and logs `collected=` and `unanswered=` beside `issued=`.
+- `kura.core.collection` (changed): decide the next step for each amount due from its
+  attempts and the retry rule in force on its first decline (`step-for`, pure), and the
+  `cancel` action, which records the cancellation through `core/record!`. It reads the
+  customer's history only when giving up, to leave alone a cancellation for a failed
+  payment that was made and withdrawn.
+- `port/Fact` (changed): the retry rule `{:fact :retries :days [...] :from}`, and the reason
+  `:payment-failed`.
+- `kura.adapter.datomic` (changed): the retry rule stored as an edn string, one value the
+  rule corrects whole, read by its idents; attempts read in the order recorded (their keys
+  are random, so the key no longer orders them) with the day each was answered.
 
 Under review:
 
-- `kura.core.renewal` now has two purposes, issuing and collecting, which change for
-  different reasons (the next issue, retries, touches collection only). Proposed: the
-  collection's actions move to `kura.core.collection`, the workflow value stays in
-  `kura.core.renewal` and joins the two sets of actions.
-- The answer shows in the history as a correction of the attempt (with `before`). A fact
-  of its own (`collected`) would read better; it needs a case in the history's fold.
+- The days are stored as a string, not as a list of numbers: a list would need its old
+  values retracted on a correction. Reads back as the vector sent.
+- Which rule a payment follows: the one in force on the day of its first decline, as known
+  now (goal 1). So a rule taking effect after the first decline does not change that
+  payment's schedule, but a correction of the rule in force (the same `from`) does.
 
 ## As built
 
-As drawn, with the two changes taken at the review: the collection's actions are in
-`kura.core.collection` (the workflow value stays in `kura.core.renewal`, which merges both
-sets of actions; `renewing?` moved to `kura.core`, public), and the answer is told in the
-history as a fact of its own, `collected`, with `start`, `key`, `outcome` and `reference`.
+As drawn.
 
 ## Evidence (run by this session, 2026-12-14)
 
-- `clojure -M:test`: 212 tests, 3962 assertions, 0 failures. `clojure -M:test:pro`: 212
-  tests, 4002 assertions, 0 failures (it took about 20 minutes: the stop-anywhere tests
-  make a fresh Pro database for each step).
-- `kura.renewal-test`: eight amounts collected once each from 31 January to 31 May 2026;
-  stopped before each step in turn and run again, the ledger and the gateway's charges
-  the same (goals 2, 5); a gateway failing before and after charging asked again under the
-  same key, charged once (goal 4); a declined attempt left declined (goal 6); a refund and
-  a charge issued before renewal was on not collected; the history's `collection` and
-  `collected` (goal 3); the schedule's counts, random keys, and its log line (goal 7).
-- Live, `-M:pro:serve` on `pro-kept` with the dev Hydra: hazel's December, issued by
-  renewal before this change, was collected at start (`collected=1`), and the history over
-  HTTP showed the attempt and its answer, recorded by `renewal` (walkthrough, "Collection").
-- Docs: README ("Collection", limits), walkthrough, ARCHITECTURE (diagram, parts,
-  "Collection"), PRODUCT (decision record).
+- `clojure -M:test`: 217 tests, 3045 assertions, 0 failures, in 48 seconds (about 7
+  minutes before; CI took 15 at `adec3e0`). `clojure -M:test:pro`: 217 tests, 3084
+  assertions, 0 failures, in 205 seconds (about 20 minutes before).
+- `kura.renewal-test`: retries on the rule's days and the cancellation from 15 February
+  (goals 1 to 4); `[2]` and `[]` (goal 5); a paid retry; a withdrawn cancellation not made
+  again; stopped before each step of a run with retries, the same attempts, one charge per
+  paid attempt and one cancellation (goal 6). The stop-anywhere tests on sparse days
+  (goal 7).
+- HTTP: a retry rule and its correction in the rules' history; days falling, repeated, 0,
+  61, eleven of them or not a list are 400; `payment-failed` is a reason a caller may send.
+- Live, `-M:pro:serve` on `pro-kept`: a retry rule recorded for hazel, a falling one 400,
+  the rules' history (walkthrough, "Retries").
+- Docs: README ("Retries, and the last decline"), walkthrough, ARCHITECTURE ("Retries, and
+  the last decline"), PRODUCT (decision record).
 
 ## Not checked
 
-- A declined payment or a gateway failure in the live service (the dev gateway pays
-  everything); covered by tests only.
-- The Pro suite's time: about 20 minutes now; CI runs Local only.
+- A decline in the live service: the dev gateway pays everything (tests only).
+- CI's time for this change: to be seen when it is pushed.

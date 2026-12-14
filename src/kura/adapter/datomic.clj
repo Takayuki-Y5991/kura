@@ -60,6 +60,12 @@
     :db/cardinality :db.cardinality/one}
    {:db/ident :renewal/effective-from :db/valueType :db.type/instant
     :db/cardinality :db.cardinality/one}
+   ;; One company-wide rule: the days after a payment's first decline to collect it again, an
+   ;; edn vector of rising whole days as a string, as one value the rule corrects whole.
+   {:db/ident :retries/days :db/valueType :db.type/string
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :retries/effective-from :db/valueType :db.type/instant
+    :db/cardinality :db.cardinality/one}
    ;; A plan's policy for a period that turns out to have been overpaid: :refund or :carry-credit.
    {:db/ident :policy/plan :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one}
@@ -128,8 +134,8 @@
    ;; The cancellation behind an issued amount, when one decided it.
    {:db/ident :issued/cancellation :db/valueType :db.type/ref
     :db/cardinality :db.cardinality/one}
-   ;; A customer's cancellation, dated the day it was made: reason :customer-request or
-   ;; :policy-violation, always written. Both bill the same way.
+   ;; A customer's cancellation, dated the day it was made: reason :customer-request,
+   ;; :policy-violation or :payment-failed, always written. All bill the same way.
    {:db/ident :cancellation/customer :db/valueType :db.type/ref
     :db/cardinality :db.cardinality/one}
    {:db/ident :cancellation/effective-from :db/valueType :db.type/instant
@@ -244,12 +250,17 @@
   once answered."
   [conn customer-id]
   (let [db (db-of conn)
-        attempts (group-by first (q '[:find ?i ?k ?amount :in $ ?cid
+        ;; the attempts' order is their keys' transactions', since the keys are random
+        attempts (group-by first (q '[:find ?i ?k ?amount ?tx :in $ ?cid
                                       :where [?c :customer/id ?cid] [?i :issued/customer ?c]
-                                      [?a :collection/issued ?i] [?a :collection/key ?k] [?a :collection/amount ?amount]]
+                                      [?a :collection/issued ?i] [?a :collection/key ?k ?tx] [?a :collection/amount ?amount]]
                                     db customer-id))
-        answers (into {} (map (fn [[k o r]] [k {:outcome o :reference r}]))
-                      (q '[:find ?k ?o ?r :where [?a :collection/key ?k] [?a :collection/outcome ?o] [?a :collection/reference ?r]] db))]
+        answers (into {} (map (fn [[k o r inst]] [k {:outcome o :reference r :answered (->date inst)}]))
+                      (q '[:find ?k ?o ?r ?inst
+                           :where [?a :collection/key ?k] [?a :collection/outcome ?o ?tx] [?a :collection/reference ?r]
+                           [?tx :db/txInstant ?inst]]
+                         db))
+        t (memoize #(t-of conn %))]
     (->> (q '[:find ?i ?start ?total ?applied ?tx ?inst :in $ ?cid
               :where [?c :customer/id ?cid] [?i :issued/customer ?c] [?i :issued/settled-as :charge ?tx]
               [?i :issued/period-start ?start] [?i :issued/total ?total] [?i :issued/credit-applied ?applied]
@@ -257,7 +268,7 @@
             db customer-id)
          (map (fn [[i start total applied tx inst]]
                 {:id i :start (->date start) :due (- total applied) :tx tx :recorded (->date inst)
-                 :attempts (vec (for [[_ k amount] (sort-by second (attempts i))] (merge {:key k :amount amount} (answers k))))}))
+                 :attempts (vec (for [[_ k amount] (sort-by (comp t #(nth % 3)) (attempts i))] (merge {:key k :amount amount} (answers k))))}))
          (in-recording-order conn))))
 
 (defn as-known
@@ -407,6 +418,19 @@
        (map (fn [[e on from t1 t2]] {:id e :on on :from (->date from) :txs [t1 t2]}))
        (stamped conn db)))
 
+(defn retry-rules
+  "Every retry rule in the given database value, its days a vector. Its attributes are found by
+  their idents, as `renewals`' are."
+  [conn db]
+  (->> (q '[:find ?e ?days ?from ?t1 ?t2
+            :where
+            [?a :db/ident :retries/days] [?b :db/ident :retries/effective-from]
+            [?e ?a ?days ?t1]
+            [?e ?b ?from ?t2]]
+          db)
+       (map (fn [[e days from t1 t2]] {:id e :days (clojure.edn/read-string days) :from (->date from) :txs [t1 t2]}))
+       (stamped conn db)))
+
 (defn policies
   "Every plan policy in the given database value."
   [conn db]
@@ -515,6 +539,7 @@
    :policy/plan :plan :policy/on-overpayment :on-overpayment :policy/effective-from :from
    :rounding/mode :mode :rounding/tax-level :tax-level :rounding/effective-from :from
    :renewal/on :on :renewal/effective-from :from
+   :retries/days :days :retries/effective-from :from
    :collection/period-start :start :collection/amount :amount :collection/key :key
    :collection/outcome :outcome :collection/reference :reference})
 
@@ -525,7 +550,7 @@
 (def ^:private kind-rank
   {:sign-up 0 :plan-change 0 :plan-change-moved 0 :cancellation 1 :cancellation-withdrawn 1 :discount 2 :issued 3
    :collection 4 :collected 4
-   :price 0 :tax-rate 1 :policy 2 :rounding 3 :renewal 4})
+   :price 0 :tax-rate 1 :policy 2 :rounding 3 :renewal 4 :retries 5})
 
 (defn- told-by
   "What one write did to one entity, whose told values were `before` and are `after`, as entries
@@ -552,7 +577,9 @@
   [conn db datoms signed-up]
   (let [writes (for [[[e tx] ds] (group-by (juxt first #(nth % 3)) (filter (comp told second) datoms))
                      :let [values (fn [added?] (into {} (for [[_ a v _ op] ds :when (= added? op)]
-                                                          [(told a) (if (instance? Date v) (->date v) v)])))]]
+                                                          [(told a) (cond (instance? Date v) (->date v)
+                                                                          (= :retries/days a) (clojure.edn/read-string v)
+                                                                          :else v)])))]]
                  {:e e :tx tx :txs [tx] :kind (kind-of (second (first ds)))
                   :added (values true) :retracted (values false) :sign-up? (contains? signed-up tx)})
         ;; one t per transaction: sort-by would ask for it at every comparison, a log read each on Local
@@ -599,7 +626,7 @@
                   (q '[:find ?e ?attr ?v ?tx ?added
                        :where (or [?e :price/effective-from] [?e :tax/effective-from]
                                   [?e :policy/effective-from] [?e :rounding/effective-from]
-                                  [?e :renewal/effective-from])
+                                  [?e :renewal/effective-from] [?e :retries/effective-from])
                        [?e ?a ?v ?tx ?added]
                        [?a :db/ident ?attr]]
                      (history db))
@@ -658,6 +685,9 @@
       :rounding
       [(entity db [:rounding from] [['?e :rounding/effective-from from]]
                {:rounding/mode (:mode f) :rounding/tax-level (:tax-level f) :rounding/effective-from from})]
+      :retries
+      [(entity db [:retries from] [['?e :retries/effective-from from]]
+               {:retries/days (pr-str (vec (:days f))) :retries/effective-from from})]
       :renewal
       [(entity db [:renewal from] [['?e :renewal/effective-from from]]
                {:renewal/on (:on f) :renewal/effective-from from})])))
@@ -693,7 +723,7 @@
   (knowledge [_ customer-id period-start known-on]
     (let [db (as-known conn known-on)]
       {:changes (plan-changes conn db customer-id) :prices (prices conn db) :tax-rates (tax-rates conn db)
-       :roundings (roundings conn db) :renewals (renewals conn db) :cancellations (cancellations conn db customer-id)
+       :roundings (roundings conn db) :renewals (renewals conn db) :retries (retry-rules conn db) :cancellations (cancellations conn db customer-id)
        :policies (policies conn db) :discounts (discounts conn db customer-id)
        :issued (in-recording-order conn (issued conn db customer-id period-start))
        :anchor-day (anchor-day db customer-id)

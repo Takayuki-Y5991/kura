@@ -319,7 +319,7 @@
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount])
 (def ^:private rule-kinds
   "The tenant-wide rules: no customer, they bind every customer of the tenant."
-  [:price :tax-rate :policy :rounding :renewal])
+  [:price :tax-rate :policy :rounding :renewal :retries])
 
 (defn missing-scopes
   "The scopes a caller holding `scopes` (strings) lacks for the request on today, as a sorted set,
@@ -417,7 +417,7 @@
 
 (defn check-rule!
   "Refuses (:invalid) anything but a tenant-wide rule: a price, a tax rate, an overpayment
-  policy, a rounding rule or a renewal rule. Pure."
+  policy, a rounding rule, a renewal rule or a retry rule. Pure."
   [rule]
   (when-not (and (map? rule) (some #{(:fact rule)} rule-kinds))
     (refuse (str "Refused " (show rule) ": a rule is a map whose :fact is one of " (pr-str rule-kinds))

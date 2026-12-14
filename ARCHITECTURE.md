@@ -385,8 +385,8 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   and no query has a time condition. The one copy is the rounding used, because the
   default rounding has no entity. An issued fact from before issue 8 has amounts only.
 - Cancellation keeps the paid period (issue 9, author's decisions of 2026-12-05). A
-  cancellation is a fact with the day it was made and a reason (`:customer-request`
-  or `:policy-violation`); both bill the same. For a period, the latest cancellation
+  cancellation is a fact with the day it was made and a reason (`:customer-request`,
+  `:policy-violation` or, since 2026-12-14, `:payment-failed`); all bill the same. For a period, the latest cancellation
   dated on or before its first day ends every earlier plan change; one dated inside
   the period is ignored. No refund or credit arises, there is no reversal of the charge. A
   cancellation is final for its customer id (author, 2026-12-13): a customer who returns
@@ -1203,8 +1203,10 @@ state, and neither does the renewal: each step reads what the ledger holds, and 
 step that writes is one Datomic transaction under the ledger's lock. So a run stopped at
 any boundary between steps, or killed during one, is resumed by running it again, and a
 run repeated on a day issues nothing twice. Checked in `kura.renewal-test` by stopping a
-four-month run, with the service down for six weeks in it, before each of its steps in
-turn and running again from that day: every time, the same months, on the same days. A
+four-month run, the service up on five days of it (so 11 April catches up on two months),
+before each of its steps in turn and running again from that day: every time, the same
+months, on the same days. Since the retries issue the stop-anywhere tests run on the days
+something happens, not every day, which took the suite from about 7 minutes to under one. A
 step that talks to something outside the ledger (collecting a payment, the next issue)
 cannot be resumed this way alone: it needs a key per attempt, recorded before the call.
 
@@ -1254,8 +1256,8 @@ holds only because the port answers a key it has seen with its first answer and 
 nothing more, as real gateways' idempotency keys do: the contract of `port/Payments`.
 Checked in `kura.renewal-test` by stopping a run before each of its steps in turn, the
 one after the port charged included, and by a gateway failing before and after charging:
-one charge per amount due every time. A declined attempt is an answer and is not asked
-again (retries are the next issue).
+one charge per amount due every time. A declined attempt is an answer: it is tried again
+only as a retry, under a new key (below).
 
 Storage: an attempt is an entity keyed by `:collection/key` (unique), pointing at the
 issued entry, with the period's first day and the amount; its answer adds
@@ -1264,7 +1266,43 @@ write as `collection` and the second as `collected`.
 
 Limits: the simulated gateway is in memory, so after a restart an attempt left without an
 answer is charged again in it (a real gateway keeps its keys); there is no real gateway,
-and no payment details of any kind; a declined amount stays declined.
+and no payment details of any kind.
+
+### Retries, and the last decline (2026-12-14)
+
+Stage 3's third issue. A tenant-wide rule on `POST /rules`, `{"fact": "retries", "days":
+[1, 3, 7], "from": day}`, lists the days after a payment's first decline on which to try
+it again (author, 2026-12-14: counted from the first decline, so the rule reads as the
+whole schedule). Each retry is a new attempt under a new key, by the first run on or after
+its day; a paid answer ends them. When the rule's last attempt is declined, the customer
+is cancelled from the end of its last issued period, by `renewal`, reason
+`payment-failed`, through `core/record!` as any cancellation (author, stage 3: not
+suspended, not left past due). With no rule, nothing is retried or cancelled.
+
+`collect-next` decides each amount's step from its attempts and the rule
+(`collection/step-for`, pure): `new` (a first attempt, or a retry whose day has come),
+`pending` (an attempt not answered), `give-up` (the last declined), or nothing (paid, a
+retry not due yet, or declined with no rule). `give-up` goes to `cancel`, then back to
+`collect-next`, which passes the amount over once the customer is cancelled by that day.
+
+Which rule a payment follows: the one in force on the day of its first decline, as known
+now. A rule taking effect after the first decline does not change that payment's
+schedule; a correction of the rule in force (the same `from`) does. A cancellation for a
+failed payment that is withdrawn is not made again: giving up reads the customer's history
+for one, the only read of a history in the workflow.
+
+Storage: `:retries/days`, an edn vector as a string, one value a correction replaces whole
+(a list of numbers would need its old values retracted on each correction), and
+`:retries/effective-from`, read by their idents. Attempts are read in the order recorded
+(their keys are random), each with the day it was answered.
+
+Checked in `kura.renewal-test`: `[1, 3, 7]` retries on 1, 3 and 7 February a payment
+declined on 31 January and cancels from 15 February on the 7th; `[2]` and `[]` change the
+days with no code change; a paid retry; a withdrawn cancellation; stopped before each step
+of a run with retries, the same attempts and one cancellation.
+
+Limits: the declined amount stays due on record (no write-off); nothing tells the customer;
+no suspension or past-due state.
 
 ## How a schema change reaches every tenant (issue 20)
 

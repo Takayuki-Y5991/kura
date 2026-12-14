@@ -783,7 +783,8 @@ author's decision.
 4. Stage 3: the payment port with a simulated gateway, and collection (exit 2). Built and
    accepted by the author on 2026-12-14.
 5. Stage 3: the retry schedule as tenant data, and cancellation at the period's end
-   after the last decline (exit 3).
+   after the last decline (exit 3). Built and accepted by the author on
+   2026-12-14.
 6. Stage 3: the operator's read-only browser view in ClojureScript, sharing `.cljc`
    code with the server (exit 5).
 
@@ -922,6 +923,13 @@ author's decision.
   or after charging, every amount was charged once. It rests on the port's contract, a
   key answered as the first time, which a real gateway must keep. Not done: retries, a
   real gateway, refunds through the port.
+- Retries as tenant data and cancellation after the last decline, stage 3's third issue
+  (2026-12-14). The author chose the days to count from the first decline. A retry rule on
+  `POST /rules` lists them; when its last attempt is declined, the customer is cancelled
+  from the end of its last issued period for `payment-failed`. Changing the rule changes
+  the days with no code change (exit 3). The stop-anywhere tests now run on the days
+  something happens, which brought the suite from about 7 minutes to under one. Not done:
+  write-off, notices, suspension or past due.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a
