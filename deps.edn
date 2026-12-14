@@ -28,11 +28,22 @@
   :pro {:extra-deps {com.datomic/peer {:mvn/version "1.0.7745"}
                      org.postgresql/postgresql {:mvn/version "42.7.11"}}
         :jvm-opts ["-Dkura.config=pro"]}
+  ;; ClojureScript, with :shared or :operator below; nothing from npm
+  :cljs {:extra-paths ["test/unit" "test/cljs"]
+         :extra-deps {org.clojure/clojurescript {:mvn/version "1.12.145"}}}
+  ;; the tests of the code shared with the browser, compiled for Node (v24 here), which runs them:
+  ;; clojure -M:cljs:shared && node target/shared-tests.js
+  :shared {:main-opts ["-m" "cljs.main" "-t" "node" "-d" "target/shared-tests" "-o" "target/shared-tests.js"
+                       "-c" "kura.shared-tests"]}
+  ;; the operator's page (kura.browser.operator), compiled whole for the browser to
+  ;; target/operator/kura/operator.js, which :serve puts on the classpath: clojure -M:cljs:operator
+  :operator {:main-opts ["-m" "cljs.main" "-O" "advanced" "-d" "target/operator-out"
+                         "-o" "target/operator/kura/operator.js" "-c" "kura.browser.operator"]}
   :demo {:extra-paths ["demo"]
          :main-opts ["-m" "kura.demo"]}
   ;; the service on the configured storage, with the demo's story on record: clojure -M:serve[:pro].
   ;; demo/ is on the path for the dev data and the dev token hook the dev configurations name
-  :serve {:extra-paths ["demo"]
+  :serve {:extra-paths ["demo" "target/operator"]
           :main-opts ["-m" "kura.service"]}
   ;; the service with src/ alone, as in production: clojure -J-Dkura.config=production -M:pro:service
   :service {:main-opts ["-m" "kura.service"]}

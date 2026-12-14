@@ -786,7 +786,8 @@ author's decision.
    after the last decline (exit 3). Built and accepted by the author on
    2026-12-14.
 6. Stage 3: the operator's read-only browser view in ClojureScript, sharing `.cljc`
-   code with the server (exit 5).
+   code with the server (exit 5). Built; structure and screen accepted by the author on
+   2026-12-14.
 
 ## Decision record
 
@@ -930,6 +931,16 @@ author's decision.
   the days with no code change (exit 3). The stop-anywhere tests now run on the days
   something happens, which brought the suite from about 7 minutes to under one. Not done:
   write-off, notices, suspension or past due.
+- The operator's read-only page, stage 3's last issue (2026-12-14; structure and screen
+  accepted by the author). The author agreed the three recommendations: a sign-in through
+  the dev Hydra with a dev-only login and consent app in `demo/` that accepts at once;
+  ClojureScript as the one new dependency, nothing from npm; the money arithmetic in
+  integers, since ClojureScript has no ratios. The operator's token carries `ledger:read`
+  and `ledger:audit`, both reading scopes, since the history needs the second (the goal
+  had said `ledger:read` alone). `kura.core.owed` and `kura.core.calendar` are `.cljc`,
+  tested on the JVM and on Node; the page works out the invoice again from the server's
+  reasons and shows that it agrees (exit 5). Not done: a customer list, a production
+  sign-in, any write from the browser.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

@@ -1,18 +1,18 @@
 (ns kura.owed-test
-  "kura.core.owed on plain maps, no database: rounding rules, tax treatment, credit and cancellation."
+  "kura.core.owed on plain maps, no database: rounding rules, tax treatment, credit and cancellation.
+  Shared (.cljc): run on the JVM and on Node, the same assertions on both."
   (:require [clojure.test :refer [deftest is testing]]
-            [kura.core.owed :as owed])
-  (:import (java.time LocalDate)))
+            [kura.core.calendar :as calendar :refer [date]]
+            [kura.core.owed :as owed]))
 
-(defn- date [s] (LocalDate/parse s))
 (def ^:private jan (date "2026-01-01"))
 
 (defn- one-day
   "The amount for the last day of a period of period-days, for a plan priced at yen, by mode."
   [mode yen period-days]
   (let [start (date "2026-03-01")]
-    (-> (owed/invoice {:start start :end (.plusDays start period-days)
-                       :changes [{:plan :p :from (.plusDays start (dec period-days))}]
+    (-> (owed/invoice {:start start :end (calendar/plus-days start period-days)
+                       :changes [{:plan :p :from (calendar/plus-days start (dec period-days))}]
                        :prices [{:plan :p :yen yen :from jan :tax-treatment :exclusive}]
                        :tax-rates [{:percent 0 :from jan}]
                        :roundings [{:mode mode :tax-level :per-line :from jan}]})

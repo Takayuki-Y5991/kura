@@ -79,13 +79,15 @@ hand-computed ones.
 
 Requires a JDK and the Clojure CLI; developed with JDK 21 and CLI 1.12. Datomic Local
 runs in-process, in memory. Trying the service with a token, below, also needs Docker,
-curl and jq.
+curl and jq; the tests of the code shared with the browser need Node (developed with 24).
 
 ```sh
-clojure -M:test    # all tests, about 30 seconds; it ends with:
-                   # Ran 192 tests containing 2624 assertions.
+clojure -M:test    # all tests, about 50 seconds; it ends with:
+                   # Ran 223 tests containing 3069 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
+clojure -M:cljs:shared && node target/shared-tests.js   # the shared tests, on Node:
+                   # Ran 18 tests containing 55 assertions.
 ```
 
 The same tests on Datomic Pro, the storage a deployment uses, need Docker:
@@ -141,6 +143,20 @@ id=$(curl -s -H "Authorization: Bearer $writer" -H "Idempotency-Key: $key" -d "{
 owed="customers/$id/owed?start=$today&end=$next&known-on=$today"
 curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
 # {"subtotal":3100,"tax":310,"total":3410,"action":"charge",...}
+```
+
+The operator's page reads a customer's account in a browser: what it owes for each of its
+months, why, and its history. It signs in through the same Hydra, as acme's operator,
+whose client may only read:
+
+```sh
+clojure -M:cljs:operator   # builds the page, before clojure -M:serve; about 10 seconds
+docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 --id acme-operator \
+  --grant-type authorization_code --response-type code --audience kura \
+  --scope ledger:read --scope ledger:audit --redirect-uri http://localhost:8080/operator \
+  --token-endpoint-auth-method none --metadata '{"tenant":"acme"}'
+# open http://localhost:8080/operator, sign in as tenant acme, and read the dev customer
+# cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y
 ```
 
 Stop Hydra with `docker compose -f docker/hydra.yaml stop`. The whole walk, from these
@@ -530,7 +546,7 @@ only namespaces that require Datomic (a test enforces it). `kura.core` reaches i
 the `Ledger` protocol in `kura.port`: reads return plain maps, writes take facts as maps
 in billing terms, and a correction is the same fact recorded again with the same key. So
 the core is tested without a database, as in `credit-is-applied-after-tax-up-to-the-charge`
-in `test/unit/kura/owed_test.clj`. The cost: Datomic entity ids still show, as opaque
+in `test/unit/kura/owed_test.cljc`. The cost: Datomic entity ids still show, as opaque
 `:id` values in what the ledger returns.
 
 **3. Rules as data, formulas as code chosen by data.** Prices, the tax rate and each
@@ -538,7 +554,7 @@ plan's overpayment policy are data with effective dates. So are three choices: t
 rounding mode (one of four), the tax level (tax rounded per line or per invoice), and
 each price's tax treatment (added on top, or included). A change needs no code change,
 and a past period keeps the rule of its time. The formulas stayed code, selected by
-data (the `modes` map and a `case` in `owed.clj`). The cost: a new formula needs a code
+data (the rounding modes in `to-yen` and a `case` in `owed.cljc`). The cost: a new formula needs a code
 change, and a new choice a change to the fact shapes in `port.clj`. Look at
 `test/integration/kura/rounding_test.clj`.
 
@@ -585,6 +601,18 @@ against an answer key computed without `kura.core` or the ledger
 (`code-matches-the-answer-key` in `test/integration/kura/answer_key_test.clj`); and
 test.check properties. The cost: every new rule needs answer-key logic too.
 
+**8. One source of billing arithmetic for the server and the browser.** The invoice and
+the customer's months (`kura.core.owed`, `kura.core.calendar`) are `.cljc` files that the
+JVM and ClojureScript both compile. The operator's page works out the months itself and
+the invoice again from the reasons the server gave, and shows that its total agrees; the
+same tests run on the JVM and on Node (`kura.calendar-test`, `kura.owed-test`). Two
+things had to give: ClojureScript has no ratios, so an exact amount is an integer
+numerator over a denominator, rounded once by `to-yen` as `BigDecimal` did
+(`integer-rounding-is-big-decimals`); and a day is a `LocalDate` on the JVM and an ISO
+string in JavaScript, both compared in date order, with the few date functions the core
+needs written for each. The cost: the shared code may use nothing from either platform but
+`kura.core.calendar`.
+
 ## Limits and what is not built
 
 - Worked examples, not tax compliance. Money is whole yen. One tax rate per period, by
@@ -604,6 +632,13 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   keys when the process stops; the dev gateway pays everything, so a decline is seen in
   the tests only. Kura only checks tokens; running the identity
   provider and registering callers is the provider's work.
+- The operator's page reads only, one customer at a time by its id (no list or search),
+  and signs in only through the dev Hydra, whose login app accepts anyone who reaches
+  127.0.0.1; a production sign-in is not built. Its token stays in the tab's
+  `sessionStorage` until the tab closes or the operator signs out. It finds the
+  customer's anchor day from its history's plan changes; when a plan change earlier than
+  all others was recorded after the first issue, the API refuses the month (400) and the
+  page shows why.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a sign-up or plan change to a plan with no price
@@ -617,11 +652,12 @@ test.check properties. The cost: every new rule needs answer-key logic too.
 
 ## Where to read next
 
-`PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/core/owed.clj`, `src/kura/core.clj`,
+`PRODUCT.md`, `ARCHITECTURE.md`, then `src/kura/core/owed.cljc`, `src/kura/core.clj`,
 `src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`,
 `demo/kura/demo.clj` and `src/kura/adapter/http.clj`; for tenants,
 `src/kura/adapter/datomic_local.clj` and `datomic_pro.clj`; for access tokens,
-`src/kura/adapter/jwt.clj`; for the HTTP service walked by hand with curl, the whole cycle
+`src/kura/adapter/jwt.clj`; for the operator's page, `src/kura/browser/operator.cljs` and
+`src/kura/core/calendar.cljc`; for the HTTP service walked by hand with curl, the whole cycle
 and a new tenant, `docs/walkthrough.md`.
 
 "Kura" is a working title.

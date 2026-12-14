@@ -1,9 +1,10 @@
 (ns kura.boundary-test
   "Only the Datomic adapters, and the client adapter's own test, may require Datomic; only the
-  HTTP adapter, and its own test, may require the HTTP libraries (the dev token hook, Cheshire too); the HTTP adapter reaches the
+  HTTP adapter, and its own test, may require the HTTP libraries (the dev token hook and dev login, Cheshire too); the HTTP adapter reaches the
   ledger through `kura.core` alone; only the token adapter, and its own test, may use the JWT
-  library; no billing rule and no query mentions a tenant. `kura.core.owed` requires nothing,
-  reads no clock, and knows one thing of the service: the refusal mark `:kura/refusal`. The
+  library; no billing rule and no query mentions a tenant. `kura.core.owed` requires only
+  `kura.core.calendar`, the two read no clock, and owed knows one thing of the service: the
+  refusal mark `:kura/refusal`. The
   operator's entry points are under src/, which requires nothing from demo/ or test/."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
@@ -11,7 +12,10 @@
 
 (defn- ns-form [file]
   (with-open [r (java.io.PushbackReader. (io/reader file))]
-    (binding [*read-eval* false] (read r))))
+    ;; a .cljc file's ns form as the JVM reads it
+    (binding [*read-eval* false] (read {:read-cond :allow} r))))
+
+(defn- source? [^java.io.File file] (re-find #"\.clj[cs]?$" (.getName file)))
 
 (defn requiring
   "The namespaces under src, demo and test whose ns form requires or imports one of the
@@ -20,7 +24,7 @@
   ;; shortcut: reads only the ns form, not a later (require ...) call; scan whole files if one appears
   (for [dir ["src" "demo" "test"]
         file (file-seq (io/file dir))
-        :when (str/ends-with? (.getName file) ".clj")
+        :when (source? file)
         :let [[_ ns-name & clauses] (ns-form file)]
         :when (some #(and (seq? %) (#{:require :import} (first %))
                           (some (fn [spec] (let [lib (name (if (coll? spec) (first spec) spec))]
@@ -31,7 +35,7 @@
     ns-name))
 
 (defn- namespaces-in [dir]
-  (for [file (file-seq (io/file dir)) :when (str/ends-with? (.getName file) ".clj")]
+  (for [file (file-seq (io/file dir)) :when (source? file)]
     (second (ns-form file))))
 
 (defn- only [allowed libs]
@@ -43,8 +47,8 @@
 
 (deftest only-the-http-adapter-requires-the-http-libraries
   (only '#{kura.adapter.http kura.adapter.http-test} ["ring" "reitit"])
-  ;; and the dev token hook, which reads and writes Hydra's JSON (demo/, not src/)
-  (only '#{kura.adapter.http kura.adapter.http-test kura.token-hook} ["cheshire"])
+  ;; and the dev token hook and dev login, which read and write Hydra's JSON (demo/, not src/)
+  (only '#{kura.adapter.http kura.adapter.http-test kura.token-hook kura.dev-login} ["cheshire"])
   ;; data.json stays on the classpath through Datomic Local; the JSON library is Cheshire
   (is (empty? (requiring ["clojure.data.json"]))))
 
@@ -84,18 +88,20 @@
                                         (if (coll? spec) (first spec) spec)))])))))))
 
 (deftest the-billing-rules-know-one-convention-of-the-service
-  (let [file "src/kura/core/owed.clj"
+  (let [file "src/kura/core/owed.cljc"
         source (slurp file)
         [_ _ & clauses] (ns-form file)]
-    (is (not-any? #(and (seq? %) (= :require (first %))) clauses) "requires no namespace")
-    (is (not (re-find #"LocalDate/now|Instant/now|Clock/|currentTimeMillis" source)) "reads no clock")
+    (is (= '[[kura.core.calendar :as calendar]] (mapcat rest (filter #(and (seq? %) (#{:require :import} (first %))) clauses)))
+        "requires only the shared days")
+    (doseq [file [file "src/kura/core/calendar.cljc"]]
+      (is (not (re-find #"LocalDate/now|Instant/now|Clock/|currentTimeMillis|Date\.now|Date\.\)" (slurp file))) (str file " reads no clock")))
     (testing "the only keyword of the service it names is the refusal mark, and the only refusal :conflict"
       (is (= #{":kura/refusal"} (set (re-seq #":kura/[a-z-]+" source))))
       (is (= #{":kura/refusal :conflict"} (set (re-seq #":kura/refusal :[a-z-]+" source)))))))
 
 (deftest no-billing-rule-and-no-query-mentions-a-tenant
   ;; the tenant is resolved at the edge into a ledger, so none can be forgotten in a query
-  (doseq [file ["src/kura/core/owed.clj" "src/kura/adapter/datomic.clj"]]
+  (doseq [file ["src/kura/core/owed.cljc" "src/kura/adapter/datomic.clj"]]
     (is (not (re-find #"(?i)tenant" (slurp file))) file))
   (testing "every query is in the common namespace: the two bindings hold none"
     (is (str/includes? (slurp "src/kura/adapter/datomic.clj") ":find"))

@@ -2,7 +2,7 @@
 
 This walks Kura's HTTP service by hand with curl, the whole cycle: tokens from the dev
 issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, a customer's
-history and the terms', what the service refuses, a new tenant on a store that lasts, and renewal, collection and retries on it. The README's
+history and the terms', what the service refuses, a new tenant on a store that lasts, renewal, collection and retries on it, and the operator's page in a browser. The README's
 [Try it](../README.md#try-it) is its first steps; the rules these steps show are listed
 in the README under [The service's rules](../README.md#the-services-rules).
 
@@ -421,3 +421,40 @@ With this rule, a payment declined on a day is tried again one, three and seven 
 later; if the last is declined too, the customer is cancelled from the end of its last
 issued period, for `payment-failed`, and its history shows the attempts and the
 cancellation, recorded by `renewal`.
+
+## The operator's page
+
+A tenant's operator reads a customer's account in a browser: what it owes for each of its
+months, why, and its history. On the dev service of "Start the issuer and the service"
+(`config/local.edn`, the dev data), with the page built before `clojure -M:serve`:
+
+```sh
+clojure -M:cljs:operator   # target/operator/kura/operator.js, on the :serve path
+# acme's operator: a public client (no secret) that signs in with an authorization code and
+# PKCE, back to the page, and may only read
+docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 --id acme-operator \
+  --grant-type authorization_code --response-type code --audience kura \
+  --scope ledger:read --scope ledger:audit --redirect-uri http://localhost:8080/operator \
+  --token-endpoint-auth-method none --metadata '{"tenant":"acme"}'
+```
+
+Open http://localhost:8080/operator and sign in as tenant `acme`. Hydra sends the browser
+to the dev login app (`kura.dev-login`, port 4447), which accepts at once, and back to
+the page with a code, which the page trades for a token. Enter the dev customer
+`cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y`: the page opens on today's month, steps with Previous and
+Next by the customer's own month, and lists the history. Walked on 2026-12-14 in headless
+Chrome, over the DevTools protocol, from July 2026 to January 2027:
+
+```
+2026-07-01 to 2026-08-01 | Checked in this browser: the invoice reckoned here from these reasons, with the server's own code, is ¥5,720 too.
+2026-08-01 to 2026-09-01 | ... is ¥6,820 too.
+2026-09-01 to 2026-10-01 | ... is ¥4,535 too.
+2026-10-01 to 2026-11-01 | ... is ¥3,410 too.
+2026-11-01 to 2026-12-01 | ... is ¥0 too.
+```
+
+July and September are prorated: the page worked them out again from the reasons the
+server gave, with the server's own `kura.core.owed`, and the totals agree. The request
+log shows only GETs from the page. Its token cannot write: the client was registered with
+reading scopes only, and the API answers 403 to every write it is sent with
+(`the-operators-token-reads-and-cannot-write` in `kura.adapter.http-test`).

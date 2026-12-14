@@ -39,3 +39,10 @@ services:
       # the hook's claim at the top level of the token, not only under `ext`; the same name as
       # :kura.adapter.jwt/tenant-claim in config/local.edn and config/pro.edn
       OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: tenant
+      # the operator's page (/operator) signs in with an authorization code: Hydra sends the
+      # browser to kura.dev-login (demo/, under `clojure -M:serve`), which accepts at once, and the
+      # page, on Kura's origin, then asks the token endpoint for the token itself
+      URLS_LOGIN: http://localhost:4447/login
+      URLS_CONSENT: http://localhost:4447/consent
+      SERVE_PUBLIC_CORS_ENABLED: "true"
+      SERVE_PUBLIC_CORS_ALLOWED_ORIGINS: http://localhost:8080

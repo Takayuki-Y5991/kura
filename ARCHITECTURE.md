@@ -6,7 +6,9 @@ chosen for stage 2 in issue 15 (2026-12-11), the one read-only HTTP route of
 issue 16 (2026-12-12), tenants as a database each (issue 17, 2026-12-12), and
 authentication by an OAuth 2.0 access token (issue 18, 2026-12-12). How the service is
 placed (issue 26, 2026-12-13): the operator's entry points in `src/`, the storage's address
-from the configuration; what an operator reads first is "Running Kura" in README.md.
+from the configuration; what an operator reads first is "Running Kura" in README.md. The
+operator's read-only page (2026-12-14), on billing arithmetic shared with the server
+(`.cljc`), is under "The operator's page" below.
 
 ## Purpose and users
 
@@ -25,12 +27,19 @@ flowchart LR
   H -->|"the token, to a function given by the config; back come the tenant, the scopes and the caller"| J["kura.adapter.jwt: Nimbus JOSE+JWT"]
   J -.->|"JWKS, fetched on the first token and cached"| I["OAuth 2.0 authorization server"]
   W -->|"client credentials grant"| I
-  A -->|"plain maps"| O["kura.core.owed"]
+  A -->|"plain maps"| O["kura.core.owed (.cljc): the same source on the JVM and in the browser"]
   A -->|"Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as, history, rule-history"| P{{"kura.port"}}
   Q["kura.adapter.schedule: the UTC clock, at start and hourly; a line per tenant to stdout"] -->|"tenant-names, open; today"| P
   Q -->|"renew!"| RN["kura.core.renewal: the renewal as data, its two actions"]
   RN -->|"run"| WF["kura.core.workflow: runs any workflow value"]
-  RN -->|"anchor-of, month-end, acting-as, issue!"| A
+  RN -->|"acting-as, issue!"| A
+  RN -->|"anchor-of, month-end"| CAL["kura.core.calendar (.cljc): days, month-end, anchor-of; LocalDate on the JVM, ISO strings in JavaScript"]
+  O -->|"days-between"| CAL
+  A -->|"anchor-of, month-end"| CAL
+  B["kura.browser.operator (.cljs): the operator's page, in the browser"] -->|"GET /operator; then GET history and owed, Bearer"| H
+  B -->|"its months"| CAL
+  B -->|"the invoice again, from the reasons"| O
+  B -->|"authorization code with PKCE"| I
   RN -->|"Ledger: customers, issued-periods, knowledge"| P
   RN -->|"its collection steps' actions"| CO["kura.core.collection: an attempt on record before the port is asked"]
   CO -->|"Ledger: collections, record-attempt!; Payments: charge!"| P
@@ -52,6 +61,8 @@ flowchart LR
   F -.->|"the verifier, and the tenant claim's name"| J
   subgraph dev ["dev tooling, outside the service"]
     Y["Ory Hydra in Docker: docker/hydra.yaml"] -->|"token hook, with a shared key"| K["kura.token-hook, in demo/"]
+    Y -->|"the browser, sent to log in and consent"| DL["kura.dev-login, in demo/: accepts at once"]
+    DL -->|"accept, admin API"| Y
   end
   I -.->|"in dev"| Y
 ```
@@ -92,7 +103,18 @@ old value. No query mentions recorded time.
   token alone, there is no other tenant to ask about. Since 2026-12-13: read every write
   made about a customer (`history`), refused as not found for a customer never on record.
 - `kura.core.owed`: turn facts and rules into an invoice and an adjustment. Pure; no
-  database and no clock.
+  database and no clock. A `.cljc` file since 2026-12-14, run by the server and by the
+  operator's page; an exact amount is an integer numerator over a denominator, rounded
+  once by `to-yen`, since ClojureScript has no ratios.
+- `kura.core.calendar` (2026-12-14, `.cljc`): the only date arithmetic of the shared code,
+  for a day that is a `LocalDate` on the JVM and an ISO string in JavaScript, and the
+  customer's month (`month-end`) and anchor day (`anchor-of`), moved from `kura.core`
+  unchanged.
+- `kura.browser.operator` (2026-12-14, `.cljs`): the operator's page. Signs in with an
+  authorization code and PKCE, works out the customer's months from its history, shows
+  what is owed with its reasons and the history, and works out the invoice again from the
+  reasons with `kura.core.owed` to show it agrees. Sends GETs only; builds the page from
+  text nodes only.
 - `kura.port`: what the core needs from storage, in billing terms: the `Ledger`
   protocol, the fact shapes with the customer id rule (`Customer`), and the `Tenants` protocol (`tenant-names`, `open`,
   `create!`), which gives each tenant its ledger. `Ledger/alone` (issue 19) runs a
@@ -155,7 +177,9 @@ old value. No query mentions recorded time.
   tenants it is given and the token verifier (`:caller-of`), which it takes as a
   function from a token to `{:tenant :scopes :who}` or nil, so it requires neither Nimbus
   nor `kura.adapter.jwt`. It opens the tenant's ledger acting as `:who`, and writes the
-  request log (issue 24).
+  request log (issue 24). Given `:operator {:issuer :audience}` (the dev configurations
+  only), it also serves the operator's page, its script and its style, with no token
+  (2026-12-14).
 - `kura.adapter.jwt` (issue 18): who sent a request. Checks a Bearer JWT access token
   (signature against the issuer's JWKS, RS256 only; issuer; audience; expiry) and gives
   the value of its tenant claim with the words of its `scope` claim and, since issue
@@ -214,6 +238,10 @@ old value. No query mentions recorded time.
   token hook, started only by `clojure -M:serve`. It writes the tenant claim from the
   client's metadata, which only Hydra's admin API sets. Scopes need no hook: Hydra
   grants a client the scopes it was registered with. Under "Authentication" below.
+- `kura.dev-login` (in `demo/`, dev tooling, 2026-12-14): the dev Hydra's login and
+  consent app, on 127.0.0.1:4447, for the operator's page. Hydra has no sign-in screen;
+  this app accepts each request at once through the admin API, the subject being the
+  client's id. Started only by `clojure -M:serve`.
 
 Explanations need no component of their own. The adapter returns each fact and rule
 with the date it was last recorded and, since issue 24, who recorded it, and `kura.core.owed` attaches the exact inputs it
@@ -255,6 +283,11 @@ used to each line and to the tax, under `:because`.
 - Nimbus JOSE+JWT 10.3 (`com.nimbusds/nimbus-jose-jwt`, issue 18), on the default
   classpath, for checking access tokens: its JWT processor, key selector, claims
   verifier and remote JWKS source. It brings no other library.
+- ClojureScript 1.12.145 (`org.clojure/clojurescript`, 2026-12-14), only behind the
+  `:cljs` alias, with its own `cljs.main`: `:shared` compiles the shared tests for Node,
+  which runs them (v24 here; CI's runner has its own), and `:operator` compiles the page
+  with advanced optimizations into `target/operator`, on the `:serve` path. Nothing from
+  npm, no shadow-cljs, no date library: the shared code needs four date functions.
 - Ory Hydra v26.2.0 (`oryd/hydra:v26.2.0`), in Docker, dev only: the token issuer that
   `clojure -M:serve` is tried with. The service does not depend on it; any OAuth 2.0
   authorization server that signs JWT access tokens with RS256 and publishes a JWKS will
@@ -421,10 +454,13 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
   require `kura.core` but not `kura.port` or the Datomic adapters, and that only it and
-  its own test require Ring, reitit or Cheshire (and the dev token hook Cheshire); that
+  its own test require Ring, reitit or Cheshire (and the dev token hook and dev login
+  Cheshire); that
   only `kura.adapter.jwt` and its test use Nimbus, the HTTP adapter does not require
   `kura.adapter.jwt`, and nothing under `src/` names Hydra or a token hook (issue 18;
-  the scan reads `:import` as well as `:require`); and that neither `kura.core.owed` nor
+  the scan reads `:import` as well as `:require`, in `.clj`, `.cljc` and `.cljs` files);
+  that `kura.core.owed` requires only `kura.core.calendar` and the two read no clock
+  (2026-12-14); and that neither `kura.core.owed` nor
   `kura.adapter.datomic` mentions a tenant; and (issue 19) that `kura.core` reads no
   clock and no random source, and the HTTP adapter names no scope. What still crosses the port on purpose: opaque
   ids inside `:because` (how an issued amount points at its reasons; no caller
@@ -950,7 +986,7 @@ so 12 March runs to 12 April, except from a day on the customer's anchor schedul
 month for any customer; `core/issue!` and `core/owed-for-month` then read the
 customer's knowledge and refuse one that is not its month. A period that overlaps one
 already issued to the customer, other than that same period, is refused (409); an
-issued period's end is `core/month-end` of its first day, read from
+issued period's end is `calendar/month-end` of its first day, read from
 `port/issued-periods`. The same period again issues an adjustment, or is 409 when
 nothing is left to settle.
 
@@ -958,7 +994,7 @@ nothing is left to settle.
 
 A customer signed up on the 29th to 31st returns to the month's end after a short
 month, as Stripe, Chargebee, Recurly and Lago bill: 31 January, 28 February (29 in a
-leap year), 31 March, 30 April. `core/month-end` is the one place the rule lives: from
+leap year), 31 March, 30 April. `calendar/month-end` is the one place the rule lives: from
 the anchor day, or from a shorter month's last day, a month ends on the next such day;
 from any other day, the same day of the next month. Anchors 1 to 28 are therefore
 `plusMonths` exactly, and a period starting off the schedule (a backend restarting a
@@ -1190,7 +1226,7 @@ flowchart LR
   I -->|"nothing-to-settle"| D
 ```
 
-The next month is, on the customer's anchor schedule (`core/month-end`), the one after the
+The next month is, on the customer's anchor schedule (`calendar/month-end`), the one after the
 last month issued, or else the first from its first day of service; the first such month
 that has begun by today and whose first day renewal is on for. Issuing it is `core/issue!`,
 as by hand, recorded on today and by `renewal`. A refusal with nothing to settle (a month
@@ -1304,6 +1340,45 @@ of a run with retries, the same attempts and one cancellation.
 Limits: the declined amount stays due on record (no write-off); nothing tells the customer;
 no suspension or past-due state.
 
+## The operator's page (2026-12-14)
+
+Stage 3's exit 5. A tenant's operator reads one customer's account in a browser: what it
+owes for each of its months, why, and its history. The page is `kura.browser.operator`,
+compiled to one script that Kura serves at `/operator` with the page and its style, when
+the HTTP server is configured with `:operator`. The page's Content-Security-Policy lets
+it reach Kura and the issuer only.
+
+Sign-in, dev only: the page sends the browser to Hydra with an authorization code
+request and a PKCE challenge, as client `<tenant>-operator`. Hydra sends it to
+`kura.dev-login`, which accepts the login (the subject is the client's id) and the
+consent (the scopes and audience asked for) at once. Back on `/operator`, the page trades
+the code and its verifier for a token at Hydra's token endpoint, which allows Kura's
+origin (CORS). The token hook writes the tenant claim from the client's metadata, as for
+any client. The client is registered with `ledger:read ledger:audit` only, so Hydra
+grants no write scope, and the API refuses the token on every write route (a test).
+
+Shared code: `kura.core.owed` and `kura.core.calendar` are `.cljc`. The page works out the
+customer's months from the history's plan changes (`anchor-of`, `month-end`) and the
+invoice again from the reasons `owed` returned (each line's plan change and price, the
+tax rate, the rounding, the discount and the cancellation), and shows whether its total
+agrees with the server's. Two things changed for it: an amount is an integer numerator
+over a denominator, not a ratio, checked against the ratio version on 20,000 generated
+invoices before that went and against `BigDecimal` by a test that stays; and a day is a
+`LocalDate` on the JVM and an ISO string in JavaScript. `kura.calendar-test` and
+`kura.owed-test` run on the JVM and on Node (`kura.shared-tests`), the same assertions;
+the month ends from 1,200 days for every anchor give the JVM's figure.
+
+Checked end to end in headless Chrome over the DevTools protocol: acme's operator signed
+in and read the dev customer's months from July 2026 to January 2027, the browser's
+invoice agreeing with the server's in each, the prorated ones included. Reviewed by the
+author (2026-12-14).
+
+Limits: reads one customer by its id, no list; the dev sign-in only, which accepts anyone
+who reaches 127.0.0.1; the token stays in the tab's `sessionStorage`. The anchor comes from
+the history's plan changes, not from the anchor day the first issue recorded; they differ
+only when a plan change earlier than all the others was recorded after it, and then the
+API refuses the month (400) and the page shows its message. Tried in headless Chrome only.
+
 ## How a schema change reaches every tenant (issue 20)
 
 When a store starts (`ig/init-key` of `kura.adapter.datomic-local/tenants` and
@@ -1376,7 +1451,8 @@ start and shows its earlier writes as made by no one
   caller's today is not backdated, and one from the caller's yesterday is judged
   against UTC's today. A tenant with its own zone would need the zone in the ledger
   and in the adapter's date checks, which are UTC today.
-- Money is whole yen. Amounts stay exact (ratios) until one rounding step, set by
+- Money is whole yen. Amounts stay exact (an integer numerator over a denominator, since
+  2026-12-14; ratios before) until one rounding step, set by
   the rounding rule in force on the first day of the period; with none recorded the
   default is half up, per line. A line's amount is what the price charges, so with a
   tax-inclusive price the subtotal is not the sum of the lines; `total = subtotal +

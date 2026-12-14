@@ -5,6 +5,7 @@
   ledger holds, so a run stopped anywhere resumes by running again, and running it twice on
   one day issues nothing twice."
   (:require [kura.core :as core]
+            [kura.core.calendar :as calendar]
             [kura.core.collection :as collection]
             [kura.core.workflow :as workflow]
             [kura.port :as port])
@@ -29,21 +30,21 @@
 
 (defn next-month
   "The customer's next month to renew as known on today, {:start :end}, or nil: on its anchor's
-  schedule (`core/month-end`), after the last month issued, or else from its first day of
+  schedule (`calendar/month-end`), after the last month issued, or else from its first day of
   service, the first month that has begun by today and whose first day renewal is on for."
   [ledger customer ^LocalDate today]
   (let [issued (sort (port/issued-periods ledger customer today))
         {:keys [changes renewals] :as known} (port/knowledge ledger customer today today)
-        anchor (core/anchor-of known)
+        anchor (calendar/anchor-of known)
         first-day (if (seq issued)
-                    (core/month-end anchor (last issued))
+                    (calendar/month-end anchor (last issued))
                     (first (sort (map :from changes))))]
     (when first-day
-      (when-let [start (->> (iterate #(core/month-end anchor %) first-day)
+      (when-let [start (->> (iterate #(calendar/month-end anchor %) first-day)
                             (take-while #(not (.isAfter ^LocalDate % today)))
                             (filter #(core/renewing? renewals %))
                             first)]
-        {:start start :end (core/month-end anchor start)}))))
+        {:start start :end (calendar/month-end anchor start)}))))
 
 (def actions
   "The renewal's actions, by name, over {:ledger :customer :today}: its own, issuing, and

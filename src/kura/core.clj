@@ -7,6 +7,7 @@
   Storage is reached only through `kura.port`."
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
+            [kura.core.calendar :refer [anchor-of month-end]]
             [kura.core.owed :as owed]
             [kura.port :as port]
             [malli.core :as m]
@@ -17,30 +18,11 @@
 (defn- refuse [message data] (throw (ex-info message data)))
 (defn- show [x] (pr-str (walk/postwalk #(if (instance? LocalDate %) (symbol (str %)) %) x)))
 
-(defn month-end
-  "The day one month from start ends on, for a customer whose anchor day is anchor (1 to 31, or
-  nil for none): from a day on the anchor's schedule (the anchor day, or a shorter month's last
-  day), the next such day, so an anchor of 31 runs 31 January to 28 February to 31 March, as
-  Stripe bills; from any other day, the same day of the next month (`plusMonths`). Anchors 1 to
-  28 are always the latter."
-  [anchor ^LocalDate start]
-  (let [day (.getDayOfMonth start)
-        same-day (.plusMonths start 1)]
-    (if (and anchor (or (= anchor day) (and (= day (.lengthOfMonth start)) (< day anchor))))
-      (.withDayOfMonth same-day (min anchor (.lengthOfMonth same-day)))
-      same-day)))
-
 (defn renewing?
   "Whether the renewal rule in force on the day (the latest whose :from is not after it) says
   on, among a ledger's renewal rules (`port/knowledge`'s :renewals). No rule is off."
   [renewals ^LocalDate day]
   (boolean (:on (last (sort-by :from (remove #(.isAfter ^LocalDate (:from %) day) renewals))))))
-
-(defn anchor-of
-  "The customer's anchor day in its knowledge: the one recorded at its first issue, or else the
-  day of the month of its first day of service, its earliest plan change; nil when it has none."
-  [{:keys [anchor-day changes]}]
-  (or anchor-day (when-let [froms (seq (map :from changes))] (.getDayOfMonth ^LocalDate (first (sort froms))))))
 
 (defn- check-anchored!
   "Refuses (:invalid) a period whose end is not `month-end` of its start for the customer."

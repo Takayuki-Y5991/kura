@@ -33,9 +33,14 @@
                           :admin "http://127.0.0.1:4445"
                           :claim #ig/ref :kura.adapter.jwt/tenant-claim
                           :key-env "KURA_HOOK_KEY"}
+ ;; dev tooling: the dev Hydra's login and consent app, for the operator's page (kura.dev-login,
+ ;; in demo/): it signs the page's client in at once, with no password
+ :kura.dev-login/server {:port 4447 :admin "http://127.0.0.1:4445"}
  :kura.adapter.http/server {:tenants #ig/ref :kura/tenants
                             :caller-of #ig/ref :kura.adapter.jwt/verifier
-                            :port 8080}
+                            :port 8080
+                            ;; the operator's read-only page at /operator, signed in with the dev Hydra
+                            :operator {:issuer "http://localhost:4444/" :audience "kura"}}
  ;; the renewal, at start and hourly on the UTC clock, for tenants whose renewal rule is on
  :kura.adapter.schedule/renewal {:tenants #ig/ref :kura/tenants
                                  :payments #ig/ref :kura.adapter.simulated-payments/payments}

@@ -3,8 +3,11 @@
   customer owes for a period, as known on a date, and why; a sign-up under an id the service
   makes; a later fact about a customer; a tenant-wide rule; an issued month; every write made
   about a customer. Answered as JSON from `kura.core` alone; a write is recorded on today in UTC,
-  as made by the caller the token names. Each request leaves one JSON line in the request log."
+  as made by the caller the token names. Each request leaves one JSON line in the request log.
+  With :operator, also the operator's read-only page (`kura.browser.operator`), whose requests
+  are this API's."
   (:require [cheshire.core :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.walk :as walk]
             [integrant.core :as ig]
@@ -238,6 +241,35 @@
                      (refuse 503 "a service this one depends on is unavailable; try again later")
                      (refuse 500 "the service failed to answer; the cause is in its error output")))))))))
 
+(defn- operator-page
+  "The operator's page, its script and its style, for a GET of /operator, /operator.js or
+  /operator.css; nil for any other
+  request, which the API answers. No token: the page signs in with the issuer, an authorization
+  code with PKCE, and sends the token with each request of its own. The script is the compiled
+  `kura.browser.operator`, read from the classpath (kura/operator.js), which `clojure -M:serve`
+  puts there once built (README). The page may reach this origin and the issuer only."
+  [{:keys [issuer audience]} {:keys [request-method uri]}]
+  (when (= :get request-method)
+    (case uri
+      "/operator"
+      {:status 200
+       :headers {"Content-Type" "text/html; charset=utf-8"
+                 "Content-Security-Policy" (str "default-src 'self'; connect-src 'self' " issuer)}
+       :body (str "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+                  "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                  "<title>Kura: a customer's account</title>"
+                  "<meta name=\"kura-issuer\" content=\"" issuer "\"><meta name=\"kura-audience\" content=\"" audience "\">"
+                  "<link rel=\"stylesheet\" href=\"/operator.css\"></head>"
+                  "<body><main id=\"app\"><noscript>This page needs JavaScript.</noscript></main>"
+                  "<script src=\"/operator.js\"></script></body></html>\n")}
+      "/operator.js"
+      (if-let [script (io/resource "kura/operator.js")]
+        {:status 200 :headers {"Content-Type" "text/javascript; charset=utf-8"} :body (slurp script)}
+        (refuse 404 "the operator's page is not built: clojure -M:cljs:operator (README)"))
+      "/operator.css"
+      {:status 200 :headers {"Content-Type" "text/css; charset=utf-8"} :body (slurp (io/resource "kura/operator.css"))}
+      nil)))
+
 (defn- log-line
   "One request as a line of JSON for the request log: when it came (`at`, a UTC instant),
   its method, the route it matched as written here, the path as sent, the tenant and caller of a
@@ -271,9 +303,11 @@
   token that is not good (`kura.adapter.jwt/verifier`); :clock, a java.time.Clock in UTC, whose
   today is the recorded date of every write and the day a backdated fact is before; :new-id, a function of
   no arguments giving a new customer id; :log, optional, a function of one string, which takes each
-  request's line of the request log (`log-line`); without it nothing is logged. A customer id that
+  request's line of the request log (`log-line`); without it nothing is logged; :operator, optional,
+  {:issuer :audience} of the operator's page's sign-in, which serves the page (`operator-page`)
+  only when given. A customer id that
   is not a `core/CustomerId` is refused with 400 before it reaches storage, as a malformed date is."
-  [{:keys [caller-of log clock] :as opts}]
+  [{:keys [caller-of log clock operator] :as opts}]
   (let [router (ring/router
                 [["/customers" {:post {:middleware [json-body] :handler #(sign-up opts %)}}]
                  ["/customers/:customer-id/owed"
@@ -293,7 +327,8 @@
                  router
                  (ring/create-default-handler
                   {:not-found not-found
-                   :method-not-allowed (constantly (refuse 405 "this method is not answered on this path"))}))]
+                   :method-not-allowed (constantly (refuse 405 "this method is not answered on this path"))}))
+        handler (if operator (ring/routes #(operator-page operator %) handler) handler)]
     (if log (logged handler router log clock) handler)))
 
 (defn- json-errors
@@ -331,10 +366,10 @@
   ;; token verifier, `:kura.adapter.jwt/verifier` in the configuration; :log, optional, the request
   ;; log's sink, standard output unless a test gives its own. The service's day is UTC's, as the
   ;; storage's is
-  [_ {:keys [tenants caller-of port log] :or {log to-stdout}}]
+  [_ {:keys [tenants caller-of port log operator] :or {log to-stdout}}]
   (let [clock (Clock/systemUTC)
         random (SecureRandom.)
-        ^Server server (jetty/run-jetty (handler {:tenants tenants :caller-of caller-of :clock clock :log log
+        ^Server server (jetty/run-jetty (handler {:tenants tenants :caller-of caller-of :clock clock :log log :operator operator
                                                   :new-id #(core/new-customer-id clock random)})
                                         {:port port :join? false
                                                            :configurator #(.setErrorHandler ^Server % (json-errors log clock))})]

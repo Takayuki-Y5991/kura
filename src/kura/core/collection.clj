@@ -7,6 +7,7 @@
   retry rule (`port/Fact` :retries) after its first decline, and when the rule's last attempt
   is declined too, the customer is cancelled from the end of its last issued period."
   (:require [kura.core :as core]
+            [kura.core.calendar :as calendar]
             [kura.port :as port])
   (:import (java.time LocalDate)))
 
@@ -16,10 +17,10 @@
   (last (sort-by :from (remove #(.isAfter ^LocalDate (:from %) day) rules))))
 
 (defn- cancel-from
-  "The day after the customer's last issued period: the end of that period, as `core/month-end`."
+  "The day after the customer's last issued period: the end of that period, as `calendar/month-end`."
   [ledger customer known today]
   (when-let [last-start (last (sort (port/issued-periods ledger customer today)))]
-    (core/month-end (core/anchor-of known) last-start)))
+    (calendar/month-end (calendar/anchor-of known) last-start)))
 
 (defn- cancelled-by?
   "Whether the customer is cancelled from the day or earlier as known now, or a cancellation for a

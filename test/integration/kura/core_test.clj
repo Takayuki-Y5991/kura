@@ -9,6 +9,7 @@
             [clojure.test.check.properties :as prop]
             [kura.system :as system]
             [kura.core :as core]
+            [kura.core.calendar :as calendar]
             [kura.issued-test :refer [adjustment change-plan! issue! ledger-with-rules october sign-up!]]
             [kura.port :as port]
             [kura.slice-test :refer [date]])
@@ -290,22 +291,17 @@
     (is (= 1 (count (filter #(core/on-record? ledger % today) ["cus_01JF3R00000000000000000001" "cus_01JF3R00000000000000000002"])))
         "one customer of the two ids made")))
 
-(deftest month-end-follows-the-anchor-day-as-stripe-bills
-  (let [ends (fn [anchor start n] (take n (iterate #(core/month-end anchor %) (date start))))]
-    (is (= (map date ["2026-01-31" "2026-02-28" "2026-03-31" "2026-04-30" "2026-05-31"]) (ends 31 "2026-01-31" 5)))
-    (is (= (map date ["2026-01-30" "2026-02-28" "2026-03-30" "2026-04-30" "2026-05-30"]) (ends 30 "2026-01-30" 5)))
-    (is (= (map date ["2026-01-29" "2026-02-28" "2026-03-29"]) (ends 29 "2026-01-29" 3)))
-    (is (= (map date ["2028-01-31" "2028-02-29" "2028-03-31"]) (ends 31 "2028-01-31" 3)) "a leap year's February")
-    (is (= (map date ["2028-01-29" "2028-02-29" "2028-03-29"]) (ends 29 "2028-01-29" 3)))
-    (testing "anchors 1 to 28, a day off the anchor's schedule and no anchor at all are one month by plusMonths"
-      (is (empty? (for [anchor (cons nil (range 1 32))
-                        ;; 800 days from November 2027: every month length, a leap February among them
-                        ^java.time.LocalDate start (take 800 (iterate #(.plusDays ^java.time.LocalDate % 1) (date "2027-11-01")))
-                        :let [day (.getDayOfMonth start)]
-                        :when (or (nil? anchor) (<= anchor 28)
-                                  (not (or (= anchor day) (and (= day (.lengthOfMonth start)) (< day anchor)))))
-                        :when (not= (.plusMonths start 1) (core/month-end anchor start))]
-                    [anchor start]))))))
+(deftest month-end-is-plus-months-off-the-anchors-schedule
+  ;; its examples, shared with the browser, are in kura.calendar-test
+  (testing "anchors 1 to 28, a day off the anchor's schedule and no anchor at all are one month by plusMonths"
+    (is (empty? (for [anchor (cons nil (range 1 32))
+                      ;; 800 days from November 2027: every month length, a leap February among them
+                      ^java.time.LocalDate start (take 800 (iterate #(.plusDays ^java.time.LocalDate % 1) (date "2027-11-01")))
+                      :let [day (.getDayOfMonth start)]
+                      :when (or (nil? anchor) (<= anchor 28)
+                                (not (or (= anchor day) (and (= day (.lengthOfMonth start)) (< day anchor)))))
+                      :when (not= (.plusMonths start 1) (calendar/month-end anchor start))]
+                  [anchor start])))))
 
 (deftest a-month-from-the-31st-returns-to-the-months-end-after-a-short-month
   (let [ledger (ledger-with-rules)

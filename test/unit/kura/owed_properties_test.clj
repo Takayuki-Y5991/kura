@@ -241,3 +241,15 @@
   (prop/for-all [in adjustment-input]
     (let [{:keys [total credit-applied due]} (owed/adjustment in)]
       (or (pos? total) (= 0 credit-applied due)))))
+
+(def ^:private rounding-modes
+  {:half-up java.math.RoundingMode/HALF_UP :half-even java.math.RoundingMode/HALF_EVEN
+   :down java.math.RoundingMode/DOWN :up java.math.RoundingMode/UP})
+
+(defspec ^{:doc "The shared integer rounding (owed/to-yen, for the browser too, which has no ratios
+  and no BigDecimal) rounds n/d as BigDecimal does with the RoundingMode of the same name, for
+  either sign."}
+  integer-rounding-is-big-decimals runs
+  (prop/for-all [n (gen/choose -100000 100000) d (gen/choose 1 400) mode (gen/elements modes)]
+    (= (.longValue (.divide (bigdec n) (bigdec d) 0 ^java.math.RoundingMode (rounding-modes mode)))
+       (owed/to-yen n d mode))))

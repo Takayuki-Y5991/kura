@@ -2,11 +2,12 @@
   "Pure billing arithmetic: facts and rules in, an invoice out. No database, no clock, and
   nothing of the service but one convention: an invoice that needs a rule the
   ledger lacks is refused with an ex-info marked `:kura/refusal :conflict`, since
-  only the invoice knows which plans get a line."
-  (:import (java.math RoundingMode)
-           (java.time.temporal ChronoUnit)))
+  only the invoice knows which plans get a line.
+  Shared with the browser (.cljc): days are `kura.core.calendar`'s, and an exact amount is a
+  numerator and a denominator, integers, since ClojureScript has no ratios."
+  (:require [kura.core.calendar :as calendar]))
 
-(defn- days [a b] (.between ChronoUnit/DAYS a b))
+(def ^:private days calendar/days-between)
 (defn- later [a b] (if (pos? (compare a b)) a b))
 (defn- earlier [a b] (if (neg? (compare a b)) a b))
 
@@ -25,16 +26,22 @@
   "Used when no rounding rule is in force."
   {:mode :half-up :tax-level :per-line :default true})
 
-(def ^:private modes
-  {:half-up RoundingMode/HALF_UP :half-even RoundingMode/HALF_EVEN
-   :down RoundingMode/DOWN :up RoundingMode/UP})
-
-(defn- to-yen
-  "An exact amount (integer or ratio) rounded to whole yen by the mode."
-  [x mode]
-  (if (ratio? x)
-    (long (.divide (bigdec (numerator x)) (bigdec (denominator x)) 0 ^RoundingMode (modes mode)))
-    (long x)))
+(defn to-yen
+  "The exact amount n/d (integers, d positive) rounded to whole yen by the mode, as
+  java.math.RoundingMode's of the same name: :down toward zero, :up away from it, :half-up and
+  :half-even to the nearer, a half away from zero or to the even one."
+  [n d mode]
+  (let [q (quot n d)
+        r (rem n d)
+        away (if (neg? n) (dec q) (inc q))
+        twice (* 2 (abs r))]
+    (cond (zero? r) q
+          (= mode :down) q
+          (= mode :up) away
+          (< twice d) q
+          (> twice d) away
+          (= mode :half-up) away
+          (= mode :half-even) (if (even? q) q away))))
 
 (defn- missing
   "Refuses an invoice that needs a rule none of which is in force on the period's first day:
@@ -68,29 +75,31 @@
         ;; recorded before it; make sign-up its own fact if scheduled plan changes are introduced
         ended? #(and cancellation (neg? (compare (:from %) (:from cancellation))))
         rounding (or (in-force roundings start) default-rounding)
-        round #(to-yen % (:mode rounding))
+        round #(to-yen %1 %2 (:mode rounding))
         price (fn [plan] (in-force (filter #(= plan (:plan %)) prices) start))
         discount (discount-on discounts start)
         ;; whole periods only, like prices and tax: a discount never splits a period (S8)
-        kept (if discount (/ (- 100 (:percent discount)) 100) 1)
+        kept (- 100 (:percent discount 0))
         lines (vec (for [[{:keys [plan from] :as change} nxt] (partition 2 1 [nil] (sort-by :from (remove ended? changes)))
                          :let [n (days (later from start) (earlier (or (:from nxt) end) end))
                                rule (price plan)]
                          :when (pos? n)
                          :let [_ (when-not rule (missing (str "price for plan " plan) start {:missing :price :plan plan}))]]
-                     {:plan plan :days n :amount (round (* kept (/ (* (:yen rule) n) period-days)))
+                     {:plan plan :days n :amount (round (* kept (:yen rule) n) (* 100 period-days))
                       :because {:plan-change change :price rule}}))
         ;; the rate in force on the first day taxes the whole period, as with prices; not split (S4, decided 2026-12-05)
         rate (in-force tax-rates start)
         _ (when (and (seq lines) (not rate)) (missing "tax rate" start {:missing :tax-rate}))
         percent (:percent rate)
         inclusive? #(= :inclusive (get-in % [:because :price :tax-treatment]))
-        exact-tax #(/ (* (:amount %) percent) (if (inclusive? %) (+ 100 percent) 100))
-        tax-on (fn [lines] (case (:tax-level rounding)
-                             :per-line (reduce + (map (comp round exact-tax) lines))
-                             :per-invoice (round (reduce + (map exact-tax lines)))))
-        added (tax-on (remove inclusive? lines))
-        tax (+ added (tax-on (filter inclusive? lines)))
+        ;; the exact tax of a line is (* amount percent) over d: 100 added on top, (+ 100 percent) carved out
+        tax-on (fn [lines d] (case (when (seq lines) (:tax-level rounding))
+                               nil 0
+                               :per-line (reduce + (map #(round (* (:amount %) percent) d) lines))
+                               :per-invoice (round (reduce + (map #(* (:amount %) percent) lines)) d)))
+        added (tax-on (remove inclusive? lines) 100)
+        ;; no line, no rate needed: the second argument is never used then
+        tax (+ added (tax-on (filter inclusive? lines) (some-> percent (+ 100))))
         total (+ (reduce + (map :amount lines)) added)]
     {:lines lines :subtotal (- total tax) :tax tax :total total
      :because (cond-> {:tax-rate rate :rounding rounding}

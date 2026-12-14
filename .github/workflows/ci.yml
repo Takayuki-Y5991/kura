@@ -1,4 +1,5 @@
-# On every push and pull request: the tests on the in-memory store, and a scan of the
+# On every push and pull request: the tests on the in-memory store, the tests of the code shared
+# with the browser on Node too, the operator's page compiled, and a scan of the
 # commits for secrets. The Datomic Pro runs (`-M:test:pro`) need a transactor and stay local.
 name: ci
 on:
@@ -19,6 +20,8 @@ jobs:
         with:
           cli: 1.12.4.1602
       - run: clojure -M:test
+      - run: clojure -M:cljs:shared && node target/shared-tests.js
+      - run: clojure -M:cljs:operator
   secrets:
     runs-on: ubuntu-latest
     steps:

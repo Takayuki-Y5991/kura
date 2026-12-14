@@ -1295,3 +1295,38 @@
              (mapv (comp (juxt :method :route :status) read-json) @lines)))
       (is (not-any? #(str/includes? % "a%2Fb") @lines) "the malformed path is not repeated")
       (finally (ig/halt! system)))))
+
+(deftest the-operators-token-reads-and-cannot-write
+  ;; the scopes the operator's page asks for, and the dev Hydra's operator client is limited to
+  (let [handler (handler-of (story))
+        operator "ledger:read ledger:audit"
+        get-as (fn [path query] (:status (answer handler {:request-method :get :uri path :query-string query
+                                                          :headers {"authorization" (str "Bearer " (jwt-test/token "birch" operator))}})))]
+    (testing "it reads what the page shows: owed and the history"
+      (is (= 200 (get-as (str "/customers/" c1 "/owed") october-on-10-nov)))
+      (is (= 200 (get-as (str "/customers/" c1 "/history") nil))))
+    (testing "every write route refuses it, 403"
+      (is (= [403 403 403 403 403]
+             (mapv #(:status (apply post handler operator %))
+                   [["/customers" {:plan "basic" :from today}]
+                    [(facts-of c1) {:fact "plan-change" :plan "pro" :from today}]
+                    [(facts-of c1) {:fact "cancellation" :from "2026-12-01" :reason "customer-request"}]
+                    ["/rules" {:fact "renewal" :on true :from "2026-12-01"}]
+                    [(str "/customers/" c1 "/issued") {:start "2026-11-01" :end "2026-12-01"}]]))))))
+
+(deftest the-operators-page-is-served-only-when-configured
+  (let [page {:request-method :get :uri "/operator"}]
+    (testing "with :operator, the page, with no token, allowed to reach this origin and the issuer only"
+      (let [handler (handler-of (story) {:operator {:issuer "http://localhost:4444/" :audience "kura"}})
+            {:keys [status headers body]} (handler page)]
+        (is (= 200 status))
+        (is (= "default-src 'self'; connect-src 'self' http://localhost:4444/" (headers "Content-Security-Policy")))
+        (is (str/includes? body "<meta name=\"kura-issuer\" content=\"http://localhost:4444/\">"))
+        (is (= 200 (:status (handler {:request-method :get :uri "/operator.css"}))))
+        (testing "the script is not on the tests' classpath: 404, naming how to build it"
+          (is (= [404 "the operator's page is not built: clojure -M:cljs:operator (README)"]
+                 (status+error (answer handler {:request-method :get :uri "/operator.js"})))))
+        (testing "the API is answered as before"
+          (is (= 401 (:status (answer handler (request nil c1 october-on-10-nov))))))))
+    (testing "without it, no such path"
+      (is (= 404 (:status ((handler-of (story)) page)))))))

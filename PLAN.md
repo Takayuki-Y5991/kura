@@ -1,133 +1,124 @@
-# Retries as tenant data, and cancellation after the last decline
+# The operator's read-only browser view, on code shared with the server
 
-Status: purpose and goals agreed by the author, days counted from the first decline
-(2026-12-14). Structure agreed (2026-12-14). Built; accepted by the author on 2026-12-14.
-Not committed.
-Stage 3's third issue (PRODUCT.md, "Stage 3", exit 3). Collection (`adec3e0`) leaves a
-declined payment declined; this issue retries it on a schedule the tenant sets, and
-settles the customer when the last retry is declined too.
+Status: purpose and goals agreed by the author, with the three decisions as recommended
+(2026-12-14). Built; structure and screen accepted by the author on 2026-12-14.
+Stage 3's last issue (PRODUCT.md, "Stage 3", exit 5). Renewal, collection and retries
+(`218dc16`, `adec3e0`, `7048809`) settled exits 1 to 4.
 
 ## Purpose
 
-A tenant decides, as data, how hard Kura tries to collect a declined payment and what
-happens when it gives up: retries on the days it lists, then the customer cancelled at
-the end of its current period, as the author chose for stage 3. For the reader, the
-claim "rules as data" reaches the workflow: changing the tenant's retry rule changes when
-Kura retries, with no code change, and the retries resume after a stop as exactly as the
-first attempt does.
+A tenant's operator reads a customer's account in a browser, without curl and a token
+by hand: what the customer owes for a month and why, and its history. For the learner,
+the Clojure to show is one source of billing arithmetic that the server and the browser
+both run (`.cljc`), shown to agree by the same tests on the JVM and in JavaScript.
 
 ## Goals
 
-1. A retry rule, tenant-wide and dated like the others, on `POST /rules`
-   (`ledger:rules`): `{"fact": "retries", "days": [1, 3, 7], "from": day}`, the days after
-   the first decline on which to try again, 0 to 10 of them, each 1 to 60, rising; in the
-   rules' history. The rule in force on the day of the first decline is the one followed.
-2. A declined amount is tried again, as a new attempt under a new key, on each listed day
-   after its first decline, by the first run on or after that day; a paid answer ends
-   the retries. A tenant with no retry rule retries nothing, as today.
-3. When the last attempt the rule allows is declined, the customer is cancelled from the
-   end of its last issued period, a cancellation recorded by `renewal` with the reason
-   `payment-failed`, through the cancellation as it is (no service after the period it
-   has, nothing more issued), unless it is already cancelled from that day or earlier.
-   With no retry rule, nothing is cancelled, as today. `payment-failed` is a reason a
-   caller may send too.
-4. Each retry and its answer, and the cancellation, show in the customer's history; a
-   declined amount stays owed on record (no write-off).
-5. Changing the rule's days changes the days retried, with no code change (a test).
-6. Resumable as before: a run stopped before each step and run again leaves the same
-   ledger and one charge per attempt; a cancellation is recorded once.
-7. The suite stays quick: the stop-anywhere tests use a shorter story, so `clojure -M:test`
-   in CI takes under 10 minutes again (15 at `adec3e0`).
-8. `-M:test` and `-M:test:pro` pass; README, walkthrough and ARCHITECTURE say how retries
-   are set and what the last decline does.
+1. Shared source: `kura.core.owed` (`invoice`, `adjustment`) and `month-end` live in
+   `.cljc` files. On the JVM every existing test passes unchanged (217 tests, Local and
+   Pro). One test namespace of their examples runs on the JVM and on Node, with the
+   same assertions and the same results.
+2. Sign-in: the operator signs in through the dev Hydra in the browser and gets a token
+   for its tenant with `ledger:read` alone, read by Kura as any caller's token is today.
+3. The page, served by Kura itself: the operator enters a customer id and sees the
+   customer's owed for a month with its lines, tax and reasons (`because`), moves to the
+   previous or next month by the customer's anchor day (`month-end`, run in the
+   browser), and sees the customer's history. The page runs `invoice` from the shared
+   source on the inputs the API returned under `because`, and shows that its total
+   agrees with the server's.
+4. Reading only: the page sends no write, and the operator's token is refused on every
+   write route (a test).
+5. Looks and feel: reviewed by the author with the steps to reproduce; no answer is not
+   approval.
 
 ## Not doing
 
-- Suspending a customer until paid, leaving one past due, or a tenant choosing among
-  these (the author chose cancellation for stage 3).
-- Writing off the declined amount, dunning emails or any notice, smart retry timing.
-- Retrying an attempt the gateway did not answer: that is asked again under its own key
-  on every run, as now, and is not a decline.
+- Any write from the browser; writes stay on the API.
+- The end customer's view, and a production sign-in (the dev Hydra only).
+- A customer list or search: the operator enters an id.
+- Styling beyond plain and readable; no CSS framework.
 
-## Open question for the author
+## Decisions (agreed 2026-12-14)
 
-When the retry days count from. Recommended: from the first decline, so the rule reads as
-the whole schedule at once (`[1, 3, 7]` is one day, three days and a week after it). The
-alternative, each from the previous attempt, makes `[1, 3, 7]` mean days 1, 4 and 11.
+1. Sign-in: an authorization code with PKCE through the dev Hydra, with a dev-only login
+   and consent app in `demo/` that accepts at once, no password.
+2. `org.clojure/clojurescript` 1.12.145, in its own aliases; nothing from npm.
+3. The money arithmetic in integers (numerator and denominator), checked against the old
+   ratio version before it went.
 
-## Means (drawn from the prototype, 2026-12-14; agreed by the author the same day)
-
-The prototype is built with its tests (217 tests, 0 failures on Local, the suite in 48
-seconds, down from about 7 minutes: the stop-anywhere tests now run on the days something
-happens, not every day). With `[1, 3, 7]`, a payment declined on 31 January was tried on 1,
-3 and 7 February, and on the 7th, declined again, the customer was cancelled from 15
-February, the end of its last issued period, by `renewal` for `payment-failed`; nothing
-was issued after. `[2]` gives 2 February instead, `[]` cancels at the first decline, a paid
-retry ends the retries. Stopped before each step of a run with retries and run again: the
-same attempts, one cancellation.
-
-The renewal workflow, as data; new: `give-up` and `cancel`.
+## Means (drawn from the prototype, 2026-12-14)
 
 ```mermaid
 flowchart LR
-  F["find-next"] -->|"due"| I["issue"]
-  F -->|"not-due"| C["collect-next"]
-  I -->|"issued"| F
-  I -->|"nothing-to-settle"| C
-  C -->|"none"| D(["done"])
-  C -->|"new: a first attempt, or a retry whose day has come"| R["record-attempt"]
-  C -->|"pending"| G["charge"]
-  C -->|"give-up: the rule's last attempt declined"| X["cancel"]
-  X -->|"cancelled"| C
-  R -->|"recorded"| G
-  G -->|"answered"| A["record-answer"]
-  G -->|"no-answer"| D
-  A -->|"recorded"| C
+  subgraph shared[".cljc: the server and the browser run one source"]
+    CAL["kura.core.calendar<br/>days, month-end, anchor-of"]
+    OWED["kura.core.owed<br/>invoice, adjustment, to-yen"]
+    OWED --> CAL
+  end
+  subgraph jvm["JVM (unchanged callers)"]
+    CORE["kura.core, renewal, collection"] --> CAL
+    CORE --> OWED
+    HTTP["kura.adapter.http<br/>+ GET /operator, .js, .css"]
+  end
+  subgraph browser["Browser"]
+    PAGE["kura.browser.operator<br/>sign-in, months, owed, history"] --> CAL
+    PAGE --> OWED
+  end
+  subgraph dev["dev only (demo/, docker/)"]
+    HYDRA["Ory Hydra<br/>+ login, consent URLs, CORS"]
+    LOGIN["kura.dev-login<br/>accepts at once"]
+  end
+  PAGE -- "1 authorize (PKCE)" --> HYDRA
+  HYDRA -- "2 login, consent" --> LOGIN
+  LOGIN -- "accept (admin API)" --> HYDRA
+  PAGE -- "3 code for token" --> HYDRA
+  PAGE -- "4 GET history, owed (Bearer)" --> HTTP
+  HTTP -- "serves the page" --> PAGE
 ```
 
-Parts and their one purpose each (changed only; nothing new):
+New parts, one purpose each:
 
-- `kura.core.collection` (changed): decide the next step for each amount due from its
-  attempts and the retry rule in force on its first decline (`step-for`, pure), and the
-  `cancel` action, which records the cancellation through `core/record!`. It reads the
-  customer's history only when giving up, to leave alone a cancellation for a failed
-  payment that was made and withdrawn.
-- `port/Fact` (changed): the retry rule `{:fact :retries :days [...] :from}`, and the reason
-  `:payment-failed`.
-- `kura.adapter.datomic` (changed): the retry rule stored as an edn string, one value the
-  rule corrects whole, read by its idents; attempts read in the order recorded (their keys
-  are random, so the key no longer orders them) with the day each was answered.
+- `kura.core.calendar` (.cljc): the only date arithmetic of the shared code. A day is a
+  `LocalDate` on the JVM and an ISO string in JavaScript, which compare in date order on
+  both. `month-end` and `anchor-of` moved here from `kura.core`, unchanged.
+- `kura.core.owed` (.cljc, was .clj): the same functions; an exact amount is now an
+  integer numerator over a denominator, rounded once by `to-yen`, which does what
+  `BigDecimal` did for each mode.
+- `kura.browser.operator` (.cljs): the page. It signs in, works out the customer's months
+  from its history (`anchor-of`, `month-end`), shows what is owed with the reasons, and
+  works out the invoice again from those reasons (`owed/invoice`) to show it agrees.
+- `kura.adapter.http`: serves the page, its script and its style when configured with
+  `:operator {:issuer :audience}` (the dev configurations only), with no token, and with a
+  Content-Security-Policy that lets it reach its own origin and the issuer only.
+- `kura.dev-login` (demo/): Hydra's login and consent app for the dev setup, on
+  127.0.0.1:4447. The subject is the client's id (`acme-operator`).
+- Aliases: `:cljs` (the dependency), `:shared` (the shared tests for Node) and `:operator`
+  (the page, `-O advanced`, to `target/operator`, which `:serve` puts on the classpath).
+  CI runs the shared tests on Node and compiles the page.
 
-Under review:
+Evidence so far:
 
-- The days are stored as a string, not as a list of numbers: a list would need its old
-  values retracted on a correction. Reads back as the vector sent.
-- Which rule a payment follows: the one in force on the day of its first decline, as known
-  now (goal 1). So a rule taking effect after the first decline does not change that
-  payment's schedule, but a correction of the rule in force (the same `from`) does.
+- JVM, Local: 223 tests, 3069 assertions, 0 failures (was 217: the calendar's shared
+  tests, the rounding test, and the HTTP tests of the page and of the operator's token,
+  refused on every write route). Pro: 223 tests, 3108 assertions, 0 failures.
+- Old against new `invoice` on 20,000 generated inputs, refusals included: identical.
+  `to-yen` against `BigDecimal` on 100,000 cases of either sign: identical (now a test).
+- Shared tests on Node: 18 tests, 55 assertions, 0 failures. One assertion broken on
+  purpose gives exit code 1. The month-end figure over 1,200 days and every anchor
+  matches the JVM's.
+- End to end in headless Chrome, driven over the DevTools protocol: acme's operator
+  signed in through Hydra and the dev login, read acme's customer, and stepped through
+  every month from July 2026 to January 2027. The browser's invoice agreed with the
+  server's in each, the prorated July (¥5,720) and September (¥4,535) included. No
+  console or CSP error; one 404, for `/favicon.ico`.
 
-## As built
+Open for review:
 
-As drawn.
-
-## Evidence (run by this session, 2026-12-14)
-
-- `clojure -M:test`: 217 tests, 3045 assertions, 0 failures, in 48 seconds (about 7
-  minutes before; CI took 15 at `adec3e0`). `clojure -M:test:pro`: 217 tests, 3084
-  assertions, 0 failures, in 205 seconds (about 20 minutes before).
-- `kura.renewal-test`: retries on the rule's days and the cancellation from 15 February
-  (goals 1 to 4); `[2]` and `[]` (goal 5); a paid retry; a withdrawn cancellation not made
-  again; stopped before each step of a run with retries, the same attempts, one charge per
-  paid attempt and one cancellation (goal 6). The stop-anywhere tests on sparse days
-  (goal 7).
-- HTTP: a retry rule and its correction in the rules' history; days falling, repeated, 0,
-  61, eleven of them or not a list are 400; `payment-failed` is a reason a caller may send.
-- Live, `-M:pro:serve` on `pro-kept`: a retry rule recorded for hazel, a falling one 400,
-  the rules' history (walkthrough, "Retries").
-- Docs: README ("Retries, and the last decline"), walkthrough, ARCHITECTURE ("Retries, and
-  the last decline"), PRODUCT (decision record).
-
-## Not checked
-
-- A decline in the live service: the dev gateway pays everything (tests only).
-- CI's time for this change: to be seen when it is pushed.
+- The anchor comes from the history's plan changes, not the anchor day recorded at the
+  first issue. They differ only when a plan change earlier than all the others was
+  recorded after the first issue; the API then refuses the month (400, naming the
+  anchor), and the page shows that message.
+- The operator client is registered by hand per tenant (`<tenant>-operator`), as the
+  backend's is in the walkthrough.
+- The token is kept in the tab's `sessionStorage` until the tab closes or the operator
+  signs out.
