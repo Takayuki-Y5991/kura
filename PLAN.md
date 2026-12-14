@@ -1,124 +1,82 @@
-# The operator's read-only browser view, on code shared with the server
+# Wrapping Kura up as a finished piece
 
-Status: purpose and goals agreed by the author, with the three decisions as recommended
-(2026-12-14). Built; structure and screen accepted by the author on 2026-12-14.
-Stage 3's last issue (PRODUCT.md, "Stage 3", exit 5). Renewal, collection and retries
-(`218dc16`, `adec3e0`, `7048809`) settled exits 1 to 4.
+Status: purpose and goals agreed by the author (2026-12-15). Stages 1 to 3 met their
+exits; the author chose on 2026-12-15 to start no stage 4 and to wrap the project up. Built;
+the reworked page accepted by the author on 2026-12-15. With the risks below in front of
+them, the author judged the piece presentable and accepted the decision left open since
+2026-12-13 (2026-12-15).
 
 ## Purpose
 
-A tenant's operator reads a customer's account in a browser, without curl and a token
-by hand: what the customer owes for a month and why, and its history. For the learner,
-the Clojure to show is one source of billing arithmetic that the server and the browser
-both run (`.cljc`), shown to agree by the same tests on the JVM and in JavaScript.
+An engineer who opens the repository finds a finished piece: what it is, why it is built
+this way and what it does not do, told once and current, with nothing that reads as
+work in progress. The author can then decide, with the remaining risks in front of them,
+whether it is presentable.
 
 ## Goals
 
-1. Shared source: `kura.core.owed` (`invoice`, `adjustment`) and `month-end` live in
-   `.cljc` files. On the JVM every existing test passes unchanged (217 tests, Local and
-   Pro). One test namespace of their examples runs on the JVM and on Node, with the
-   same assertions and the same results.
-2. Sign-in: the operator signs in through the dev Hydra in the browser and gets a token
-   for its tenant with `ledger:read` alone, read by Kura as any caller's token is today.
-3. The page, served by Kura itself: the operator enters a customer id and sees the
-   customer's owed for a month with its lines, tax and reasons (`because`), moves to the
-   previous or next month by the customer's anchor day (`month-end`, run in the
-   browser), and sees the customer's history. The page runs `invoice` from the shared
-   source on the inputs the API returned under `because`, and shows that its total
-   agrees with the server's.
-4. Reading only: the page sends no write, and the operator's token is refused on every
-   write route (a test).
-5. Looks and feel: reviewed by the author with the steps to reproduce; no answer is not
-   approval.
+1. The name: the author decides it. "Kura (working title)" goes from every document, or
+   stays as the name.
+2. The README read through whole and made current: no stale figure (test counts and
+   times), the stages and what each delivered, the reading order. Every link between the
+   documents resolves on GitHub.
+3. The operator's page restyled to a design the author accepts, by the author's review
+   of screenshots and the page itself (candidate 7). The page's behaviour is unchanged;
+   its tests stay as they are.
+4. The remaining risks in one list, each with where it is written: the author decides
+   whether the piece is presentable (essence-dev, "after the exit").
+5. PRODUCT.md and ARCHITECTURE.md end in a finished state: no "awaiting the author"
+   left open, the issue candidates that stay are marked as not planned.
 
 ## Not doing
 
-- Any write from the browser; writes stay on the API.
-- The end customer's view, and a production sign-in (the dev Hydra only).
-- A customer list or search: the operator enters an id.
-- Styling beyond plain and readable; no CSS framework.
+- New features, or fixes of the open limits (they are listed, not built).
+- Rewriting the history of decisions in PRODUCT.md and ARCHITECTURE.md: they stay as the
+  record.
 
-## Decisions (agreed 2026-12-14)
+## Done (2026-12-15)
 
-1. Sign-in: an authorization code with PKCE through the dev Hydra, with a dev-only login
-   and consent app in `demo/` that accepts at once, no password.
-2. `org.clojure/clojurescript` 1.12.145, in its own aliases; nothing from npm.
-3. The money arithmetic in integers (numerator and denominator), checked against the old
-   ratio version before it went.
+1. The name stays Kura (author): "working title" is gone from every document.
+2. The README read through whole: its opening now says what stage 3 added; a design
+   decision on the workflow as data (9); the history's collection entries; the page's rule
+   and its place in production (not served); the limits brought up to date; the renewal's
+   files in the reading order; the test figures current. The five links between the
+   documents resolve, anchors included.
+3. The operator's page: restyled after Apple's design principles, then rebuilt for work
+   (option A, the API unchanged): where the account stands, a statement of a row a month,
+   one month's detail, the history filtered and linked, the customer and month in the URL.
+   What it reads off a history is `kura.browser.account`, tested on Node (21 tests, 75
+   assertions with the shared ones). Driven in headless Chrome, light and dark: a link
+   opened before sign-in came back to its month, every month agreed, a reload kept the
+   month, the filter held, no console or CSP error, GETs only. Accepted by the author.
+4. The risks, below.
+5. PRODUCT.md: the project ends after stage 3, the candidates left are not planned,
+   candidate 7 done. ARCHITECTURE.md: the reworked page and `kura.browser.account`.
 
-## Means (drawn from the prototype, 2026-12-14)
+## The risks that remain (for the author's decision)
 
-```mermaid
-flowchart LR
-  subgraph shared[".cljc: the server and the browser run one source"]
-    CAL["kura.core.calendar<br/>days, month-end, anchor-of"]
-    OWED["kura.core.owed<br/>invoice, adjustment, to-yen"]
-    OWED --> CAL
-  end
-  subgraph jvm["JVM (unchanged callers)"]
-    CORE["kura.core, renewal, collection"] --> CAL
-    CORE --> OWED
-    HTTP["kura.adapter.http<br/>+ GET /operator, .js, .css"]
-  end
-  subgraph browser["Browser"]
-    PAGE["kura.browser.operator<br/>sign-in, months, owed, history"] --> CAL
-    PAGE --> OWED
-  end
-  subgraph dev["dev only (demo/, docker/)"]
-    HYDRA["Ory Hydra<br/>+ login, consent URLs, CORS"]
-    LOGIN["kura.dev-login<br/>accepts at once"]
-  end
-  PAGE -- "1 authorize (PKCE)" --> HYDRA
-  HYDRA -- "2 login, consent" --> LOGIN
-  LOGIN -- "accept (admin API)" --> HYDRA
-  PAGE -- "3 code for token" --> HYDRA
-  PAGE -- "4 GET history, owed (Bearer)" --> HTTP
-  HTTP -- "serves the page" --> PAGE
-```
+Each is written down where a reader meets it.
 
-New parts, one purpose each:
-
-- `kura.core.calendar` (.cljc): the only date arithmetic of the shared code. A day is a
-  `LocalDate` on the JVM and an ISO string in JavaScript, which compare in date order on
-  both. `month-end` and `anchor-of` moved here from `kura.core`, unchanged.
-- `kura.core.owed` (.cljc, was .clj): the same functions; an exact amount is now an
-  integer numerator over a denominator, rounded once by `to-yen`, which does what
-  `BigDecimal` did for each mode.
-- `kura.browser.operator` (.cljs): the page. It signs in, works out the customer's months
-  from its history (`anchor-of`, `month-end`), shows what is owed with the reasons, and
-  works out the invoice again from those reasons (`owed/invoice`) to show it agrees.
-- `kura.adapter.http`: serves the page, its script and its style when configured with
-  `:operator {:issuer :audience}` (the dev configurations only), with no token, and with a
-  Content-Security-Policy that lets it reach its own origin and the issuer only.
-- `kura.dev-login` (demo/): Hydra's login and consent app for the dev setup, on
-  127.0.0.1:4447. The subject is the client's id (`acme-operator`).
-- Aliases: `:cljs` (the dependency), `:shared` (the shared tests for Node) and `:operator`
-  (the page, `-O advanced`, to `target/operator`, which `:serve` puts on the classpath).
-  CI runs the shared tests on Node and compiles the page.
-
-Evidence so far:
-
-- JVM, Local: 223 tests, 3069 assertions, 0 failures (was 217: the calendar's shared
-  tests, the rounding test, and the HTTP tests of the page and of the operator's token,
-  refused on every write route). Pro: 223 tests, 3108 assertions, 0 failures.
-- Old against new `invoice` on 20,000 generated inputs, refusals included: identical.
-  `to-yen` against `BigDecimal` on 100,000 cases of either sign: identical (now a test).
-- Shared tests on Node: 18 tests, 55 assertions, 0 failures. One assertion broken on
-  purpose gives exit code 1. The month-end figure over 1,200 days and every anchor
-  matches the JVM's.
-- End to end in headless Chrome, driven over the DevTools protocol: acme's operator
-  signed in through Hydra and the dev login, read acme's customer, and stepped through
-  every month from July 2026 to January 2027. The browser's invoice agreed with the
-  server's in each, the prorated July (¥5,720) and September (¥4,535) included. No
-  console or CSP error; one 404, for `/favicon.ico`.
-
-Open for review:
-
-- The anchor comes from the history's plan changes, not the anchor day recorded at the
-  first issue. They differ only when a plan change earlier than all the others was
-  recorded after the first issue; the API then refuses the month (400, naming the
-  anchor), and the page shows that message.
-- The operator client is registered by hand per tenant (`<tenant>-operator`), as the
-  backend's is in the walkthrough.
-- The token is kept in the tab's `sessionStorage` until the tab closes or the operator
-  signs out.
+- Not for real billing: worked examples, no tax compliance, whole yen, no real payment
+  (README, "Limits").
+- The simulated gateway keeps its keys in memory: after a real restart, an attempt left
+  unanswered would be charged again; a real gateway keeps them (ARCHITECTURE.md,
+  "Collection").
+- One Kura process per store: a second would slip between a check and its write, and
+  renew too (README, "Running Kura").
+- Resuming after a stop was tested by stopping between steps in one process, not by
+  killing it (PRODUCT.md, "Stage 3", verdict).
+- A retry rule that takes effect after a first decline does not apply to that payment; a
+  declined amount stays due; nothing tells anyone of an issue, a collection or a
+  cancellation (README, "Limits").
+- The service's day is UTC: a Tokyo caller's date before 09:00 is a day ahead of it
+  (README, "The service's rules").
+- The operator's page signs in only through the dev Hydra, which asks no password; it is
+  not served in production; it finds the anchor from the history, which can differ from
+  the recorded one in one rare case; it was tried in headless Chrome and the author's
+  browser, not in Firefox (README, "Limits"; ARCHITECTURE.md, "The operator's page").
+- What Kura hides from its output has known holes (README, "Running Kura", "Not tried").
+- Tried on Linux with Docker Engine only; not on Docker Desktop, macOS or Windows (README,
+  "Not tried").
+- (Settled 2026-12-15: the decision that a list of facts written by code is checked in
+  order, awaiting the author since 2026-12-13, was accepted; PRODUCT.md, "Decision record".)

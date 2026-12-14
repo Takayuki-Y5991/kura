@@ -1,4 +1,4 @@
-# Kura (working title)
+# Kura
 
 Status: stage 1 (the MVP) met its exit on 2026-12-05. Stage 2 has its storage, tenants
 with a database each, authentication by an OAuth 2.0 access token that names one tenant,
@@ -6,6 +6,11 @@ and every route the billing cycle needs: rules, sign-up, later facts, what is ow
 issuing (issues 15 to 23, 2026-12-11 to 2026-12-13, each accepted by the author). What
 is left of stage 2 is under "Stage 2 exit"; condition 3 was met in issue 26 (2026-12-13,
 accepted by the author on 2026-12-13) and condition 4 was walked on 2026-12-13 (accepted by the author): all four conditions of the stage 2 exit are met.
+Stage 3, the last of the stages planned, met its exit on 2026-12-14 (each issue accepted
+by the author; see "Stage 3", "Exit met"). On 2026-12-15 the author chose to start no
+stage 4 and to wrap the project up as a finished piece: the candidates left below are not
+planned. With the remaining risks in front of them (PLAN.md of the wrap-up), the author
+judged it presentable on 2026-12-15.
 Items marked [hypothesis] are guesses, not decisions. Verdicts on past hypotheses name
 the namespaces of their time (`kura.owed` and `kura.ledger` are now `kura.core.owed`
 and `kura.adapter.datomic`).
@@ -172,6 +177,44 @@ Exit draft:
 
 Order: the riskiest first, so the workflow (1 to 4) before the browser (5), as the
 issue candidates below list it.
+
+Exit met (2026-12-14, each issue accepted by the author; written up on 2026-12-15):
+
+1. Renewal: `218dc16`. A tenant turns it on with a rule on `POST /rules`; the schedule
+   issues each customer's next month on its anchor day, once, at start and hourly.
+2. Collection: `adec3e0`. Every amount issued as a charge while renewal is on is
+   collected through `port/Payments`; each attempt and its answer are in the history,
+   under a key recorded before the gateway is asked.
+3. Retry: `7048809`. The days are a rule (`[1, 3, 7]`, counted from the first decline);
+   after the last decline the customer is cancelled from the end of its last issued
+   period, for `payment-failed`.
+4. Resumable: the renewal, collection and retries were stopped before each of their
+   steps in turn, the charge's answer not yet recorded included, and run again on the
+   same store: the same ledger as a run never stopped (`kura.renewal-test`).
+5. Browser view: `d708801`. The operator's read-only page; `kura.core.owed` and
+   `kura.core.calendar` are `.cljc`, the same tests on the JVM and on Node, and the page
+   works out the invoice again and shows that it agrees.
+
+Verdict on the riskiest hypothesis: held. The workflow is a value (`kura.core.renewal`),
+the engine keeps no state, and resuming needed no code per step: each action reads where
+things stand from the ledger. What it needed beside the data was one rule for any step
+that talks to the outside: a key per attempt, recorded before the call, which the port
+answers as the first time. How it was checked differs from the plan: a run was stopped
+between steps inside one process (a budget), not by killing the process. A kill inside a
+step is covered by Datomic's transaction being whole, by reasoning, not by a test.
+
+What stays open after stage 3:
+
+- The simulated gateway keeps its keys in memory, so after a real restart an attempt
+  left unanswered would be charged again; a real gateway keeps them (ARCHITECTURE.md,
+  "Collection").
+- A retry rule that takes effect after a first decline does not apply to that payment;
+  a correction of the rule in force does.
+- One Kura process per store, renewal hourly, and nothing tells anyone that a month was
+  issued, collected or cancelled. A declined amount stays due: no write-off, no
+  suspension.
+- The operator's page: the dev sign-in only, one customer by its id, and a visual
+  design the author found poor (deferred, candidate 7).
 
 ## Riskiest hypothesis
 
@@ -775,8 +818,7 @@ author's decision.
    Stage 2 exit 4 was walked on 2026-12-13 (accepted by the author); the stage is met.
    The candidates below are not in stage 2 (see "Stage 2 exit").
 2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
-   keep the names for a short time or ask for one database. After writes, unless
-   measurement says otherwise.
+   keep the names for a short time or ask for one database. Not planned (2026-12-15).
 3. Stage 3, first: renewal as a workflow defined as data, resumed exactly after a stop
    at any step (exit 1, and 4 for renewal). No collection yet. Built and accepted by the
    author on 2026-12-14.
@@ -788,6 +830,13 @@ author's decision.
 6. Stage 3: the operator's read-only browser view in ClojureScript, sharing `.cljc`
    code with the server (exit 5). Built; structure and screen accepted by the author on
    2026-12-14.
+7. The operator's page's visual design. The author checked the page in a browser on
+   2026-12-14: it works, but the UI design is poor; deferred by the author. Done in the
+   wrap-up (2026-12-15): restyled after Apple's design principles, then, as the author
+   found the flow poor for a work tool, rebuilt around the customer: where the account
+   stands, a statement of a row a month, one month's detail, the history filtered and
+   linked, the customer and month in the URL (option A, within the API as it is; a
+   customer list over a new route, option B, was not taken). Accepted by the author.
 
 ## Decision record
 
@@ -1092,7 +1141,7 @@ author's decision.
 - A list of facts written by code is checked in order, as its facts sent one by one would
   be (its prices still count wherever they stand); a fact naming the natural key of an
   earlier fact in the list, unless equal, is refused (409) to be sent as a separate write
-  (2026-12-13, awaiting the author's acceptance).
+  (2026-12-13; accepted by the author on 2026-12-15).
 - Data on the dev transactor is disposable (author, 2026-12-14). Its storage growth is
   bounded by emptying the volume (README), not by `gc-deleted-dbs` (it halves growth at
   11–28 s a run, measured) or by a cleanup command (names cannot tell a live service's
@@ -1107,4 +1156,4 @@ author's decision.
 - Documents are in English.
 - No comparison with Gleam or other languages. The project stands on showing
   Clojure's strengths in its own territory.
-- Unresolved: project name ("Kura" is a placeholder).
+- The name is Kura (author, 2026-12-15), no longer a working title.

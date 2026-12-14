@@ -1,4 +1,4 @@
-# Kura (working title) architecture
+# Kura architecture
 
 Structure reviewed by the author on 2026-12-03; ports and adapters built and agreed
 on 2026-12-05. Covers stage 1 (core ledger), the port in front of it, the storage
@@ -36,7 +36,7 @@ flowchart LR
   RN -->|"anchor-of, month-end"| CAL["kura.core.calendar (.cljc): days, month-end, anchor-of; LocalDate on the JVM, ISO strings in JavaScript"]
   O -->|"days-between"| CAL
   A -->|"anchor-of, month-end"| CAL
-  B["kura.browser.operator (.cljs): the operator's page, in the browser"] -->|"GET /operator; then GET history and owed, Bearer"| H
+  B["kura.browser.operator (.cljs): the operator's page, in the browser; kura.browser.account: what it reads off a history"] -->|"GET /operator; then GET history and owed, Bearer"| H
   B -->|"its months"| CAL
   B -->|"the invoice again, from the reasons"| O
   B -->|"authorization code with PKCE"| I
@@ -111,10 +111,14 @@ old value. No query mentions recorded time.
   customer's month (`month-end`) and anchor day (`anchor-of`), moved from `kura.core`
   unchanged.
 - `kura.browser.operator` (2026-12-14, `.cljs`): the operator's page. Signs in with an
-  authorization code and PKCE, works out the customer's months from its history, shows
-  what is owed with its reasons and the history, and works out the invoice again from the
-  reasons with `kura.core.owed` to show it agrees. Sends GETs only; builds the page from
-  text nodes only.
+  authorization code and PKCE, keeps the customer and month in the URL, and draws where
+  the account stands, a statement of a row a month, one month's invoice with its reasons
+  (checked against `kura.core.owed`) and the history. Sends GETs only; builds the page
+  from text nodes only.
+- `kura.browser.account` (2026-12-15, `.cljs`): what the page reads off a customer's
+  history, pure: the plan changes and cancellations as they stand after corrections, moves
+  and withdrawals, the months, the summary, the statement with each month's collection,
+  and the invoice worked out again from the server's reasons. Tested on Node.
 - `kura.port`: what the core needs from storage, in billing terms: the `Ledger`
   protocol, the fact shapes with the customer id rule (`Customer`), and the `Tenants` protocol (`tenant-names`, `open`,
   `create!`), which gives each tenant its ledger. `Ledger/alone` (issue 19) runs a
@@ -1357,6 +1361,16 @@ origin (CORS). The token hook writes the tenant claim from the client's metadata
 any client. The client is registered with `ledger:read ledger:audit` only, so Hydra
 grants no write scope, and the API refuses the token on every write route (a test).
 
+The page (reworked in the wrap-up, 2026-12-15, after the author found the first one poor for
+a work tool): the customer and month are in the URL (`#/<customer>/<month's first day>`),
+kept across the issuer's round trip, so a reload, the back button and a shared link work.
+It reads the history once and draws from it, in `kura.browser.account`, where the account
+stands (status, plan today, first day, credit balance, last payment, cancellation) and a
+statement of a row a month up to the cancellation (issued, credit used, the collection's
+outcome); it asks `owed` for the one month selected; and it lists the history, filtered
+by kind, each entry linked to its month. Kura keeps no names, so the operator brings the
+id; a list of customers would need a route of its own (not taken, option B).
+
 Shared code: `kura.core.owed` and `kura.core.calendar` are `.cljc`. The page works out the
 customer's months from the history's plan changes (`anchor-of`, `month-end`) and the
 invoice again from the reasons `owed` returned (each line's plan change and price, the
@@ -1371,7 +1385,11 @@ the month ends from 1,200 days for every anchor give the JVM's figure.
 Checked end to end in headless Chrome over the DevTools protocol: acme's operator signed
 in and read the dev customer's months from July 2026 to January 2027, the browser's
 invoice agreeing with the server's in each, the prorated ones included. Reviewed by the
-author (2026-12-14).
+author (2026-12-14). The reworked page, the same way in light and dark (2026-12-15): a
+shared link opened before sign-in came back to its month after it, every month of the
+statement agreed, a reload kept the month, and the history's filter held; the readings
+of the history are tested on Node (`kura.account-test`: corrections, moves, withdrawals,
+a paid retry, an unanswered one). Accepted by the author.
 
 Limits: reads one customer by its id, no list; the dev sign-in only, which accepts anyone
 who reaches 127.0.0.1; the token stays in the tab's `sessionStorage`. The anchor comes from

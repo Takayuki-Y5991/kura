@@ -424,9 +424,10 @@ cancellation, recorded by `renewal`.
 
 ## The operator's page
 
-A tenant's operator reads a customer's account in a browser: what it owes for each of its
-months, why, and its history. On the dev service of "Start the issuer and the service"
-(`config/local.edn`, the dev data), with the page built before `clojure -M:serve`:
+A tenant's operator reads a customer's account in a browser: where it stands, a row a
+month of what was issued and collected, one month's invoice with its reasons, and its
+history. On the dev service of "Start the issuer and the service" (`config/local.edn`, the
+dev data), with the page built before `clojure -M:serve`:
 
 ```sh
 clojure -M:cljs:operator   # target/operator/kura/operator.js, on the :serve path
@@ -438,23 +439,24 @@ docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 --id
   --token-endpoint-auth-method none --metadata '{"tenant":"acme"}'
 ```
 
-Open http://localhost:8080/operator and sign in as tenant `acme`. Hydra sends the browser
-to the dev login app (`kura.dev-login`, port 4447), which accepts at once, and back to
-the page with a code, which the page trades for a token. Enter the dev customer
-`cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y`: the page opens on today's month, steps with Previous and
-Next by the customer's own month, and lists the history. Walked on 2026-12-14 in headless
-Chrome, over the DevTools protocol, from July 2026 to January 2027:
+Open http://localhost:8080/operator#/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y/2026-09-01, the dev
+customer's September, and sign in as tenant `acme`. Hydra sends the browser to the dev
+login app (`kura.dev-login`, port 4447), which accepts at once, and back to the page with a
+code, which the page trades for a token; the page then opens the month the link named.
+Walked on 2026-12-15 in headless Chrome, over the DevTools protocol, each month of the
+statement in turn:
 
 ```
-2026-07-01 to 2026-08-01 | Checked in this browser: the invoice reckoned here from these reasons, with the server's own code, is ¥5,720 too.
-2026-08-01 to 2026-09-01 | ... is ¥6,820 too.
-2026-09-01 to 2026-10-01 | ... is ¥4,535 too.
-2026-10-01 to 2026-11-01 | ... is ¥3,410 too.
-2026-11-01 to 2026-12-01 | ... is ¥0 too.
+Oct 1 – Nov 1, 2026 | ¥3,410 | ¥2,626 | —  =>  due ¥0 · ✓ Checked in this browser: the same total
+Sep 1 – Oct 1, 2026 | ¥4,535 2 issues, last kept as credit |  | —  =>  due ¥0 · ✓ Checked in this browser: the same total
+Aug 1 – Sep 1, 2026 | ¥6,820 |  | —  =>  due ¥0 · ✓ Checked in this browser: the same total
+Jul 1 – Aug 1, 2026 | ¥5,720 2 issues |  | —  =>  due ¥0 · ✓ Checked in this browser: the same total
 ```
 
-July and September are prorated: the page worked them out again from the reasons the
-server gave, with the server's own `kura.core.owed`, and the totals agree. The request
-log shows only GETs from the page. Its token cannot write: the client was registered with
-reading scopes only, and the API answers 403 to every write it is sent with
-(`the-operators-token-reads-and-cannot-write` in `kura.adapter.http-test`).
+The customer was cancelled from 14 October, so the statement ends with October. July and
+September are prorated: the page worked them out again from the reasons the server gave,
+with the server's own `kura.core.owed`, and the totals agree. The payment column is empty:
+acme has no renewal rule, so nothing was collected. A reload keeps the customer and the
+month; the request log shows only GETs from the page. Its token cannot write: the client
+was registered with reading scopes only, and the API answers 403 to every write it is sent
+with (`the-operators-token-reads-and-cannot-write` in `kura.adapter.http-test`).

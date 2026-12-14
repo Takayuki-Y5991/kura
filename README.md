@@ -7,9 +7,12 @@ can ask what a customer should have been charged for any period, as the ledger k
 on any date, and get the reasons with the answer.
 
 It is a pure core (`kura.core.owed`, `kura.core`), a port (`kura.port`), a Datomic
-adapter (`kura.adapter.datomic`), an HTTP service, a command that creates a tenant, their
-tests and a demo, built to show what Clojure and Datomic do well. It is not for real
-billing.
+adapter (`kura.adapter.datomic`), an HTTP service, a renewal that runs on the service's own
+clock, an operator's page in the browser, a command that creates a tenant, their tests and
+a demo, built to show what Clojure and Datomic do well. It is not for real billing. It was
+built in three stages, each with an exit agreed beforehand and met (`PRODUCT.md`): the
+ledger as a library, the service with tenants and access tokens, and the billing cycle
+running by itself with a page to read it.
 
 Each tenant has a ledger of its own, a database. The service (`kura.adapter.http`) has
 seven routes: a tenant's backend signs a customer up (`POST /customers`), records later
@@ -19,9 +22,16 @@ terms (`POST /rules`), reads what a customer owes for a month
 (`POST /customers/:customer-id/issued`); an auditor reads every write made about a
 customer (`GET /customers/:customer-id/history`) and every write of the terms
 (`GET /rules/history`). Each request carries an OAuth 2.0 access token
-that names the tenant and what the caller may do (`kura.adapter.jwt`). Kura runs on
-Datomic Local, in memory, for the tests, the demo and development, and on Datomic Pro,
-on dev storage or PostgreSQL.
+that names the tenant and what the caller may do (`kura.adapter.jwt`).
+
+For a tenant that turns renewal on, the service issues each customer's next month when it
+begins, collects it through a payment port (a simulated gateway: no money moves), retries a
+declined payment on the days the tenant's rule lists, and cancels the customer after the
+last decline. The renewal is a workflow written as data, which resumes exactly after a
+stop at any step. A tenant's operator reads a customer's account at `/operator`, on billing
+arithmetic the server and the browser share (`.cljc`). Kura runs on Datomic Local, in
+memory, for the tests, the demo and development, and on Datomic Pro, on dev storage or
+PostgreSQL.
 
 ## The central idea
 
@@ -83,11 +93,11 @@ curl and jq; the tests of the code shared with the browser need Node (developed 
 
 ```sh
 clojure -M:test    # all tests, about 50 seconds; it ends with:
-                   # Ran 223 tests containing 3069 assertions.
+                   # Ran 223 tests containing 3070 assertions.
                    # 0 failures, 0 errors.
 clojure -M:demo    # one customer's story, about 80 lines
-clojure -M:cljs:shared && node target/shared-tests.js   # the shared tests, on Node:
-                   # Ran 18 tests containing 55 assertions.
+clojure -M:cljs:shared && node target/shared-tests.js   # the shared code's tests and the page's, on Node:
+                   # Ran 21 tests containing 75 assertions.
 ```
 
 The same tests on Datomic Pro, the storage a deployment uses, need Docker:
@@ -145,9 +155,10 @@ curl -s -H "Authorization: Bearer $reader" "http://localhost:8080/$owed"
 # {"subtotal":3100,"tax":310,"total":3410,"action":"charge",...}
 ```
 
-The operator's page reads a customer's account in a browser: what it owes for each of its
-months, why, and its history. It signs in through the same Hydra, as acme's operator,
-whose client may only read:
+The operator's page reads a customer's account in a browser: where it stands, a row a
+month of what was issued and collected, one month's invoice with its reasons, and its
+history; the customer and the month are in the URL, so a link can be shared. It signs in
+through the same Hydra, as acme's operator, whose client may only read:
 
 ```sh
 clojure -M:cljs:operator   # builds the page, before clojure -M:serve; about 10 seconds
@@ -155,8 +166,8 @@ docker exec kura-hydra hydra create client --endpoint http://127.0.0.1:4445 --id
   --grant-type authorization_code --response-type code --audience kura \
   --scope ledger:read --scope ledger:audit --redirect-uri http://localhost:8080/operator \
   --token-endpoint-auth-method none --metadata '{"tenant":"acme"}'
-# open http://localhost:8080/operator, sign in as tenant acme, and read the dev customer
-# cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y
+# open http://localhost:8080/operator#/cus_01JF3Q8Z7M2N4P6R8T0V2W4X6Y and sign in as
+# tenant acme: the dev customer's account
 ```
 
 Stop Hydra with `docker compose -f docker/hydra.yaml stop`. The whole walk, from these
@@ -204,7 +215,8 @@ choice of means, the options not taken and what a real deployment must supply, u
   values as they stood before a correction. It answers every write made about the
   customer, oldest first, one entry per fact in the words of the write (`sign-up`,
   `plan-change`, `plan-change-moved`, `cancellation`, `cancellation-withdrawn`,
-  `discount`) or `issued`, with `recorded`, `recorded-by` when made by a caller, and
+  `discount`), `issued`, or a collection attempt and its answer (`collection`, `collected`),
+  with `recorded`, `recorded-by` when made by a caller, and
   `before`, the fact as it stood, on a correction, a move or a withdrawal:
 
   ```
@@ -307,6 +319,11 @@ choice of means, the options not taken and what a real deployment must supply, u
   would bill the gap: cancelled 20 October and back 5 December, November would be owed.
   A wrong day is put right by withdrawing it, then cancelling on the right day, as two
   writes. Who withdrew it, and when, shows in the customer's history.
+- **The operator's page.** `GET /operator` (with `/operator.js` and `/operator.css`) is
+  served, with no token, only when the server's configuration has `:operator` (the dev
+  configurations do). The page signs in with the issuer as client `<tenant>-operator`, an
+  authorization code with PKCE, and sends the API only GETs, with that token: it needs
+  `ledger:read` and `ledger:audit`, and a client registered with those alone cannot write.
 - **What the service trusts.** The issuer, its key set URL and the audience `kura` are in
   each file under `config/` but `pro-sql.edn` (the store alone) under
   `:kura.adapter.jwt/verifier`, and the claim's name `tenant` under
@@ -331,7 +348,9 @@ clojure -M:serve                                         # development: the serv
 
 `:service` and `:tenant` have no `demo/` on their path, so a configuration that names the
 dev data stops `:service` with one line, `No such namespace: kura.demo`. `:tenant` starts
-only the store, so it runs under any file; it refuses a store that does not last.
+only the store, so it runs under any file; it refuses a store that does not last. The
+operator's page is not served in production: `production.sample.edn` has no `:operator`,
+and the page's only sign-in is the dev Hydra's login app, which asks no password.
 
 **The configuration.** Copy `config/production.sample.edn` to `config/production.edn`
 (ignored by git) and fill in your issuer: its `iss`, the audience of its tokens for Kura,
@@ -370,7 +389,8 @@ docker/durability.sh sql                           # restart, backup and restore
 docker compose -f docker/sql.yaml stop
 ```
 
-On it the whole suite passed (164 tests, 104 s; on dev storage 192 tests take 70–85 s),
+On it the whole suite of that day passed (164 tests, 104 s; on dev storage then, 192 tests
+took 70–85 s),
 a kept store gave the same answers after PostgreSQL, the transactor and the service were
 each restarted, and a tenant's database restored into emptied storage gave the same
 answers.
@@ -613,6 +633,18 @@ string in JavaScript, both compared in date order, with the few date functions t
 needs written for each. The cost: the shared code may use nothing from either platform but
 `kura.core.calendar`.
 
+**9. The renewal is a workflow written as data.** Renewing a customer, collecting what was
+issued and retrying a decline are one value in `kura.core.renewal`, steps with an action
+each and the next step for each outcome; `kura.core.workflow` runs any such value and keeps
+no state. Every action reads where things stand from the ledger, so a run stopped at any
+step resumes by running again, and running twice on a day issues and charges nothing
+twice. The one thing beside the data: a step that talks to the outside records a key
+before the call, which the payment port answers as the first time when asked again. The
+retry days are a tenant's rule, so a new schedule needs no code. Checked by stopping a run
+before each of its steps in turn and running it again on the same store
+(`kura.renewal-test`). The cost: a step's action must find its own progress in the ledger,
+so each new step needs a fact that says it happened.
+
 ## Limits and what is not built
 
 - Worked examples, not tax compliance. Money is whole yen. One tax rate per period, by
@@ -623,23 +655,28 @@ needs written for each. The cost: the shared code may use nothing from either pl
   access token that names the tenant and grants scopes: reading what is owed, signing a
   customer up, recording later facts about a customer, recording tenant-wide rules
   (prices, tax rates), issuing, and reading a customer's history and the rules'. Not over HTTP: creating a tenant (a command,
-  `clojure -M:tenant`), TLS or payments. Only a sign-up takes an `Idempotency-Key`: sent
+  `clojure -M:tenant`) and TLS. No real payment: the payment port's only adapter is a
+  simulated gateway. Only a sign-up takes an `Idempotency-Key`: sent
   again under it, it is answered as the first time; without one, a sign-up retried after
   a lost answer makes a second customer. No other write takes a key; an issue sent again
   finds nothing left to settle (409). One Kura process per store: two writers are kept
   apart by a lock inside the process, and a second process would renew too. Renewal runs
   hourly, not at midnight. Collection goes to a simulated gateway only, which forgets its
   keys when the process stops; the dev gateway pays everything, so a decline is seen in
-  the tests only. Kura only checks tokens; running the identity
-  provider and registering callers is the provider's work.
-- The operator's page reads only, one customer at a time by its id (no list or search),
-  and signs in only through the dev Hydra, whose login app accepts anyone who reaches
+  the tests only. A retry rule that takes effect after a payment's first decline does not
+  apply to that payment. A declined amount stays due on record (no write-off, no
+  suspension), and nothing tells anyone that a month was issued, collected or cancelled.
+  Kura only checks tokens; running the identity provider and registering callers is the
+  provider's work.
+- The operator's page reads only, one customer at a time by its id: Kura keeps no names, so
+  there is nothing to search by, and no list of customers is served. It signs in only through the dev Hydra, whose login app accepts anyone who reaches
   127.0.0.1; a production sign-in is not built. Its token stays in the tab's
   `sessionStorage` until the tab closes or the operator signs out. It finds the
   customer's anchor day from its history's plan changes; when a plan change earlier than
   all others was recorded after the first issue, the API refuses the month (400) and the
   page shows why.
-- Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
+- Not built, by decision: usage-based pricing (plans are fixed-price), fixed-amount
+  discounts and trials counted in days (not planned: the project ended after stage 3).
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a
   customer or plan change not on record; a sign-up or plan change to a plan with no price
   in force on its first day, or a move of a plan change to a day its plan has none; a
@@ -656,11 +693,11 @@ needs written for each. The cost: the shared code may use nothing from either pl
 `src/kura/port.clj`, `src/kura/adapter/datomic.clj`, `test/integration/kura/slice_test.clj`,
 `demo/kura/demo.clj` and `src/kura/adapter/http.clj`; for tenants,
 `src/kura/adapter/datomic_local.clj` and `datomic_pro.clj`; for access tokens,
-`src/kura/adapter/jwt.clj`; for the operator's page, `src/kura/browser/operator.cljs` and
-`src/kura/core/calendar.cljc`; for the HTTP service walked by hand with curl, the whole cycle
-and a new tenant, `docs/walkthrough.md`.
-
-"Kura" is a working title.
+`src/kura/adapter/jwt.clj`; for the renewal, collection and retries,
+`src/kura/core/renewal.clj`, `src/kura/core/workflow.clj` and `src/kura/core/collection.clj`;
+for the operator's page, `src/kura/browser/operator.cljs` and
+`src/kura/browser/account.cljs` and `src/kura/core/calendar.cljc`; for the HTTP service walked
+by hand with curl, the whole cycle and a new tenant, `docs/walkthrough.md`.
 
 ## License
 
