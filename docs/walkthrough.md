@@ -2,7 +2,7 @@
 
 This walks Kura's HTTP service by hand with curl, the whole cycle: tokens from the dev
 issuer, a sign-up and what it owes, issuing a billing cycle, a tenant's terms, a customer's
-history and the terms', what the service refuses, and a new tenant on a store that lasts. The README's
+history and the terms', what the service refuses, a new tenant on a store that lasts, and renewal on it. The README's
 [Try it](../README.md#try-it) is its first steps; the rules these steps show are listed
 in the README under [The service's rules](../README.md#the-services-rules).
 
@@ -333,3 +333,47 @@ so a newer command would change the databases of an older service while it runs.
 command writes nothing else to an existing tenant. To start the kept store afresh,
 delete its `kura-kept-` databases; `docker/durability.sh` deletes every database on the
 transactor.
+
+## Renewal, on a store that lasts
+
+A tenant whose renewal rule says on has its customers' months issued by the service
+itself, at start and every hour. The kept store shows it across a restart. Walked on
+2026-12-14, Linux, Docker Engine, as the section above but for a tenant `hazel`, whose
+client is made as fern's was:
+
+```sh
+# with the service running on pro-kept, as above
+clojure -J-Dkura.config=pro-kept -M:pro:tenant hazel
+# Created tenant hazel
+# (hazel-backend registered, token() and rule() defined as for fern)
+rule "{\"fact\":\"price\",\"plan\":\"basic\",\"yen\":3100,\"from\":\"$first\",\"tax-treatment\":\"exclusive\"}" > /dev/null
+rule "{\"fact\":\"tax-rate\",\"percent\":10,\"from\":\"$first\"}" > /dev/null
+rule "{\"fact\":\"renewal\",\"on\":true,\"from\":\"$first\"}"   # renew months from the first of this month
+# {"recorded-on":"2026-12-14","rule":{"fact":"renewal","on":true,"from":"2026-12-01"}} (HTTP 200)
+rule "{\"fact\":\"renewal\",\"on\":\"yes\",\"from\":\"$first\"}"
+# {"error":"Refused {:fact :renewal, :on \"yes\", :from 2026-12-01}: {:on [\"should be a boolean\"]}; a :renewal fact has exactly the keys [:fact :on :from]"} (HTTP 400)
+id=$(curl -s -H "Authorization: Bearer $(token "ledger:write ledger:backdate")" \
+  -d "{\"plan\":\"basic\",\"from\":\"$first\"}" http://localhost:8080/customers | jq -r '."customer-id"')
+```
+
+Stop the service and start it again on the same file. At start it renews, and prints a
+line for each tenant it issued for:
+
+```
+Serving on port 8080 - Ctrl-C to stop
+renewal 2026-12-14 tenant=hazel issued=1
+```
+
+```sh
+next=$(date -u -d "$first +1 month" +%F)
+curl -s -H "Authorization: Bearer $(token ledger:audit)" "http://localhost:8080/customers/$id/history" | jq -c '.history[]'
+# {"fact":"sign-up","plan":"basic","from":"2026-12-01","recorded":"2026-12-14","recorded-by":"hazel-backend"}
+# {"fact":"issued","start":"2026-12-01","subtotal":3100,"tax":310,"total":3410,"credit-applied":0,"settled-as":"charge","recorded":"2026-12-14","recorded-by":"renewal"}
+curl -s -H "Authorization: Bearer $(token ledger:issue)" -d "{\"start\":\"$first\",\"end\":\"$next\"}" \
+  -w ' (HTTP %{http_code})\n' "http://localhost:8080/customers/$id/issued"   # by hand: already settled
+# {"error":"Nothing to issue: cus_...'s period from 2026-12-01 is settled as known on 2026-12-14"} (HTTP 409)
+```
+
+The next month is issued on the day it begins, by the first run that day. Until the
+rule is turned off, every start and every hour renews hazel; delete its `kura-kept-`
+database to be rid of it.

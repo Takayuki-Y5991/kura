@@ -19,4 +19,6 @@
                              :jwks-timeout-ms 2000}
  :kura.adapter.http/server {:tenants #ig/ref :kura/tenants
                             :caller-of #ig/ref :kura.adapter.jwt/verifier
-                            :port 8080}}
+                            :port 8080}
+ ;; the renewal, at start and hourly on the UTC clock, for tenants whose renewal rule is on
+ :kura.adapter.schedule/renewal {:tenants #ig/ref :kura/tenants}}

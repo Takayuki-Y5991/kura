@@ -164,8 +164,8 @@ choice of means, the options not taken and what a real deployment must supply, u
   characters is 401.
 - **Terms.** A tenant's terms are rules posted to `/rules`, each with the day it takes
   effect: a price per plan (0 to 1,000,000,000 whole yen a month), a tax rate (0 to 100
-  percent), an overpayment policy per plan and a rounding rule.
-  - A rule with the same plan and day, or the same day for a tax rate or rounding rule,
+  percent), an overpayment policy per plan, a rounding rule and a renewal rule.
+  - A rule with the same plan and day, or the same day for a tax rate, rounding or renewal rule,
     corrects the one on record; one corrected for a day already billed shows as an
     adjustment to issue.
   - A plan name is 1 to 32 lowercase letters, digits and hyphens, starting with a
@@ -199,7 +199,7 @@ choice of means, the options not taken and what a real deployment must supply, u
   never over HTTP) are not marked as such, and come by kind, then by day. Rules are not in
   it; they have a history of their own. A customer never on record is 404.
 - **The rules' history.** `GET /rules/history` needs `ledger:audit` too, and answers every
-  write of a price, tax rate, policy or rounding rule in the tenant, oldest first, in the
+  write of a price, tax rate, policy, rounding or renewal rule in the tenant, oldest first, in the
   words of `POST /rules`, with `recorded`, `recorded-by` and, on a correction, `before`:
 
   ```
@@ -229,6 +229,19 @@ choice of means, the options not taken and what a real deployment must supply, u
   customer is 409; the same month again issues what is left to settle, after a
   correction, or is 409 when nothing is. Kura does not guard gaps: which day billing
   starts is the backend's.
+- **Renewal.** A tenant may have Kura issue each customer's month itself: the rule
+  `{"fact": "renewal", "on": true, "from": "<day>"}` on `/rules` turns it on for months whose
+  first day is on or after that day, and one with `"on": false` turns it off from its day.
+  The service then issues, at start and every hour, each customer's next month once it has
+  begun: after the last month issued, by the anchor day, or from the first day of service.
+  It is the same issue as by hand, recorded on the service's today and by `renewal`, which
+  the customer's history shows as `recorded-by`. Months that began while the service was
+  down are issued in order when it is up again, each on that day. A month with nothing to
+  settle, as after a cancellation, is not issued, and no error is logged. Issuing by hand
+  goes on beside it: a month renewal issued is settled, so issuing it by hand again is 409
+  unless a correction left something to settle. The service prints a line for a tenant it
+  issued or failed for, such as `renewal 2026-12-14 tenant=hazel issued=1`. A tenant with no
+  renewal rule is as before.
 - **The service's day is UTC.** Every write is recorded on today in UTC, by the server's
   clock, never a date from the request. Until 09:00 Tokyo time the service's today is a
   Tokyo caller's yesterday, and "before today", which needs `ledger:backdate`, is judged
@@ -559,7 +572,9 @@ test.check properties. The cost: every new rule needs answer-key logic too.
   again under it, it is answered as the first time; without one, a sign-up retried after
   a lost answer makes a second customer. No other write takes a key; an issue sent again
   finds nothing left to settle (409). One Kura process per store: two writers are kept
-  apart by a lock inside the process. Kura only checks tokens; running the identity
+  apart by a lock inside the process, and a second process would renew too. Renewal runs
+  hourly, not at midnight, and issues only; collecting the charge and retrying it are not
+  built yet. Kura only checks tokens; running the identity
   provider and registering callers is the provider's work.
 - Not built, by decision: usage-based pricing (plans are fixed-price). Not built yet: fixed-amount discounts and trials counted in days.
 - Refused on write: an unknown fact or choice, a missing or unknown key; a fact about a

@@ -126,6 +126,53 @@ tuning the tenant existence check and the scan for the last recorded date; an is
 other than the dev Hydra, including one that writes scopes as a list; Docker Desktop,
 macOS and Windows.
 
+## Stage 3 (agreed with the author on 2026-12-14)
+
+Started by the author on 2026-12-14. The purpose, the riskiest hypothesis, the exit and
+the order were agreed on 2026-12-14; the four choices marked "author" were made the same
+day.
+
+Purpose. The billing cycle runs without a caller asking for each step: when a
+customer's month ends, Kura renews it, collects the charge from a payment port, and
+retries a declined payment on a schedule that is data, then settles the customer as the
+tenant's terms say. A tenant's operator sees a customer's account in a browser. For the
+learner, the Clojure to show is a workflow defined as data, resumable after a crash
+from facts in the ledger, and code shared between the server and the browser (`.cljc`).
+
+Still not for: real payment processing. Payments go to a payment port whose only
+adapter is a simulated gateway that answers as a test scripts it (author: not a real
+provider's test mode, so no external service, no key, no test depending on a network).
+
+Riskiest hypothesis [hypothesis]: that a renewal and retry workflow can be data (states,
+transitions, the retry schedule) and still be resumed exactly after the process dies at
+any step: no period issued twice, no charge attempted twice, none skipped. If resuming
+needs per-step code beside the data, the workflow stays code and the claim "workflows
+as data" is weaker. How to check: kill the process between each pair of steps in a test
+and restart it on the same store; compare the ledger with an uninterrupted run.
+
+Exit draft:
+
+1. Renewal: on a customer's period end (by its anchor day), the service issues the next
+   period with no request, once, on the service's own clock; a tenant that issues by hand
+   today keeps doing so (author: renewal is a tenant's choice, off unless set).
+2. Collection: an issued charge (less credit applied) is collected through the payment
+   port; each attempt and its outcome is a fact with its two dates, shown in the
+   customer's history, and a key per attempt keeps a resumed attempt from charging twice.
+3. Retry: the retry schedule is tenant data (for example days 1, 3 and 7 after a
+   decline); changing it changes the schedule with no code change. After the last
+   decline the customer is cancelled at the period's end, with Kura's cancellation as it
+   is (author: not suspended until paid, not left past due, not a tenant's choice).
+4. Resumable: the process killed at any step and restarted resumes as in the riskiest
+   hypothesis's check, in a test.
+5. Browser view: an operator of a tenant reads a customer's owed with its reasons and
+   its history in a ClojureScript page that runs the core's pure code (`month-end`, the
+   invoice) from the same `.cljc` source the server runs, checked by one test run on
+   both (author: a tenant's operator, reading only, signed in through the dev Hydra;
+   writes stay on the API; not the end customer).
+
+Order: the riskiest first, so the workflow (1 to 4) before the browser (5), as the
+issue candidates below list it.
+
 ## Riskiest hypothesis
 
 The first one is settled. The worry was that this would be ordinary record-keeping in
@@ -730,8 +777,14 @@ author's decision.
 2. Tune the tenant existence check (a listing per request, about 6 ms on Datomic Pro):
    keep the names for a short time or ask for one database. After writes, unless
    measurement says otherwise.
-3. Stage 3: renewal and payment-retry workflow defined as data, resumable.
-4. Stage 3: browser view in ClojureScript sharing code with the server.
+3. Stage 3, first: renewal as a workflow defined as data, resumed exactly after a stop
+   at any step (exit 1, and 4 for renewal). No collection yet. Built and accepted by the
+   author on 2026-12-14.
+4. Stage 3: the payment port with a simulated gateway, and collection (exit 2).
+5. Stage 3: the retry schedule as tenant data, and cancellation at the period's end
+   after the last decline (exit 3).
+6. Stage 3: the operator's read-only browser view in ClojureScript, sharing `.cljc`
+   code with the server (exit 5).
 
 ## Decision record
 
@@ -845,6 +898,18 @@ author's decision.
   `plusMonths` (a), not refused (b), so a backend can restart a cycle on an upgrade, as
   Claude's plans are documented to, or bill by calendar month. Not done: choosing the
   anchor at sign-up, changing it after the first issue, Kura answering the next period.
+- Renewal as a workflow defined as data, stage 3's first issue (2026-12-14). The author
+  chose renewal as a tenant's choice, off unless set, turned on by a dated rule on
+  `POST /rules` rather than a setting in the configuration (a restart to change, no record
+  of who set it). Built: a workflow engine that keeps no state (`kura.core.workflow`),
+  the renewal as a value of two steps whose actions read the ledger
+  (`kura.core.renewal`), and a schedule in the service at start and hourly
+  (`kura.adapter.schedule`); one new port operation (`customers`) and two attributes. The
+  riskiest hypothesis of stage 3 holds for renewal: stopped before each step of a
+  four-month run in turn and run again, the ledger was the same every time. It holds
+  because no step but the issue writes, and the issue is one transaction; collection will
+  call outside the ledger, so the next issue tests the hypothesis where it is harder.
+  Not done: midnight exactly, more than one process, telling anyone a month was issued.
 - Termination for a policy violation, added by the author on 2026-12-05 as a
   scenario: the company ends the subscription mid-period and the service stops that
   day. Confirmed by the author: it bills like a

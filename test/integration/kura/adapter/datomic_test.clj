@@ -464,6 +464,22 @@
         (core/issue! ledger today "m" {:start (date "2026-02-28") :end (date "2026-03-31")})
         (is (= 31 (:anchor-day (port/knowledge ledger "m" (date "2026-03-31") today))))))))
 
+(def ^:private schema-without-renewal (vec (remove #(= "renewal" (namespace (:db/ident %))) datomic/schema)))
+
+(deftest a-store-made-before-renewal-rules-reads-and-records-them
+  (let [store (system/tenants)
+        today (LocalDate/now java.time.ZoneOffset/UTC)
+        old (doto (with-redefs [datomic/schema schema-without-renewal] (core/create-tenant! store "old"))
+              (core/record! (date "2026-09-01") [{:fact :tax-rate :percent 10 :from (date "2026-01-01")}]))]
+    (is (empty? (ident-ids (:conn old) #{:renewal/on :renewal/effective-from})) "made without the attributes")
+    (let [ledger (core/ledger-of (system/tenants {:prefix (:prefix store)}) "old")]
+      (is (= 2 (count (ident-ids (:conn ledger) #{:renewal/on :renewal/effective-from}))) "the start gave them")
+      (is (= [] (:renewals (port/knowledge ledger "m" (date "2026-01-01") (date "2026-09-01")))) "as known before the start")
+      (core/record! ledger today [{:fact :renewal :on true :from (date "2026-10-01")}])
+      (is (= [{:on true :from (date "2026-10-01") :recorded today}]
+             (map #(dissoc % :id) (:renewals (port/knowledge ledger "m" (date "2026-01-01") today)))))
+      (is (= #{} (port/customers ledger today))))))
+
 (deftest a-withdrawal-retracts-its-own-cancellation-and-nothing-else
   (let [ledger (doto (ledger-with-rules) (sign-up! "c1" :basic) (sign-up! "c2" :basic))
         cancel (fn [customer from reason] {:fact :cancellation :customer customer :from (date from) :reason reason})

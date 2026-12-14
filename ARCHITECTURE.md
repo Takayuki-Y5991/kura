@@ -26,7 +26,12 @@ flowchart LR
   J -.->|"JWKS, fetched on the first token and cached"| I["OAuth 2.0 authorization server"]
   W -->|"client credentials grant"| I
   A -->|"plain maps"| O["kura.core.owed"]
-  A -->|"Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as, history"| P{{"kura.port"}}
+  A -->|"Ledger: knowledge, record!, record-issued!, issued-periods, alone, sign-up-under, record-sign-up!, acting-as, history, rule-history"| P{{"kura.port"}}
+  Q["kura.adapter.schedule: the UTC clock, at start and hourly; a line per tenant to stdout"] -->|"tenant-names, open; today"| P
+  Q -->|"renew!"| RN["kura.core.renewal: the renewal as data, its two actions"]
+  RN -->|"run"| WF["kura.core.workflow: runs any workflow value"]
+  RN -->|"anchor-of, month-end, acting-as, issue!"| A
+  RN -->|"Ledger: customers, issued-periods, knowledge"| P
   A -->|"Tenants: tenant-names, open, create!"| P
   P -.->|"Ledger implemented by"| M["kura.adapter.datomic: schema, readers, writes, Api, a lock per connection"]
   P -.->|"Tenants implemented by"| L["kura.adapter.datomic-local"]
@@ -39,6 +44,7 @@ flowchart LR
   F["config/local.edn, pro.edn, pro-kept.edn, pro-sql.edn, pro-sql-kept.edn, or production.edn from production.sample.edn"] -.->|"read by kura.service; Integrant starts the tenants as :kura/tenants"| L
   F -.-> R
   F -.->|"with -M:serve or -M:service, also the server; the dev tenants only with -M:serve, which has demo/ on its path"| H
+  F -.->|"with -M:serve or -M:service, also the renewal schedule"| Q
   F -.->|"with -M:tenant, only the tenants"| N
   F -.->|"the verifier, and the tenant claim's name"| J
   subgraph dev ["dev tooling, outside the service"]
@@ -96,7 +102,8 @@ old value. No query mentions recorded time.
   about a customer, corrections and withdrawals included, which `knowledge` cannot: it
   reads one date's values as they stand, so two writes of one date are one value to it,
   and a withdrawn cancellation is absent. `rule-history` (2026-12-14) gives every write of
-  a tenant-wide rule, read the same way: ten operations in all.
+  a tenant-wide rule, read the same way. `customers` (2026-12-14) lists every customer on
+  record, for the renewal: eleven operations in all.
 - `kura.adapter.datomic`: store facts and rules, and return them as they were known
   on a date, common to both bindings: the ledger record, the schema, the readers, the
   writes and the `Api` protocol of six calls, `history` the sixth (2026-12-13), so the
@@ -106,6 +113,20 @@ old value. No query mentions recorded time.
   database the attributes of the schema it lacks (issue 20). Since issue 24 a ledger
   record holds who its writes are made by, which `transact!` puts on each transaction
   (`:tx/by`), and the readers return it with each fact, rule and issued entry.
+- `kura.core.workflow` (2026-12-14): run a workflow value, `{:start step :steps {step
+  {:action name :then {outcome next-step}}}}`, step by step over a context, with actions
+  looked up by name. Keeps no state: a run is resumed by running it again, its actions
+  reading where things stand. A budget stops a run before a step, for tests. Pure: no
+  database and no clock.
+- `kura.core.renewal` (2026-12-14): say what renewing one customer is, as a workflow value
+  (find the next month; issue it when it has begun, then look again), and its two actions,
+  which read the ledger and issue through `core/issue!`; `renew!` runs it for every
+  customer of a ledger on a day it is given, acting as `renewal`. Reads no clock.
+- `kura.adapter.schedule` (2026-12-14): the service's own clock driving the renewal. Its
+  Integrant key `:kura.adapter.schedule/renewal` calls `tick!` for every tenant at start
+  and every hour on the UTC day, and prints a line for each tenant it issued or failed
+  for; `tick!` takes the day, so a test drives it with any. Started by every
+  configuration that starts the server; the tests and the demo start only the tenants.
 - `kura.adapter.datomic-local`: the `Api` calls on Datomic Local's client API, and
   `Tenants` on an in-memory Local system. May require the client API.
 - `kura.adapter.datomic-pro`: the `Api` calls on Datomic Pro's peer API, and `Tenants`
@@ -381,7 +402,7 @@ in Docker. Compared from Datomic's official documentation, checked on 2026-12-11
 - Business logic is pure functions over data; storage stays in the adapter.
 - Ports and adapters (decided 2026-12-03, built in issue 12, 2026-12-05).
   `kura.port` states what the core needs from storage in billing terms: the `Ledger`
-  protocol of ten operations (`alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13, `rule-history` since 2026-12-14), the shapes of the facts as closed maps, and since
+  protocol of eleven operations (`customers` since 2026-12-14, `alone` since issue 19, `sign-up-under` and `record-sign-up!` since issue 20, `acting-as` since issue 24, `history` since 2026-12-13, `rule-history` since 2026-12-14), the shapes of the facts as closed maps, and since
   issue 17 the `Tenants` protocol of three. Callers use `kura.core` only. Only the two
   Datomic bindings and `kura.adapter.datomic-test` require Datomic;
   `kura.boundary-test` enforces it. It also enforces, for the HTTP adapter, that it may
@@ -484,10 +505,11 @@ JSON; an error is `{"error": "<plain message>"}`.
 - `POST /rules` (issue 22) records one tenant-wide rule (`core/record-rule!`): a price
   `{"fact": "price", "plan", "yen", "from", "tax-treatment"}`, a tax rate
   `{"fact": "tax-rate", "percent", "from"}`, an overpayment policy
-  `{"fact": "policy", "plan", "on-overpayment", "from"}` or a rounding rule
-  `{"fact": "rounding", "mode", "tax-level", "from"}`, the shapes of `port/Fact`, with
+  `{"fact": "policy", "plan", "on-overpayment", "from"}`, a rounding rule
+  `{"fact": "rounding", "mode", "tax-level", "from"}` or a renewal rule
+  `{"fact": "renewal", "on", "from"}` (2026-12-14, see "Renewal"), the shapes of `port/Fact`, with
   the day it takes effect as `from`. A rule with the natural key of one on record (plan
-  and day for a price or policy, the day for a tax rate or rounding rule) corrects it.
+  and day for a price or policy, the day for a tax rate, rounding or renewal rule) corrects it.
   The answer is 200 with `{"recorded-on": "...", "rule": {...}}`, as for a customer's
   fact, since a rule may be a correction. The checks run in the order kind
   (`core/check-rule!`, 400), scope (`ledger:rules`, and `ledger:backdate` for a day
@@ -1109,7 +1131,7 @@ on Pro; nothing depends on their order. No paging. The rules are read apart, bel
 ## The rules' history (2026-12-14)
 
 `GET /rules/history` answers who recorded or corrected each tenant-wide rule (a price,
-tax rate, policy or rounding rule), and when, with the rule as it stood before a
+tax rate, policy, rounding or renewal rule), and when, with the rule as it stood before a
 correction. Same scope as a customer's history, `ledger:audit` and only it, refused
 before any storage call with its own message ("to read the rules' history"). One entry
 per rule, in the words of `POST /rules` (`price` with `plan`, `yen`, `tax-treatment`;
@@ -1128,11 +1150,64 @@ or `:rounding/effective-from` from the history database, and hands them to
 `told-history`, the fold `customer-history` uses too (pulled out of it; only the query
 differs). The told attributes gained the rules' (a reference never is told, so no
 customer fact comes in), `:tax` entities are told as `tax-rate`, and one list comes by
-kind (price, tax rate, policy, rounding), then by `from`, then by plan. The default
+kind (price, tax rate, policy, rounding, renewal), then by `from`, then by plan. The default
 rounding, in force while no rounding rule is on record, is not a write and has no entry.
 One new port operation, `rule-history`; no new `Api` call, no schema change.
 
 Not done: filters and paging (a tenant's rules are few), a history of the tenant itself.
+
+## Renewal (2026-12-14)
+
+Stage 3's first issue. A tenant turns renewal on with a rule, `{"fact": "renewal", "on":
+true, "from": day}` on `POST /rules` (`ledger:rules`, `ledger:backdate` for a day before
+today), and off with `"on": false`; one per day, corrected by the same day, in the rules'
+history. A month is renewed when the rule in force on its first day says on; no rule is
+off (author, 2026-12-14: a tenant's choice, off unless set; a rule rather than a setting
+in the configuration, which would need a restart and keep no record of who set it).
+
+What renewing one customer on a day is, as data (`kura.core.renewal/renewal`):
+
+```mermaid
+flowchart LR
+  F["find-next: next-month"] -->|"due"| I["issue: core/issue!"]
+  F -->|"not-due"| D(["done"])
+  I -->|"issued"| F
+  I -->|"nothing-to-settle"| D
+```
+
+The next month is, on the customer's anchor schedule (`core/month-end`), the one after the
+last month issued, or else the first from its first day of service; the first such month
+that has begun by today and whose first day renewal is on for. Issuing it is `core/issue!`,
+as by hand, recorded on today and by `renewal`. A refusal with nothing to settle (a month
+after a cancellation) ends the run; any other refusal, such as an overpaid month with no
+policy, is the customer's error, and the other customers still run. Issuing by hand goes
+on beside it: either way the month is issued once, and the other finds it settled.
+
+Why a workflow as data, and why it resumes. The engine (`kura.core.workflow`) keeps no
+state, and neither does the renewal: each step reads what the ledger holds, and the one
+step that writes is one Datomic transaction under the ledger's lock. So a run stopped at
+any boundary between steps, or killed during one, is resumed by running it again, and a
+run repeated on a day issues nothing twice. Checked in `kura.renewal-test` by stopping a
+four-month run, with the service down for six weeks in it, before each of its steps in
+turn and running again from that day: every time, the same months, on the same days. A
+step that talks to something outside the ledger (collecting a payment, the next issue)
+cannot be resumed this way alone: it needs a key per attempt, recorded before the call.
+
+The schedule. `:kura.adapter.schedule/renewal` runs at start and every hour (shortcut:
+hourly, not at midnight; a month is issued up to an hour after it begins). Every tenant's
+customers are read each run, renewal on or not (shortcut: the rule is read with a
+customer's knowledge; a read of the tenant's rules alone when tenants grow large). One
+Kura process per store, as for every write: a second process would renew too, and the
+lock that keeps an issue once is inside one process.
+
+Storage. `:renewal/on` (boolean) and `:renewal/effective-from`, added to every tenant at
+start (`up-to-date!`). They are read by their idents, as the anchor day is, since a
+database as known before the start that added them refuses a clause naming them. Checked
+by `a-store-made-before-renewal-rules-reads-and-records-them`.
+
+Limits: the schedule's clock is UTC midnight's day, as the service's is; nothing tells
+anyone a month was issued; a month whose first day renewal was off for stays unissued,
+by hand or not at all.
 
 ## How a schema change reaches every tenant (issue 20)
 

@@ -1,140 +1,144 @@
-# An anchor day per customer
+# Renewal as a workflow defined as data
 
-Status: purpose and goals agreed, open question answered (a) by the author (2026-12-14).
-Means drawn before any prototype (the stored shape changes); Y accepted by the author on
-2026-12-14 with the goals reworded for it (goal 1 at the first issue, goal 5, the history
-goal dropped). Built as drawn, one change: below. Accepted by the author on 2026-12-14.
+Status: purpose, goals and the renewal rule on `POST /rules` agreed by the author
+(2026-12-14); structure agreed (2026-12-14). Built; accepted by the author on 2026-12-14.
 Not committed.
-Background: the comparison page "基準日の持ち方" (option A, recording the anchor, chosen by
-the author on 2026-12-14) and the market survey in the conversation of the same day:
-Stripe, Chargebee, Recurly and Lago all bill a 29th to 31st customer on a short month's
-last day and return to the anchor day the month after, and keep the anchor as a value of
-the subscription.
+Stage 3's first issue (PRODUCT.md, "Stage 3"): it tests the stage's riskiest hypothesis
+on renewal alone, before collection and retries add steps.
 
 ## Purpose
 
-A customer who signs up on the 29th, 30th or 31st is billed on the same day every month,
-on the month's last day when the month is shorter, as Stripe does, instead of drifting to
-the 28th for good after February. A tenant's backend that follows the customer's anchor
-never has to leave days unbilled to get back to the month's end.
+A tenant that turns renewal on no longer asks Kura to issue each customer's month: when
+a customer's month ends, Kura issues the next one by itself, on the service's own clock.
+For the learner and the reader, the renewal is a workflow written as data (its steps and
+what follows each), run by a small engine that resumes from what the ledger holds, so a
+process that dies at any step and starts again issues every month once: none twice,
+none skipped.
 
 ## Goals
 
-1. The customer's anchor day is the day of the month of its first day of service (its
-   earliest plan change, the sign-up unless a plan change was dated before it) until the
-   first issue, which records it on the customer in the same write; from then on it stays.
-2. One month from a day on the customer's anchor schedule (the anchor day, or a shorter
-   month's last day) ends on the next such day. For an anchor of 31: 31 January to 28
-   February, 28 February to 31 March, 31 March to 30 April are each one month; 28
-   February to 28 March is refused (400), and the message names the end the anchor gives.
-   In a leap year February's day is the 29th.
-3. Anchors 1 to 28 answer exactly as today, as do periods starting off the anchor schedule
-   (see the open question).
-4. The rule holds wherever a period is one month: `owed`, issuing, and the overlap check,
-   which takes an issued period's end from the same rule.
-5. A customer on record without an anchor (issued before this change) gets one the same
-   way, and its next issue records it; nothing else is written to old records. A move of
-   such a customer's sign-up before that next issue still moves its anchor: only stores
-   made before this change can hold that case.
-6. Moving the sign-up's day moves the anchor while nothing is issued to the customer;
-   after the first issue the anchor stays. Over HTTP and by code alike.
-7. A month's charge stays the full monthly price whatever the period's length, and
-   proration stays by the period's days. The test pinning the drift
-   (`a-month-from-the-31st-drifts-to-the-28th-after-a-short-month`) is rewritten to the new
-   behaviour; `clojure -M:test` and `clojure -M:test:pro` pass; README, walkthrough and
-   ARCHITECTURE say the new rule and drop the drift from the known limits.
-
-## Open question, answered
-
-Periods that start off the anchor schedule (for a customer signed up on 15 September, a
-period from 1 October) are kept, as today: (a), decided by the author on 2026-12-14. A
-backend that restarts a customer's cycle on an upgrade, as Claude's plans are documented
-to, can still bill it. Refusing them (b) was not taken.
+1. A tenant turns renewal on, and off, from a date, as tenant data; a tenant that never
+   does is answered exactly as today, and issuing by hand (`POST .../issued`) stays.
+2. For a tenant with renewal on, on each day of the service's clock (UTC), every customer
+   whose next month has begun is issued it, recorded on that day and by the renewal (a
+   `recorded-by` of its own). The next month is the one after the last issued, by the
+   customer's anchor day (`month-end`), or, when none is issued, the first from the
+   customer's first day of service; only months that start on or after the day renewal
+   was turned on.
+3. Months missed while the service was down are issued in order when it is up again,
+   each recorded on the day it is issued.
+4. A customer with nothing to settle for its next month (cancelled before it) is not
+   issued it, with no error; its renewal ends.
+5. The workflow is data: the renewal's steps and transitions are one plain value, and
+   the engine runs any such value. The engine is also tested with a workflow of several
+   steps, made for the test, since renewal has few steps until collection comes.
+6. Resumable: in a test, the run stopped at every boundary between steps and started
+   again on the same store leaves the same ledger as a run never stopped.
+7. The renewal runs inside the service (`-M:serve`, `-M:service`); a test drives it with
+   a fixed clock moved across days. One Kura process per store, as today.
+8. `clojure -M:test` and `clojure -M:test:pro` pass; README, walkthrough and ARCHITECTURE
+   say how to turn renewal on and what it does.
 
 ## Not doing
 
-- An anchor chosen by the caller at sign-up (Stripe's `billing_cycle_anchor`), or changing
-  it after the first issue. Both can be added on the recorded value later.
-- Kura computing or answering the next period by itself (a route, or `end` made optional).
-  The 400 message naming the right end is the help given now.
-- Guarding gaps between periods, and periods other than one month.
+- Collection, the payment port and retries (the next issues).
+- The browser view.
+- More than one process renewing one store, a time of day or zone other than UTC
+  midnight, telling anyone that a month was issued.
 
-## Means (drawn before a prototype: the stored shape changes)
+## Open question for the author
 
-Two ways to keep goals 5 and 6. Recommended: Y.
+How a tenant turns renewal on. Recommended: a tenant-wide rule like a price, `{"fact":
+"renewal", "on": true, "from": "2027-01-01"}` on `POST /rules` (`ledger:rules`), dated,
+corrected by its `from`, in the rules' history. The alternative, a setting in the
+service's configuration file per tenant, needs a restart to change and keeps no record
+of who turned it on.
 
-- X, the anchor written at sign-up. A move of the sign-up must also rewrite the anchor
-  while nothing is issued, and write it for an old customer: a business rule the core
-  would have to pass to the adapter through `record!`, whose facts are the closed shapes
-  of `port/Fact` that HTTP also accepts, so a new internal fact kind or the rule in the
-  adapter.
-- Y, the anchor pinned at the first issue. Until then the core reads it from the
-  customer's first day of service (the earliest plan change, the sign-up unless a
-  plan change was dated before it), so a move before any issue moves it with no extra
-  write; the first issue writes it on the customer in the same transaction, and from then
-  on it stays. No new fact kind, no rule in the adapter.
+## Means (drawn from the prototype, 2026-12-14; agreed by the author the same day)
 
-Y changes three goals' wording, not their effect for a new customer: goal 1 becomes "the
-first issue records the anchor"; goal 5's old customers are pinned at their next issue
-(a move of an old customer's sign-up between an earlier issue and the next one still
-moves the anchor, which only stores made before this change can hold); goal 7 is
-dropped, since the history's sign-up, moves and first issue already show which day it is.
+The prototype (`src/kura/core/workflow.clj`, `src/kura/core/renewal.clj`, a script in the
+scratchpad) took the day renewal is on from as an argument and the customers as a list. Run
+daily from 31 January to 1 June 2026 with the service down from 1 March to 10 April: a
+customer signed up on the 31st was issued 31 Jan, 28 Feb, 31 Mar (on 11 April), 30 Apr,
+31 May; one cancelled from 15 April was issued 15 Jan, 15 Feb, 15 Mar and nothing after,
+with no error; every issue recorded by `renewal`. Stopped before each of the run's 226
+steps in turn and run again from that day, the issued periods were the same every time.
+
+New parts are marked (new); the rest is as today.
 
 ```mermaid
 flowchart LR
-  req["owed / issue request"] --> shape["core/check-month! (shape only, before storage)"]
-  shape --> known["port/knowledge (+ :anchor-day, the pinned value or nil)"]
-  known --> anchor["core: anchor-day (new): pinned, else day of the first plan change"]
-  anchor --> mend["core: month-end (new, pure): on the anchor schedule, next anchor day; else plusMonths"]
-  mend --> chk["check the period's end (400 naming the right end) and the overlap (409)"]
-  chk --> issue["port/record-issued! (+ the anchor day)"]
-  issue --> pin[("datomic: :customer/anchor-day (new attribute), written once, with the first issued entry")]
+  rules["POST /rules: a renewal rule"] --> core["kura.core: check-rule!, record-rule!"]
+  core --> port["kura.port: Ledger"]
+  sched["(new) kura.adapter.schedule: daily tick"] --> renewal["(new) kura.core.renewal: the renewal as data, its actions"]
+  renewal --> engine["(new) kura.core.workflow: runs any workflow value"]
+  renewal --> core
+  renewal --> port
+  port --> datomic["kura.adapter.datomic: renewal rule attributes, customers"]
 ```
 
-Each part's purpose:
+Parts and their one purpose each:
 
-- `month-end` (core, pure): a start and an anchor to the month's end. The only place the
-  rule lives; tested over every anchor and month.
-- `anchor-day` (core): which anchor a customer has, as known on a date.
-- `check-month!`: keeps the shape check before any storage call; the length check moves
-  after the knowledge is read, so a period of the wrong length is answered after the
-  scope check, not before it (an order change for `owed` and issuing).
-- Overlap check: an issued period's end from `month-end`, not `plusMonths`.
-- `:customer/anchor-day`: a new attribute, added to every tenant at start by the existing
-  schema step (attribute additions only).
+- `kura.core.workflow` (new): run a workflow value step by step; no state of its own, a budget
+  to stop it at a boundary in tests.
+- `kura.core.renewal` (new): say what renewing one customer is, as data, and the two actions
+  (find the next month, issue it), both reading the ledger, so a rerun resumes.
+- `kura.adapter.schedule` (new): call the renewal for every tenant whose renewal rule is on,
+  for every customer, once at start and every hour after on the UTC clock (each run is
+  harmless repeated; shortcut: hourly, not at midnight exactly). A test calls its tick
+  with a fixed day. Started from the configuration like the server; `:kura/tenants` only
+  (tests, demo) starts no schedule.
+- The renewal rule: `{"fact": "renewal", "on": true|false, "from": date}`, one per `from`,
+  stored like the rounding rule (`:renewal/on`, `:renewal/effective-from`), added to every
+  tenant at start, read in `knowledge` under `:renewals`, in the rules' history. Renewal is
+  on from the `from` of the latest rule in force when it says on.
+- `port/customers` (new, the 11th operation): every customer id on record as known on a date,
+  for the schedule; refused by nothing, empty for an empty ledger.
 
-## As built (2026-12-14)
+Under review: none of the parts has two purposes. One thing to watch: `next-month` reads
+`anchor-of`, private in `kura.core`; it becomes public (or `next-month` moves into
+`kura.core`) when built.
 
-As drawn, with one change found on the way: `owed-as-known` stays a read of any period
-(property tests ask it for one-day periods, and it never held the month rule); the
-month rule is in a new `core/owed-for-month`, which `GET .../owed` now calls, and in
-`issue!`. `src/` +94/−27 lines in four files: `core.clj` (`month-end`, `anchor-of`,
-`check-anchored!`, `owed-for-month`, `check-month!` widened before storage, the overlap
-check and `issue!`), `port.clj` (`:anchor-day` in `knowledge`, a sixth argument to
-`record-issued!`), `adapter/datomic.clj` (the attribute, its reader, its write with the
-issued entry), `adapter/http.clj` (one call).
+## As built
 
-## Evidence (2026-12-14)
+As drawn, with these changes from the prototype:
 
-- `clojure -M:test`: 199 tests, 2669 assertions, 0 failures (before: 195, 2640).
-- `clojure -M:test:pro` on the dev transactor: 199 tests, 2708 assertions, 0 failures;
-  the transactor stopped after the JVM exited.
-- `clojure -M:demo`: output identical to HEAD's (82 lines), run from a worktree of HEAD.
-- New and rewritten tests: `month-end` for anchors 29 to 31, a leap year, and every
-  other anchor over 800 days against `plusMonths`; the 31st customer's periods, the 400
-  naming the end, the overlap that only the anchor makes (29 March to 29 April);
-  the anchor moving with the sign-up until the first issue, then staying; over HTTP,
-  `owed` and issuing for an anchor of 31 and the 400 after storage for an anchor of 1;
-  a store made before the attribute: read as known before it, then an issue without a
-  recorded anchor re-recorded by the next. The drift test is gone.
-- Mutations, each caught (failures or errors in core, HTTP and adapter tests): the
-  reader naming the attribute in its clause; `month-end` ignoring the anchor; the
-  recorded anchor ignored; the anchor not written with the issue; the overlap check
-  back on `plusMonths`; `check-month!` back to `plusMonths` only.
+- Renewal reads the rule, not an argument: a month is renewed when the renewal rule in
+  force on its first day says on (`renewing?`), so turning it off and on again skips the
+  months between. `next-month` moved into `kura.core.renewal` and `core/anchor-of` is
+  public.
+- A refusal ends the run as "nothing to settle" only when the adjustment is `:none`; an
+  overpaid month with no policy stays an error.
+- `renew!` lists the customers itself (`port/customers`) and catches one customer's
+  refusal, so the others run; `tick!` catches one tenant's failure.
+- The schedule takes `:log` and `:clock` for tests.
+
+## Evidence (run by this session, 2026-12-14)
+
+- `clojure -M:test`: 208 tests, 2955 assertions, 0 failures (the suite before: 199).
+  `clojure -M:test:pro`: 208 tests, 2994 assertions, 0 failures. `-M:demo`: the same
+  output as HEAD (the demo starts no schedule).
+- `kura.workflow-test`: a workflow of four steps with a loop and a branch, made for the
+  test, ends the same however it is stopped (goal 5).
+- `kura.renewal-test`: from 31 January to 31 May 2026 with the service down from 1 March
+  to 10 April, a 31st customer is issued 31 Jan, 28 Feb, 31 Mar (on 11 April), 30 Apr and
+  31 May, a customer cancelled from 15 April through 15 March; stopped before each of the
+  run's steps in turn and run again from that day, the same every time (goals 2, 3, 4, 6);
+  no rule, on from 1 March, off for April's months; by hand beside renewal; the schedule
+  over two tenants, a failing customer, and its Integrant key on a fixed clock (goal 7).
+- `datomic_test`: a store made before the attributes reads and records the rule. HTTP:
+  the rules' history shows a renewal rule and its correction.
+- Live, `-M:pro:serve` on `pro-kept` with the dev Hydra: tenant `hazel`, renewal on from 1
+  December, a customer signed up from 1 December; after a restart the service printed
+  `renewal 2026-12-14 tenant=hazel issued=1`, the history showed the issue recorded by
+  `renewal`, and issuing it by hand was 409 (docs/walkthrough.md, "Renewal").
+- Docs: README (a "Renewal" item, the limits), walkthrough, ARCHITECTURE ("Renewal", the
+  diagram, the parts), PRODUCT (decision record).
 
 ## Not checked
 
-- Live: `-M:serve` and the walkthrough (its steps start on today, rarely the 29th to
-  31st; the 400 message for a wrong month before storage is unchanged).
-- A move of an old customer's sign-up between an earlier issue and the next one (goal 5's
-  accepted case), beyond reading the code.
+- An hour passing in the live service: the hourly run is the same `tick!`, checked at
+  start only. A day turning over while the service runs.
+- A tenant with many customers: every run reads each one.
+- Tenant `hazel` stays in the kept store on the dev transactor and is renewed at every
+  start until its database is deleted.

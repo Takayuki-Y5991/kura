@@ -30,7 +30,7 @@
       (.withDayOfMonth same-day (min anchor (.lengthOfMonth same-day)))
       same-day)))
 
-(defn- anchor-of
+(defn anchor-of
   "The customer's anchor day in its knowledge: the one recorded at its first issue, or else the
   day of the month of its first day of service, its earliest plan change; nil when it has none."
   [{:keys [anchor-day changes]}]
@@ -313,7 +313,7 @@
 (def ^:private later-kinds [:plan-change :plan-change-moved :cancellation :cancellation-withdrawn :discount])
 (def ^:private rule-kinds
   "The tenant-wide rules: no customer, they bind every customer of the tenant."
-  [:price :tax-rate :policy :rounding])
+  [:price :tax-rate :policy :rounding :renewal])
 
 (defn missing-scopes
   "The scopes a caller holding `scopes` (strings) lacks for the request on today, as a sorted set,
@@ -411,7 +411,7 @@
 
 (defn check-rule!
   "Refuses (:invalid) anything but a tenant-wide rule: a price, a tax rate, an overpayment
-  policy or a rounding rule. Pure."
+  policy, a rounding rule or a renewal rule. Pure."
   [rule]
   (when-not (and (map? rule) (some #{(:fact rule)} rule-kinds))
     (refuse (str "Refused " (show rule) ": a rule is a map whose :fact is one of " (pr-str rule-kinds))

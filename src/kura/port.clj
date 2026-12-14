@@ -6,7 +6,7 @@
 (defprotocol Ledger
   (knowledge [ledger customer-id period-start known-on]
     "Everything known on known-on that bears on the customer and the period starting on
-    period-start, as one plain map: :changes :prices :tax-rates :roundings :cancellations
+    period-start, as one plain map: :changes :prices :tax-rates :roundings :renewals :cancellations
     :policies :discounts, :issued for that period, :credits from every period, and
     :anchor-day, the customer's anchor day as its first issue recorded it, or nil.")
   (record! [ledger recorded-on facts]
@@ -30,7 +30,7 @@
   ;; a customer's history leaves the rules out, and `knowledge` shows them only as they stand
   (rule-history [ledger]
     "Every write of a tenant-wide rule, in the order recorded, as maps in the words of `Fact`:
-    :fact (:price, :tax-rate, :policy or :rounding) and its values; :before, the rule as it stood,
+    :fact (:price, :tax-rate, :policy, :rounding or :renewal) and its values; :before, the rule as it stood,
     when the write corrected one on record; :recorded, and :recorded-by when made by someone. The
     rules of one list come by kind, then by :from, then by :plan. A correction that changes nothing
     has no entry. Empty for a ledger with no rule on record.")
@@ -38,6 +38,9 @@
   ;; `knowledge` names only one
   (issued-periods [ledger customer-id known-on]
     "The first day of every period issued to the customer, as known on the date, as a set.")
+  ;; the fifth read: the renewal goes through every customer, and no other read lists them
+  (customers [ledger known-on]
+    "The id of every customer on record as known on the date, as a set; empty for none.")
   ;; the core checks a fact against the record and then writes it; two writers at once
   ;; could both pass a check only one should pass
   (alone [ledger f]
@@ -95,7 +98,7 @@
 (def Fact
   "A fact or rule, as a Malli schema dispatched on :fact. Its natural key, which a later fact
   with the same key corrects: a sign-up or plan change (customer, from); a price or policy
-  (plan, from); a tax rate or rounding rule (from); a cancellation or discount (customer, from).
+  (plan, from); a tax rate, rounding or renewal rule (from); a cancellation or discount (customer, from).
   :plan-change-moved changes the date of the customer's plan change from :from to :to.
   :cancellation-withdrawn takes the customer's cancellation from :from off the record from then on;
   as known before, it stands.
@@ -109,6 +112,8 @@
    (fact :policy [:plan Plan] [:on-overpayment [:enum :refund :carry-credit]] [:from date])
    (fact :rounding [:mode [:enum :half-up :half-even :down :up]] [:tax-level [:enum :per-line :per-invoice]]
          [:from date])
+   ;; renewal is on, or off, for months whose first day is on or after :from (kura.core.renewal)
+   (fact :renewal [:on :boolean] [:from date])
    (fact :cancellation [:customer Customer] [:from date] [:reason [:enum :customer-request :policy-violation]])
    (fact :cancellation-withdrawn [:customer Customer] [:from date])
    (fact :discount [:customer Customer] [:percent [:int {:min 1 :max 100 :error/message "should be a whole percent from 1 to 100"}]] [:from date] [:until date])])

@@ -55,6 +55,11 @@
     :db/cardinality :db.cardinality/one}
    {:db/ident :rounding/effective-from :db/valueType :db.type/instant
     :db/cardinality :db.cardinality/one}
+   ;; One company-wide rule: renewal on or off for months whose first day is on or after the day.
+   {:db/ident :renewal/on :db/valueType :db.type/boolean
+    :db/cardinality :db.cardinality/one}
+   {:db/ident :renewal/effective-from :db/valueType :db.type/instant
+    :db/cardinality :db.cardinality/one}
    ;; A plan's policy for a period that turns out to have been overpaid: :refund or :carry-credit.
    {:db/ident :policy/plan :db/valueType :db.type/keyword
     :db/cardinality :db.cardinality/one}
@@ -349,6 +354,19 @@
               {:id e :mode mode :tax-level level :from (->date from) :txs [t1 t2 t3]}))
        (stamped conn db)))
 
+(defn renewals
+  "Every renewal rule in the given database value. Its attributes are found by their idents: a
+  database as known before the start that gave them refuses a clause naming them (`up-to-date!`)."
+  [conn db]
+  (->> (q '[:find ?e ?on ?from ?t1 ?t2
+            :where
+            [?a :db/ident :renewal/on] [?b :db/ident :renewal/effective-from]
+            [?e ?a ?on ?t1]
+            [?e ?b ?from ?t2]]
+          db)
+       (map (fn [[e on from t1 t2]] {:id e :on on :from (->date from) :txs [t1 t2]}))
+       (stamped conn db)))
+
 (defn policies
   "Every plan policy in the given database value."
   [conn db]
@@ -455,7 +473,8 @@
    :price/plan :plan :price/monthly-yen :yen :price/tax-treatment :tax-treatment :price/effective-from :from
    :tax/percent :percent :tax/effective-from :from
    :policy/plan :plan :policy/on-overpayment :on-overpayment :policy/effective-from :from
-   :rounding/mode :mode :rounding/tax-level :tax-level :rounding/effective-from :from})
+   :rounding/mode :mode :rounding/tax-level :tax-level :rounding/effective-from :from
+   :renewal/on :on :renewal/effective-from :from})
 
 (defn- kind-of [attr] (let [kind (keyword (namespace attr))] (get {:tax :tax-rate} kind kind)))
 
@@ -463,7 +482,7 @@
 ;; each names, then by plan
 (def ^:private kind-rank
   {:sign-up 0 :plan-change 0 :plan-change-moved 0 :cancellation 1 :cancellation-withdrawn 1 :discount 2 :issued 3
-   :price 0 :tax-rate 1 :policy 2 :rounding 3})
+   :price 0 :tax-rate 1 :policy 2 :rounding 3 :renewal 4})
 
 (defn- told-by
   "What one write did to one entity, whose told values were `before` and are `after`, as entries
@@ -525,14 +544,15 @@
                   (set (map first (q '[:find ?tx :in $ ?cid :where [?c :customer/id ?cid ?tx true]] h customer-id))))))
 
 (defn rule-history
-  "Every write of a rule (price, tax rate, policy, rounding) as `told-history` entries. Read through
+  "Every write of a rule (price, tax rate, policy, rounding, renewal) as `told-history` entries. Read through
   the entities that ever held a rule's day, which no customer's fact holds."
   [conn]
   (let [db (db-of conn)]
     (told-history conn db
                   (q '[:find ?e ?attr ?v ?tx ?added
                        :where (or [?e :price/effective-from] [?e :tax/effective-from]
-                                  [?e :policy/effective-from] [?e :rounding/effective-from])
+                                  [?e :policy/effective-from] [?e :rounding/effective-from]
+                                  [?e :renewal/effective-from])
                        [?e ?a ?v ?tx ?added]
                        [?a :db/ident ?attr]]
                      (history db))
@@ -590,7 +610,10 @@
                {:tax/percent (:percent f) :tax/effective-from from})]
       :rounding
       [(entity db [:rounding from] [['?e :rounding/effective-from from]]
-               {:rounding/mode (:mode f) :rounding/tax-level (:tax-level f) :rounding/effective-from from})])))
+               {:rounding/mode (:mode f) :rounding/tax-level (:tax-level f) :rounding/effective-from from})]
+      :renewal
+      [(entity db [:renewal from] [['?e :renewal/effective-from from]]
+               {:renewal/on (:on f) :renewal/effective-from from})])))
 
 ;; shortcut: one lock per connection inside this process, so one Kura process per store; a second
 ;; process slips between a check and its write. The upgrade: a transaction function that refuses a
@@ -623,7 +646,7 @@
   (knowledge [_ customer-id period-start known-on]
     (let [db (as-known conn known-on)]
       {:changes (plan-changes conn db customer-id) :prices (prices conn db) :tax-rates (tax-rates conn db)
-       :roundings (roundings conn db) :cancellations (cancellations conn db customer-id)
+       :roundings (roundings conn db) :renewals (renewals conn db) :cancellations (cancellations conn db customer-id)
        :policies (policies conn db) :discounts (discounts conn db customer-id)
        :issued (in-recording-order conn (issued conn db customer-id period-start))
        :anchor-day (anchor-day db customer-id)
@@ -640,6 +663,8 @@
               (q '[:find ?start :in $ ?cid
                    :where [?c :customer/id ?cid] [?e :issued/customer ?c] [?e :issued/period-start ?start]]
                  (as-known conn known-on) customer-id))))
+  (customers [_ known-on]
+    (set (map first (q '[:find ?id :where [_ :customer/id ?id]] (as-known conn known-on)))))
   (history [_ customer-id] (customer-history conn customer-id))
   (rule-history [_] (rule-history conn))
   ;; both bindings hand out one connection per database (Local's client and Pro's peer cache it),

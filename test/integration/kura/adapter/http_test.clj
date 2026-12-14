@@ -1210,6 +1210,8 @@
     (send "2026-10-02" "desk-b" {:fact "price" :plan "basic" :yen 3300 :from "2026-01-01" :tax-treatment "inclusive"})
     (send "2026-10-03" "desk-b" {:fact "policy" :plan "basic" :on-overpayment "carry-credit" :from "2026-01-01"})
     (send "2026-10-04" "desk-a" {:fact "rounding" :mode "half-even" :tax-level "per-line" :from "2026-01-01"})
+    (send "2026-10-05" "desk-b" {:fact "renewal" :on true :from "2026-11-01"})
+    (send "2026-10-06" "desk-a" {:fact "renewal" :on false :from "2026-11-01"})
     (is (= {:status 200
             :body {:history [{:fact "price" :plan "basic" :yen 3100 :tax-treatment "exclusive" :from "2026-01-01"
                               :recorded "2026-10-01" :recorded-by "desk-a"}
@@ -1220,7 +1222,10 @@
                              {:fact "policy" :plan "basic" :on-overpayment "carry-credit" :from "2026-01-01"
                               :recorded "2026-10-03" :recorded-by "desk-b"}
                              {:fact "rounding" :mode "half-even" :tax-level "per-line" :from "2026-01-01"
-                              :recorded "2026-10-04" :recorded-by "desk-a"}]}}
+                              :recorded "2026-10-04" :recorded-by "desk-a"}
+                             {:fact "renewal" :on true :from "2026-11-01" :recorded "2026-10-05" :recorded-by "desk-b"}
+                             {:fact "renewal" :on false :from "2026-11-01" :before {:on true :from "2026-11-01"}
+                              :recorded "2026-10-06" :recorded-by "desk-a"}]}}
            (select-keys (read-rules) [:status :body]))
         "and none of another tenant's")))
 
